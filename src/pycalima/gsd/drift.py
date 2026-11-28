@@ -97,6 +97,9 @@ def _lambda(grid, N, M, tables=None):
 
 
 LAWS = ("linear", "quadratic", "cubic")
+#: the in-bin law of every function here unless one is given: cubic (decided by the user 2026-11-28; RAMSES
+#: gsd_drift_law, 1d697366: 2.24 us per cell-step against the linear law's 2.10)
+DEFAULT_LAW = "cubic"
 
 
 def _law_t(law):
@@ -112,7 +115,7 @@ def _law_t(law):
     raise ValueError(f"unknown drift law {law!r} (one of {LAWS})")
 
 
-def law_radii(grid: MassGrid, law="linear"):
+def law_radii(grid: MassGrid, law=DEFAULT_LAW):
     """[bin, K] radii [cm] where the drift law is sampled (``_law_t``): the bin's edges and its geometric centre
     (K = 3: 'linear', 'quadratic'), or the edges and its geometric thirds (K = 4: 'cubic'). The edges are shared with
     the neighbouring bins: a cell needs 2 n_bins + 1 values (3 n_bins + 1 for 'cubic')."""
@@ -187,7 +190,7 @@ def _sign_intervals(c, ua, ub):
     return out
 
 
-def law_values(grid: MassGrid, w_nodes, a, law="linear"):
+def law_values(grid: MassGrid, w_nodes, a, law=DEFAULT_LAW):
     """The drift law (module doc) through w_nodes [..., bin, K] at ``law_radii``, evaluated at radii a [..., bin]."""
     w_nodes = np.asarray(w_nodes, float)
     u = np.asarray(a, float) / grid.a_edges[:-1]
@@ -197,7 +200,7 @@ def law_values(grid: MassGrid, w_nodes, a, law="linear"):
     return w
 
 
-def law_max_abs(grid: MassGrid, w_nodes, law="linear"):
+def law_max_abs(grid: MassGrid, w_nodes, law=DEFAULT_LAW):
     """max |w| of the law over each bin ([..., bin]): at its pieces' ends and critical points. The drift CFL is on it
     (c max|w| <= 1/2, module doc)."""
     w_nodes = np.asarray(w_nodes, float)
@@ -209,7 +212,7 @@ def law_max_abs(grid: MassGrid, w_nodes, law="linear"):
     return m
 
 
-def _flux_moments(prof, grid, w_nodes, law="linear"):
+def _flux_moments(prof, grid, w_nodes, law=DEFAULT_LAW):
     """int w dN and int w^2 dN of a bin state's right-moving (w > 0) and left-moving (w < 0) grains, per unit N, and the
     same with m dN per unit M, for the law through w_nodes [..., bin, K] (module doc) over the state's profile
     (``_profile``): (P1N, P1M, P2N, P2M) for w > 0 and (Q1N, Q1M, Q2N, Q2M) for w < 0 (Q1 <= 0 <= Q2)."""
@@ -245,7 +248,7 @@ def _flux_moments(prof, grid, w_nodes, law="linear"):
     return tuple(P), tuple(Q)
 
 
-def moment_velocities(grid: MassGrid, N, M, w_nodes, tables=None, law="linear"):
+def moment_velocities(grid: MassGrid, N, M, w_nodes, tables=None, law=DEFAULT_LAW):
     """(w^N, w^M) of every bin ([..., bin]) for the drift w_nodes [..., bin, K] at each bin's ``law_radii(grid, law)``
     (e.g. one row per cell): the module doc's law over the bin's PL2M profile. ``tables``: the bins' beta(s) tables
     (``beta_tables``), as RAMSES interpolates them; None solves beta."""
@@ -378,7 +381,7 @@ def _update(grid, N, M, FN, FM, periodic):
     return N1, M1, int(clip.sum())
 
 
-def tva_fluxes(grid: MassGrid, N, M, w_nodes, c, slope_type=1, periodic=True, tables=None, law="linear"):
+def tva_fluxes(grid: MassGrid, N, M, w_nodes, c, slope_type=1, periodic=True, tables=None, law=DEFAULT_LAW):
     """The face fluxes (FN, FM) [face, bin] of one drift step of N, M [cell, bin] (module doc, steps 1-5), with each
     cell's drift w_nodes [cell, bin, K] at its bins' ``law_radii(grid, law)``, and c = dt/dx. Face f lies between cells
     f-1 and f, and a positive flux moves dust to larger f. Periodic: as many faces as cells. Otherwise the slopes have
@@ -401,7 +404,7 @@ def tva_fluxes(grid: MassGrid, N, M, w_nodes, c, slope_type=1, periodic=True, ta
     return _limit(N, M, FN_p, FM_p, FN_n, FM_n, idx_l, periodic)
 
 
-def tva_step(grid: MassGrid, N, M, w_nodes, c, slope_type=1, periodic=True, tables=None, law="linear"):
+def tva_step(grid: MassGrid, N, M, w_nodes, c, slope_type=1, periodic=True, tables=None, law=DEFAULT_LAW):
     """One drift step of N, M [cell, bin] (module doc, steps 1-6; arguments as ``tva_fluxes``).
     Returns (N, M, n_clipped)."""
     N, M = np.asarray(N, float), np.asarray(M, float)

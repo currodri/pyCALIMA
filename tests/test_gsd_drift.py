@@ -169,7 +169,7 @@ def test_states_at_the_bin_edges_move_as_spikes():
     w_nodes = 1e4 * np.broadcast_to(np.array([-1.0, 2.0, 0.5]), (g.n_bins, 3))
     for s, w_edge in ((0.0, w_nodes[:, 0]), (1.0, w_nodes[:, 2])):
         N, M = state(g, s)
-        wN, wM = moment_velocities(g, N, M, w_nodes)
+        wN, wM = moment_velocities(g, N, M, w_nodes, law="linear")
         np.testing.assert_allclose(wN, w_edge, rtol=1e-12)
         np.testing.assert_allclose(wM, w_edge, rtol=1e-12)
 
@@ -185,7 +185,7 @@ def test_a_uniform_drift_gives_the_cell_velocity_step():
     N, M = prof[:, None] * N0[None], prof[:, None] * M0[None]
     w = 1e4 * (1.0 + 0.5 * np.cos(2 * np.pi * x))[:, None] * np.ones(g.n_bins)
     c = 0.4 / w.max()
-    a = tva_step(g, N, M, np.repeat(w[..., None], 3, axis=-1), c, slope_type=2)
+    a = tva_step(g, N, M, np.repeat(w[..., None], 3, axis=-1), c, slope_type=2, law="linear")
     b = tva_step_velocities(g, N, M, w, w, c, slope_type=2)
     np.testing.assert_allclose(a[0], b[0], rtol=1e-13)
     np.testing.assert_allclose(a[1], b[1], rtol=1e-13)
@@ -199,8 +199,8 @@ def test_a_uniform_column_is_left_exactly_as_it_is():
     g = grid(4)
     N0, M0 = state(g, 0.37)
     N, M = np.tile(N0, (16, 1)), np.tile(M0, (16, 1))
-    w = np.broadcast_to(np.array([-1e4, 2e4, 0.7e4]) * (law_radii(g) / 1e-7) ** 0, (16, g.n_bins, 3))
-    N1, M1, _ = tva_step(g, N, M, w, 0.4 / 2e4, slope_type=2)
+    w = np.broadcast_to(np.array([-1e4, 2e4, 0.7e4]) * (law_radii(g, "linear") / 1e-7) ** 0, (16, g.n_bins, 3))
+    N1, M1, _ = tva_step(g, N, M, w, 0.4 / 2e4, slope_type=2, law="linear")
     assert np.array_equal(N1, N) and np.array_equal(M1, M)
 
 
@@ -216,7 +216,7 @@ def _drift_run(g, w_of_x, slope_type, n_steps=60, n_cells=64):
     c = 0.4 / np.max(np.abs(w_nodes))
     clips = 0
     for _ in range(n_steps):
-        N, M, k = tva_step(g, N, M, w_nodes, c, slope_type=slope_type)
+        N, M, k = tva_step(g, N, M, w_nodes, c, slope_type=slope_type, law="linear")
         clips += k
     return N, M, prof[:, None] * N0[None], prof[:, None] * M0[None], clips
 
@@ -298,7 +298,7 @@ def test_the_step_is_realisable_at_the_cfl_bound():
     tot = N.sum(axis=0), M.sum(axis=0)
     clips = 0
     for _ in range(300):
-        N, M, k = tva_step(g, N, M, w_nodes, c, slope_type=2)
+        N, M, k = tva_step(g, N, M, w_nodes, c, slope_type=2, law="linear")
         clips += k
     np.testing.assert_allclose(N.sum(axis=0), tot[0], rtol=1e-13)
     np.testing.assert_allclose(M.sum(axis=0), tot[1], rtol=1e-13)
@@ -320,11 +320,11 @@ def test_a_wide_bin_stays_realisable_where_its_states_reach_the_edges():
     sval = lambda N, M: (M / np.where(N > 0, N, 1.0) / g.m_edges[0] - 1.0) / (g.etas - 1.0)    # noqa: E731
     N = ((x > 0.1) & (x < 0.3)).astype(float)[:, None]
     M = N * g.m_edges[0] * (1.0 + 0.138 * (g.etas - 1.0))
-    w_nodes = np.broadcast_to(1e4 * law_radii(g) / a[0], (n, 1, 3))
+    w_nodes = np.broadcast_to(1e4 * law_radii(g, "linear") / a[0], (n, 1, 3))
     c = 0.4 / w_nodes.max()
     tot, clips = (N.sum(), M.sum()), 0
     for _ in range(300):
-        N, M, k = tva_step(g, N, M, w_nodes, c, slope_type=2)
+        N, M, k = tva_step(g, N, M, w_nodes, c, slope_type=2, law="linear")
         clips += k
     assert clips == 0 and sval(N, M)[N > 1e-6].max() > 0.98
     np.testing.assert_allclose((N.sum(), M.sum()), tot, rtol=1e-13)
@@ -332,11 +332,11 @@ def test_a_wide_bin_stays_realisable_where_its_states_reach_the_edges():
     s0 = np.where(x < 0.5, 1e-6, 1.0 - 1e-6)[:, None]
     N = (1.0 + 0.5 * np.sin(2 * np.pi * x))[:, None]
     M = N * g.m_edges[0] * (1.0 + s0 * (g.etas - 1.0))
-    w_nodes = np.broadcast_to(1e4 * (law_radii(g) / a[0] - 1.6), (n, 1, 3))
+    w_nodes = np.broadcast_to(1e4 * (law_radii(g, "linear") / a[0] - 1.6), (n, 1, 3))
     c = 0.4 / np.abs(w_nodes).max()
     tot, clips = (N.sum(), M.sum()), 0
     for _ in range(200):
-        N, M, k = tva_step(g, N, M, w_nodes, c, slope_type=2)
+        N, M, k = tva_step(g, N, M, w_nodes, c, slope_type=2, law="linear")
         clips += k
     assert clips == 0
     np.testing.assert_allclose((N.sum(), M.sum()), tot, rtol=1e-13)
