@@ -154,9 +154,14 @@ def test_piecewise_distribution_reproduces_the_contiguous_one(bins, monkeypatch)
     ref = _nodes(gt)
     monkeypatch.setattr(cit, "MAX_CONTIGUOUS", 0)
     monkeypatch.setattr(cit, "CHUNK", 997)                  # many chunks, not a multiple of anything
-    # ln P differs by rounding (~1e-13) where the cumulative sum starts; sigma_Z^2 = <Z^2> - <Z>^2 of a
-    # narrow P(Z) far from neutral cancels ~10 digits of it (sigma 0.17 at <Z> = 625: 4e-6)
-    np.testing.assert_allclose(_nodes(gt), ref, rtol=1e-5, atol=1e-12)
+    got = _nodes(gt)
+    # ln P differs by rounding (~1e-13) where the cumulative sum starts
+    np.testing.assert_allclose(np.delete(got, 1, axis=1), np.delete(ref, 1, axis=1), rtol=1e-5, atol=1e-12)
+    # sigma_Z^2 = <Z^2> - <Z>^2 of a narrow P(Z) far from neutral keeps only what the two paths' rounding of
+    # <Z^2> leaves, a few ulp of <Z>^2 (sigma 0.168 at <Z> = 3.4e4, T = 1e9 K: 8e-6 of sigma, which
+    # crossed a flat rtol of 1e-5 on CI's libm)
+    dvar = np.abs(got[:, 1] ** 2 - ref[:, 1] ** 2)
+    assert np.all(dvar <= 1e-5 * ref[:, 1] ** 2 + 16.0 * np.finfo(float).eps * ref[:, 0] ** 2)
 
 
 def test_a_millimetre_grain_is_tabulated_on_a_bounded_number_of_charges(bins, monkeypatch):
