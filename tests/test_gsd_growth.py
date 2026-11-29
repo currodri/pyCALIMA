@@ -498,3 +498,216 @@ def test_a_silicate_box_relaxes_to_the_saturated_key_density(law_name):
     assert gas["Si"] == pytest.approx(n_sat, rel=1e-2)
     assert abs(res.d_gas["Si"]) < 1e-3 * gas["Si"]                    # (slow Ostwald ripening remains)
     assert (tot0["Fe"] - gas["Fe"]) == pytest.approx(tot0["Si"] - gas["Si"], rel=1e-9)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# cell: the wiring (precool's Coulomb factors and bare fraction, the default law, every element and stage returned)
+# ---------------------------------------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def sil_charging():
+    """Area-node charging of silicate on 1 bin per mass decade, 3-300 nm, 2 table radii per bin (cached on disk; the
+    same tables as test_gsd_cell's)."""
+    from pycalima.gsd.charging import AreaNodeCharging
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    grid = MassGrid.from_radii(3e-7, 3e-5, 1.0, 3.3)
+    return grid, AreaNodeCharging("silicate", grid, radii_per_bin=2,
+                                  groups=(rg.DEFAULT_GROUP_L0, rg.DEFAULT_GROUP_L1))
+
+
+def _isrf(L0, L1, G0=1.0):
+    from pycalima.gsd.charging import PhotonGroups
+
+    ev, kb = 1.602176634e-12, 8.617333262e-5
+    E = np.geomspace(0.1, 500.0, 6000)
+    uE = E ** 3 / np.expm1(E / (kb * 3e4))
+    b = (E >= 6) & (E <= 13.6)
+    uE *= G0 * 5.33e-14 / np.trapezoid(uE[b], E[b])
+    return PhotonGroups.from_photon_density(E, uE / (E * ev), np.asarray(L0, float), np.asarray(L1, float))
+
+
+def _mrn(grid, units, mass_amu):
+    """N ~ a^-2.5 per bin at the bins' geometric-mean masses, holding ``units`` formula units per cm^3."""
+    N = grid.a_centres ** -2.5
+    M = N * np.sqrt(grid.m_edges[:-1] * grid.m_edges[1:])
+    s = units * mass_amu * AMU / M.sum()
+    return N * s, M * s
+
+
+def _sil_composition(grid, charging=None, n_H=30.0, **kw):
+    from pycalima.gsd.cell import Composition
+    from pycalima.gsd.materials import get_material
+
+    mat = get_material("silicate")
+    N, M = _mrn(grid, 0.9 * n_H * 3.24e-5, mat.growth.unit_mass_amu)
+    return Composition(grid, N, M, "Si", mat.growth.atoms_per_gram()["Si"], mat.shatter, charging=charging, grain=mat,
+                       **kw)
+
+
+CNM_STAGES = {"C": [1e-3, 1.0 - 1e-3], "O": [1.0], "Mg": [0.02, 0.98], "Si": [1e-3, 0.999], "Fe": [0.01, 0.99]}
+
+
+def _cnm(ch, n_H=30.0, T=100.0, **kw):
+    from pycalima.gsd.cell import CellInputs
+
+    gas = {e: n_H * x for e, x in GAS_PER_H.items()}
+    return CellInputs(T=T, n_H=n_H, n_e=0.02, gas=gas, T_d=18.0, photons=_isrf(ch.L0, ch.L1, 1.7),
+                      ions=[(0.02, 1.0, 12.0 * AMU)], stages=CNM_STAGES, G0=1.7, **kw)
+
+
+def test_precool_gives_the_coulomb_factors_of_every_stage_and_the_bare_fraction(sil_charging):
+    """D[:, z] is the state's ion focusing for charge z at the area nodes, for every charge present in the gas of
+    the composition's elements (here up to Fe++); neutral gas gives None. The bare fraction is the H09 coverage at each
+    bin's T_d."""
+    from dataclasses import replace
+
+    from pycalima.gsd.cell import precool
+    from pycalima.gsd.exchange import bare_fraction_h09
+
+    grid, ch = sil_charging
+    stages = dict(CNM_STAGES, Fe=[0.01, 0.89, 0.1])
+    inp = replace(_cnm(ch), stages=stages, n_CO=0.001)
+    pre = precool([_sil_composition(grid, ch)], inp)
+    a, D = pre.focus[0]
+    st = pre.states[0]
+    assert D.shape == (grid.n_bins, 3) and np.all(D[:, 0] == 1.0)
+    np.testing.assert_array_equal(a, st.a)
+    for z in (1, 2):
+        np.testing.assert_array_equal(D[:, z], st.ion_focusing(float(z)))
+    assert np.all(np.diff(D[:, 1]) < 0.0) and D[-1, 1] < 1e-3         # larger grains more positive: C+ repelled
+    f = bare_fraction_h09(inp.gas["O"] - 0.001, 100.0, 1.7, np.full(grid.n_bins, 18.0))
+    np.testing.assert_array_equal(pre.f_bare[0], f)
+    neutral = precool([_sil_composition(grid, ch)], replace(inp, stages=None))
+    assert neutral.focus == [None]
+
+
+def test_gd89_through_the_cell_is_todays_exchange_bit_for_bit(sil_charging):
+    """A charged silicate population with ionised Si: update with law 'gd89' gives today's exchange (Population with
+    the neutral fraction and the state's ion focusing, exchange_step) bit for bit."""
+    from pycalima.gsd.cell import CellInputs, Composition, Options, precool, update
+    from pycalima.gsd.exchange import GrowthOptions, Population, exchange_step
+    from pycalima.gsd.materials import get_material
+
+    grid, ch = sil_charging
+    model = get_material("silicate").sublimation_model()
+    pg = model.key_per_unit / (model.unit_mass_amu * AMU)
+    N, M = _mrn(grid, 30.0 * 3.24e-5, model.unit_mass_amu)
+    c = Composition(grid, N.copy(), M.copy(), "Si", pg, None, charging=ch, sublimation=model)
+    inp = CellInputs(T=100.0, n_H=30.0, n_e=0.02, gas={"Si": 30.0 * 3.24e-6}, T_d=18.0, photons=_isrf(ch.L0, ch.L1),
+                     neutral={"Si": 0.4})
+    pre = precool([c], inp)
+    res = update([c], inp, pre, 3e6 * YR, Options(processes=frozenset({"accretion"}),
+                                                  growth=GrowthOptions(law="gd89")))
+    pop = Population(model, grid, N.copy(), M.copy(), np.full(grid.n_bins, 18.0), nucleation=False,
+                     neutral_fraction=0.4, ion_focusing=pre.states[0].ion_focusing_of())
+    gas = {"Si": 30.0 * 3.24e-6}
+    exchange_step([pop], gas, 100.0, 3e6 * YR)
+    assert np.array_equal(c.N, pop.N) and np.array_equal(c.M, pop.M) and res.gas["Si"] == gas["Si"]
+    assert c.M.sum() > M.sum() * (1 + 1e-5)
+
+
+def test_the_default_law_through_the_cell(sil_charging):
+    """update with the defaults (reactants, Esmerian+26 sticking, bare surface, CO auto) equals the CellLaw and
+    chain_exchange called directly with precool's factors; every element and stage is conserved to round-off and the
+    per-stage changes are returned."""
+    from pycalima.gsd.cell import Options, precool, update
+    from pycalima.gsd.closures import pieces, radius_moments
+    from pycalima.gsd.exchange import CellLaw, GrowthOptions, Population, chain_exchange
+    from pycalima.gsd.materials import get_material
+
+    grid, ch = sil_charging
+    c = _sil_composition(grid, ch)
+    N0, M0 = c.N.copy(), c.M.copy()
+    inp = _cnm(ch, n_H=300.0)
+    pre = precool([c], inp)
+    dt = 1e6 * YR
+    res = update([c], inp, pre, dt, Options(processes=frozenset({"accretion"})))
+    mat = get_material("silicate")
+    gas = {e: inp.gas[e] for e in mat.growth.elements}
+    st = {e: inp.stage_fractions(e) for e in gas}
+    law = CellLaw(mat, grid, GrowthOptions(), 100.0, np.full(grid.n_bins, 18.0), gas, st,
+                  radius_moments(pieces(grid, N0, M0), 2), pre.focus[0][0], D=pre.focus[0][1], f_bare=pre.f_bare[0])
+    pop = Population(law.vapour, grid, N0.copy(), M0.copy(), law.T_d, nucleation=False, law=law)
+    ref = chain_exchange(pop, law.key, law.per_gram, {e: law.shares(e) for e in gas}, gas, st, 100.0, dt)
+    assert np.array_equal(c.N, pop.N) and np.array_equal(c.M, pop.M)
+    assert res.keys == [ref.key] == ["Fe"]
+    for e in gas:
+        assert res.gas[e] == ref.gas[e]
+        np.testing.assert_array_equal(res.d_stages[e], ref.d_stages[e])
+        assert abs(res.conservation[e]) < 1e-14
+        assert abs(res.d_stages[e].sum() - (res.gas[e] - inp.gas[e])) <= 1e-15 * inp.gas[e]
+    assert res.gas["Fe"] < inp.gas["Fe"]
+    assert res.gas["C"] == inp.gas["C"] and "C" not in res.d_stages
+
+
+def test_returns_go_to_every_element_and_a_rejected_step_changes_nothing(sil_charging):
+    """Sputtering in hot gas returns O, Mg, Si and Fe in the formula's proportions, into the existing stage fractions.
+    A step whose exchange overdraws a partner raises StepRejected and leaves the compositions as they were."""
+    from dataclasses import replace
+
+    from pycalima.gsd.cell import Options, update
+    from pycalima.gsd.exchange import GrowthOptions, StepRejected
+
+    grid, ch = sil_charging
+    c = _sil_composition(grid, sputtering="silicate")
+    inp = replace(_cnm(ch, n_H=1.0, T=1e6), photons=None)
+    res = update([c], inp, None, 1e5 * YR, Options(processes=frozenset({"sputtering"})))
+    d = {e: res.gas[e] - inp.gas[e] for e in ("O", "Mg", "Si", "Fe")}
+    assert d["Si"] > 0.0
+    for e, nu in (("O", 4), ("Mg", 1), ("Fe", 1)):
+        assert d[e] == pytest.approx(nu * d["Si"], rel=1e-12)
+        np.testing.assert_allclose(res.d_stages[e], d[e] * np.array(CNM_STAGES[e]) / np.sum(CNM_STAGES[e]),
+                                   rtol=1e-12)
+        assert abs(res.conservation[e]) < 1e-14
+    c = _sil_composition(grid, n_H=300.0)
+    N0, M0 = c.N, c.M
+    gas = {e: 300.0 * x for e, x in GAS_PER_H.items()}
+    gas["Si"] = 0.5 * gas["Fe"]                                       # gd89's Si key overdraws nothing ...
+    gas["Mg"] = 0.1 * gas["Si"]                                       # ... but Mg runs out
+    bad = replace(_cnm(ch, n_H=300.0), gas=gas, photons=None, stages=None)
+    with pytest.raises(StepRejected):
+        update([c], bad, None, 1e9 * YR, Options(processes=frozenset({"accretion"}),
+                                                  growth=GrowthOptions(law="gd89")))
+    assert c.N is N0 and c.M is M0 and c.overflow_M == 0.0
+
+
+def test_the_co_rules_and_the_ice_through_the_cell():
+    """Carbon at n_H = 1e4: without the cell's CO the Dubois+24 cut stops its growth; with n_CO only the free carbon
+    grows grains (the CO stays in the gas); 'none' grows from all of it. In shielded gas with O the bare surface
+    (default) is iced over and nothing grows, RAMSES's floor grows at 0.1 and 'none' at the full rate."""
+    from dataclasses import replace
+
+    from pycalima.gsd.carbon import CarbonLayout
+    from pycalima.gsd.cell import CellInputs, Composition, Options, update
+    from pycalima.gsd.exchange import GrowthOptions
+    from pycalima.gsd.materials import get_material
+
+    mat = get_material("themis_ac")
+    grid = CarbonLayout().grid()
+
+    def carbon():
+        N, M = _mrn(grid, 1e4 * 1e-4, 12.011)
+        return Composition(grid, N, M, "C", 1.0 / M_C, mat.shatter, grain=mat, molecular_bins=4)
+
+    inp = CellInputs(T=20.0, n_H=1e4, n_e=1e-4, gas={"C": 1e4 * 1.3e-4}, T_d=15.0)
+    dt = 1e5 * YR
+
+    def run(growth, cell_inputs=inp):
+        c = carbon()
+        M0 = c.M.sum()
+        r = update([c], cell_inputs, None, dt, Options(processes=frozenset({"accretion"}), growth=growth))
+        assert abs(r.conservation["C"]) < 1e-14
+        return (c.M.sum() - M0) / M0, r.gas["C"]                     # (the remap at zero speed: round-off)
+
+    dM, gC = run(GrowthOptions())
+    assert abs(dM) < 1e-13 and gC == pytest.approx(inp.gas["C"], rel=1e-13)
+    n_CO = 0.9 * inp.gas["C"]
+    dM_co, gC_co = run(GrowthOptions(), replace(inp, n_CO=n_CO))
+    dM_all, gC_all = run(GrowthOptions(co="none"))
+    assert 1e-6 < dM_co < dM_all
+    assert gC_co >= n_CO and gC_co - n_CO < 0.1 * inp.gas["C"]
+    iced = replace(inp, gas={"C": inp.gas["C"], "O": 1e4 * 3.6e-4}, G0=1e-4)
+    out = {ice: run(GrowthOptions(co="none", ice=ice), iced)[0] for ice in ("bare", "lebourlot12", "none")}
+    assert abs(out["bare"]) < 1e-13 and 1e-6 < out["lebourlot12"] < out["none"]

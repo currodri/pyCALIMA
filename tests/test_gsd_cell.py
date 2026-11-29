@@ -190,12 +190,14 @@ def _carbon_composition(grid, N, M):
 
     mat = get_material("themis_ac")
     return Composition(grid, N.copy(), M.copy(), "C", 1.0 / M_C, mat.shatter, sputtering="graphite",
-                       sublimation=mat.sublimation_model())
+                       sublimation=mat.sublimation_model(), grain=mat)
 
 
 def test_update_equals_the_modules_in_order(carbon):
-    """The oracle: collide, then sputter, then exchange_step, called directly, give update's result to round-off."""
-    from pycalima.gsd.cell import CellInputs, update
+    """The oracle: collide, then sputter, then exchange_step, called directly, give update's result to round-off. With
+    the 'gd89' law the exchange is today's ``exchange_step`` bit for bit."""
+    from pycalima.gsd.cell import CellInputs, Options, update
+    from pycalima.gsd.exchange import GrowthOptions
     from pycalima.gsd.collisions import collide
     from pycalima.gsd.exchange import Population, exchange_step
     from pycalima.gsd.materials import get_material
@@ -208,7 +210,7 @@ def test_update_equals_the_modules_in_order(carbon):
     gas0 = {"C": 1e-4 * n_H}
     c = _carbon_composition(grid, N, M)
     inp = CellInputs(T=T, n_H=n_H, n_e=1e-2, gas=gas0, v_turb=2.6e5, L=10.0 * PC)
-    res = update([c], inp, None, dt)
+    res = update([c], inp, None, dt, Options(growth=GrowthOptions(law="gd89")))
 
     rv = RelativeVelocity(T=T, n_H=n_H, mu=1.4, v_turb=2.6e5, L=10.0 * PC)
     model = GrainCollisions(get_material("themis_ac").shatter, rv, law="KT10", alpha_f=3.3, coagulation=True,
@@ -221,9 +223,8 @@ def test_update_equals_the_modules_in_order(carbon):
                      np.full(grid.n_bins, 20.0), nucleation=False)
     exchange_step([pop], gas, T, dt)
 
-    np.testing.assert_allclose(c.N, pop.N, rtol=1e-12, atol=0.0)
-    np.testing.assert_allclose(c.M, pop.M, rtol=1e-12, atol=0.0)
-    assert res.gas["C"] == pytest.approx(gas["C"], rel=1e-12)
+    assert np.array_equal(c.N, pop.N) and np.array_equal(c.M, pop.M) and res.gas["C"] == gas["C"]
+    assert res.keys == ["C"] and res.d_stages["C"][0] == pytest.approx(res.gas["C"] - gas0["C"], rel=1e-12)
     assert c.overflow_M == pytest.approx(r["overflow_M"] + pop.overflow_M, rel=1e-12, abs=1e-300)
     assert abs(res.conservation["C"]) < 1e-14
     assert res.duu > 0.0
@@ -339,13 +340,22 @@ def _accreting_inputs():
     return CellInputs(T=20.0, n_H=1e4, n_e=1e-4, gas={"C": 3e-4 * 1e4})
 
 
+def _accreting(**kw):
+    """Accretion alone with the default law, all the gas carbon available (no CO cut: these tests are about the
+    overflow and the molecular bins; the CO rules have their own tests)."""
+    from pycalima.gsd.cell import Options
+    from pycalima.gsd.exchange import GrowthOptions
+
+    return Options(processes=frozenset({"accretion"}), growth=GrowthOptions(co="none"), **kw)
+
+
 def test_a_passive_overflow_bin_is_the_grid_below_plus_what_grew_past_it(carbon):
     """While the overflow bin is (nearly) empty, update runs on the grid below it: bit-identical to a run without the
     bin, whose top-of-grid collector holds exactly what the passive bin receives."""
     from pycalima.gsd.cell import Options, update
 
     grid, N, M = carbon
-    opt = Options(processes=frozenset({"accretion"}))
+    opt = _accreting()
     plain = _carbon_composition(grid, N, M)
     r0 = update([plain], _accreting_inputs(), None, 3e7 * YR, opt)
     go = grid.with_overflow(1e-3)
@@ -367,7 +377,7 @@ def test_an_active_overflow_bin_is_an_ordinary_bin(carbon):
     grid, N, M = carbon
     go = grid.with_overflow(1e-3)
     N1, M1 = np.append(N, 1e-3 * N[-1]), np.append(M, 1e-3 * N[-1] * go.m_edges[-2] * 2.0)
-    opt = Options(processes=frozenset({"accretion"}))
+    opt = _accreting()
     a = _carbon_composition(go, N1, M1)
     ref = _carbon_composition(MassGrid(go.m_edges, go.rho), N1, M1)
     assert M1[-1] > opt.overflow_gate * M1.sum()                    # active from the start
@@ -384,7 +394,7 @@ def test_strict_mode_raises_when_the_overflow_bin_fills_up(carbon):
     go = grid.with_overflow(1e-3)
     c = _carbon_composition(go, np.append(N, N[-1]), np.append(M, M[-1] * 5.0))
     with pytest.raises(RuntimeError, match="overflow bin holds"):
-        update([c], _accreting_inputs(), None, 1e3 * YR, Options(processes=frozenset({"accretion"}), strict=True))
+        update([c], _accreting_inputs(), None, 1e3 * YR, _accreting(strict=True))
 
 
 @pytest.mark.parametrize("route", ["fragments", "gas"])
@@ -406,13 +416,15 @@ def test_a_vanishing_explosion_rate_leaves_the_bins_finite_and_conserves(carbon,
 def test_a_sublimation_model_of_another_density_is_refused(carbon):
     """graphite's GD89 model (2.24 g/cm3) on THEMIS a-C's grid (1.6) would scale the uptake rate by the density ratio."""
     from pycalima.gsd.cell import CellInputs, Options, update
+    from pycalima.gsd.exchange import GrowthOptions
     from pycalima.models.dust_radiation.sublimation_kinetics import get_sublimation_model
 
     grid, N, M = carbon
     c = _carbon_composition(grid, N, M)
     c.sublimation = get_sublimation_model("graphite", "GD89")
     with pytest.raises(ValueError, match="density"):
-        update([c], CellInputs(20.0, 1e4, 1e-4, {"C": 1.0}), None, 1e10, Options(processes=frozenset({"accretion"})))
+        update([c], CellInputs(20.0, 1e4, 1e-4, {"C": 1.0}), None, 1e10,
+               Options(processes=frozenset({"accretion"}), growth=GrowthOptions(law="gd89")))
 
 
 def test_molecular_bins_skip_the_grain_explosion_and_accretion(carbon):
@@ -432,6 +444,6 @@ def test_molecular_bins_skip_the_grain_explosion_and_accretion(carbon):
     assert abs(res.conservation["C"]) < 1e-14
     c = _carbon_composition(grid, N, M)
     c.molecular_bins = 4
-    res = update([c], _accreting_inputs(), None, 3e7 * YR, Options(processes=frozenset({"accretion"})))
+    res = update([c], _accreting_inputs(), None, 3e7 * YR, _accreting())
     assert np.array_equal(c.N[:4], N[:4]) and np.array_equal(c.M[:4], M[:4])
     assert c.M[4:].sum() > M[4:].sum() * (1 + 1e-3) and abs(res.conservation["C"]) < 1e-14

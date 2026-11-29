@@ -129,6 +129,8 @@ then sputtering, then the exchange with the gas.
 Carbon's molecular bins (`Composition.molecular_bins`, N$_{\rm C}$ up to 400)
 skip the grain explosion and accretion. A molecule's charge and fission
 follow pahchem's routing in the PAH operator, and molecular growth is off.
+The exchange's growth law and its options are described in
+{ref}`The growth law of the cell <gsd-growth-law>`.
 
 `sinks` removes grains at a size-dependent rate $k(a)$ without moving them
 along the size axis. Held fixed over a step, the exact solution is
@@ -219,6 +221,68 @@ step RAMSES would take; see {doc}`/physics/grain-hydrogen`.
 environment on a log-radius grid (linear on triangles split along the
 diagonal, where Ormel & Cuzzi's velocity has a cusp) and interpolates
 them, which matters once the rates are averaged over charge points.
+
+(gsd-growth-law)=
+## The growth law of the cell
+
+The exchange of `cell.update` (accretion and sublimation) takes its law from
+`Options.growth`, an `exchange.GrowthOptions`. Every choice is a run-time
+parameter with the default decided on 2026-11-28, so that runs can
+marginalise over the accretion modelling:
+
+| option | default | choices |
+|---|---|---|
+| `law` | `'reactants'` | `'reactants'`: poptrans's law (below); `'lebourlot12'`: RAMSES's classic law, $S(T) = 1/(1 + 10^{-4} T^{1.5})$ (Le Bourlot et al. 2012, an H-atom law) $\times$ the ice factor, the element totals, RAMSES's flux rule for the key, the cap; `'gd89'`: the earlier mirror law (`Population`, GD89 condensation with $\alpha = 0.1$), for parity |
+| `sticking` | `'esmerian26'` | the low-$T_d$ sticking of `'reactants'`: Esmerian et al. (2026) Table 2 per element (`materials.esmerian26_sticking`; molecular dynamics on amorphous carbon, applied to every material; Mg takes Si's fit and every ion stage its neutral atom's, both assumptions); `'unity'`; `'constant'` (`alpha`, e.g. 0.3); `'lebourlot12'` |
+| `alpha` | 0.3 | the constant of `sticking='constant'` |
+| `ice` | the law's own | `'bare'` (default of `'reactants'`): growth on the ice-free surface only, $s_{\rm ice} = f_{\rm bare}$ ($s_{\rm ice,0} = 0$); `'lebourlot12'` (default of `'lebourlot12'`): RAMSES's $S_{\rm ice} = 0.1 + 0.9 f_{\rm bare}$ in $[0.1, 1]$; `'none'` (default of `'gd89'`) |
+| `co` | `'auto'` | carbon in CO does not grow grains: `'auto'` uses the cell's $n_{\rm CO}$ (`CellInputs.n_CO`, RAMSES with `-DCO`; its C and O are excluded) if given, else `'dubois'`: no gas carbon above $n_{\rm H}$ = `co_density` = $10^3$ cm$^{-3}$ (Dubois et al. 2024, Sect. 3.4); `'cell'`; `'none'` |
+| `cap` | $10^{-7}$ s$^{-1}$ | `'lebourlot12'` only: RAMSES's `max_accretion_rate` on $\dot M/M$, i.e. $\dot a \le$ cap $a/3$; `None` switches it off |
+
+**`'reactants'`.** Per grain, $\dot a(a) = n_k G_k(a) - E(a)$ with
+
+$$G_k = \frac{V_F}{\nu_k}\,\alpha_k(T, T_d)\,s_{\rm ice}\,\bar v_k \sum_z x_{k,z} D_z(a)/4,
+\qquad E = V_u J(T_d)\,e^{\min(\theta N_u^{-1/3}/T_d,\,700)} .$$
+
+- $V_F$ is the volume of the material's formula unit (`materials.GrowthData`;
+  silicate is RAMSES's O4MgSiFe), $\nu_k$ the key element's stoichiometry.
+- The key $k$ is chosen per cell: the least area-weighted arrival per
+  stoichiometric unit, $\arg\min_e n_e \sum_b A_b G_{e,b}$ with $A_b$ the bins'
+  $\int a^2\,dN$. At RTZ's default gas fractions O4MgSiFe is Fe-limited.
+- Each ion stage $z$ of the key accretes with its own Coulomb factor $D_z$ at
+  the grains' charge (`Precool.focus`: precool's area-node charge state,
+  $\langle\tilde J(Z, z)\rangle$ over the exact $P(Z)$); $x_{k,z}$ are the
+  stage fractions of the free gas (`CellInputs.stages`).
+- $\alpha_k$ is the `sticking` option up to `GrowthData.T_lo` (1000 K) and the
+  vapour's evaporation coefficient from `T_hi` (1160 K for silicate, 2250 K for
+  carbon), log-linear in $T_d$ between: growth and sublimation then balance at
+  the vapour's saturation.
+- $f_{\rm bare}$ per bin is `cell.bare_fraction`, the hook the effective ice
+  model will replace. Until then it is the Hollenbach et al. (2009) Eq. 22
+  coverage as RAMSES's `Hollenbach2009_icemodel` computes it,
+  $\exp(-2 n_{\rm O} v_{\rm O}/(G_0 F_0 Y))$ with $F_0 Y = 3\times10^5$
+  cm$^{-2}$ s$^{-1}$, no ice at $T_d \ge 100$ K, and without RAMSES's 0.1
+  floor (it has no source).
+- $E$ is the laboratory ('fiducial') sublimation of `GrowthData.vapour`. It is
+  skipped where every bin's $T_d$ lies below `exchange.sublimation_gate`, the
+  temperature at which a 1 nm grain sublimates by 1 nm in 10 Gyr: exact to that
+  tolerance. `'lebourlot12'` has the same sublimation term.
+
+`exchange.CellLaw` evaluates `'reactants'` and `'lebourlot12'` once per cell
+and substep: the per-bin quantities, $G_k$ at the area nodes (log-log between
+them) and $G_k$, $E$ cached on the velocity table, as RAMSES will cache them.
+`exchange.chain_exchange` then advances the chain:
+- the key by backward Euler in its density (conserved to round-off);
+- every other element of the formula by stoichiometry. One that would go
+  negative raises `StepRejected`, and `update` restores the compositions so
+  the caller retries a shorter step (as RTZ halves its substep);
+- each element's ion stages by their area-weighted flux share. A stage asked
+  for more than it holds passes the excess to the others, as poptrans's
+  `GrowthSystem.settle` does.
+
+Everything returned to the gas goes to every element of the formula, into
+the stages in their existing fractions (labelled). `UpdateResult.d_stages`
+gives the per-stage changes and `UpdateResult.keys` the key elements.
 
 (gsd-methods)=
 ## Methods

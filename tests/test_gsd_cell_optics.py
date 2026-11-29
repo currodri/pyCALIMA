@@ -147,7 +147,7 @@ def carbon(n_H=30.0):
     N *= 0.005 * 1.4 * M_H * n_H / np.sum(N * m)
     mat = get_material("themis_ac")
     return Composition(g, N, N * m, "C", 1.0 / M_C, mat.shatter, sputtering="graphite",
-                       sublimation=mat.sublimation_model())
+                       sublimation=mat.sublimation_model(), grain=mat)
 
 
 def inputs():

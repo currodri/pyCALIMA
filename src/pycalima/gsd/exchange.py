@@ -681,11 +681,12 @@ class StepRejected(RuntimeError):
 @dataclass
 class ChainResult:
     """One chain's exchange over a substep: the key element, the grains' mass change dM [g cm^-3] (with what grew past
-    the grid; negative: released), and per element the change of its free gas [cm^-3] and of each of its ion stages
-    [cm^-3]."""
+    the grid; negative: released), and per element its free gas after the step [cm^-3], the change of it and of each
+    of its ion stages [cm^-3]."""
 
     key: str
     dM: float
+    gas: dict
     d_gas: dict
     d_stages: dict
 
@@ -763,4 +764,4 @@ def chain_exchange(pop: Population, key: str, per_gram: dict, shares: dict, gas:
             d_stages[e] = -_settle(-d * s, float(gas[e]) * x)
         else:
             d_stages[e] = d * x
-    return ChainResult(key, float(dM), d_gas, d_stages)
+    return ChainResult(key, float(dM), new, d_gas, d_stages)
