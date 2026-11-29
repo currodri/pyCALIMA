@@ -1,0 +1,602 @@
+"""Per-anchor kernels of pahchem's joint (Z, N_H) chain, for the PAH lean operator (step P2 of the GSD plan).
+
+The molecular bins of the carbon GSD (``carbon.CarbonLayout``: N_C 20-400) are in equilibrium per cell, solved from the
+cell's RT photon groups and gas (decided 2026-11-24; the PAHrt-Lean design, CALIMA_GSD_dev/PLAN.md). Each bin is
+represented by compact anchor molecules (no quartet H, R6), and each anchor by these kernels. They are read from pahchem
+itself (``Population.joint_networks``, ``Population.joint_state_observables``); nothing of its physics is
+re-implemented here.
+
+- **Merged jumps.** Every process of the anchor's joint network is summed into the distinct (dZ, dN_H) jump it makes
+  (``AnchorKernels.jumps``). What depends on the process rather than on the jump, the H2 it releases and the
+  electrons it frees, goes into the observables.
+- **Photon kernels,** per RT group g = [L0, L1] and in-group slope alpha (``ALPHAS``): each jump's rate and each
+  observable per unit group photon flux F [cm^-2 s^-1], kappa = k / F. They come from pahchem's band-limited power law
+  (``Environment.field_powerlaw``, F_nu ~ nu^-alpha) at G0 = ``G0_LIN``.
+  - Single-photon processes are linear in the field, so their kappa holds at any flux: photoionisation, detachment and
+    the H loss of their products.
+  - The multiphoton ones are linearised through G0_LIN, pahchem's lowest table node: the H, H2, proton and C2H2 loss
+    and the bare skeleton's channels (``population.K_H_G0_GRID``). Their excess is the two-moment law's (P4).
+  - A cell's group takes the kernel at its mean photon energy, linear between the slopes' mean energies
+    (``e_mean``).
+- **Collision columns** on log10 T (``LT``): the rates and observables per unit n_e, per unit n(H I) and per unit
+  density of each ion (``coll_kinds``). Only the non-zero columns are stored (``coll_cols``); a cell takes them
+  linearly in log T.
+- **Observables** (``OBSERVABLES``), per molecule in each state (Z, N_H), so that O = sum W F for any state F:
+  - "heating" [erg s^-1]: the photoelectric heating of the gas;
+  - "cooling" [erg s^-1]: the recombination cooling;
+  - "absorbed" [erg s^-1]: the absorbed power;
+  - "carbon_erode" [C atoms s^-1]: the sequential losses: the bare skeleton's C, C2 and C3 channels, C2H2 (2 C each)
+    and the hot ions' knock-outs;
+  - "carbon_cat" [C atoms s^-1]: the losses of the whole molecule in one event, N_C each. These are the explosions,
+    the steps past the top that pahchem's routing does not land on it (R1: past a barrier-limited top only the bare
+    skeleton explodes), and the passages beyond the chain. A per-moment sink takes carbon_cat / N_C [s^-1].
+    carbon_erode + carbon_cat is pahchem's "carbon" (checked at the build). Folding into a cage loses no carbon and is
+    in neither.
+  - "h2" [s^-1]: the H2 released, the processes with ``h2_released``;
+  - "h_uptake" [s^-1]: the H atoms taken from the gas, dN_H times the rate of the processes with dN_H > 0;
+  - "e_source" [s^-1]: the free electrons made (``electrons_per_event``):
+    - "ionisation (dZ +j)" (also past the top) and "deposit dZ d" with d > 0 free j or d (+2 and +3 with C 1s);
+    - captures and "deposit dZ -1" take one;
+    - associative detachment frees one;
+    - the ions' charge steps free none: the ion takes the electron.
+
+Each basis is the difference between an environment and its regulariser, n_e = n(H I) = ``N_REG`` at G0 =
+``G0_TINY`` under the same field shape. pahchem's observables solve the network's steady state, and a photon-only network
+has none. The rates add up across inputs, so the difference holds the basis's input alone. ``T_PHOTON_K`` is the
+photon bases' temperature (no photon rate depends on T).
+
+**Params (R7).** ``KERNEL_PARAMS`` over pahchem's defaults:
+- the joint chain (opt-in in pahchem);
+- ``cosmic_rays`` at zeta_cr = 0, so that every charge is live in every basis. It adds no process and changes no rate.
+  Without it pahchem's live set depends on the field shape, and a group's basis would hold no rates out of the charges
+  only other groups reach.
+
+Everything else is pahchem's default: fission routing (R1), the C 1s live-state stack (R2), the charge ladder to the
+cold limit, the super-H chain to N_H0 + 4. No ad hoc factor enters (R5). The kernels store their Params
+(``AnchorKernels.params``).
+
+**Groups not built** (``valid`` False, ``why``):
+- those below pahchem's lowest photon energy (``population.E_PH_MIN_EV``, 1 eV): the 0.1-1 eV group;
+- those reaching the C K edge (pahchem's ``K_GRID``, from 282 eV): the top group of the standard eight, 54.42-500 eV.
+  There pahchem's joint chain raises in ``Population._joint_build``: "deposits of dZ +j exceed the charge step they
+  ride on". It is a round-off false positive, found 2026-11-28 (P2) and awaiting a pahchem change. When C 1s products
+  lose H with probability ~1, the check compares the last deposit with the step left after the others, a residual of
+  round-off size, at a tolerance relative to that residual: C22H12 trips at 2e-18 of the original step.
+
+The builder caches pahchem's bases on disk (``Population``'s ``cache_dir``). ``prepare`` builds them per (molecule,
+shape) in parallel, and ``build_molecules`` then assembles and saves each molecule's kernels.
+"""
+from __future__ import annotations
+
+import json
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+
+import numpy as np
+
+FORMAT_VERSION = 1
+#: pahchem Params beyond its defaults (R7; module docstring)
+KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True}
+#: in-group slopes of the photon bases (F_nu ~ nu^-alpha, photon flux per eV ~ E^-(alpha + 1)): from a rising E^2 (a
+#: hot star's Rayleigh-Jeans side) to a Wien-like E^-13 (a 10 kK star across 5.6-11.2 eV). The PAHrt-Lean guidelines'
+#: four (the frozen kernels had seven)
+ALPHAS = (-3.0, 1.0, 5.0, 12.0)
+#: the photon bases' G0: pahchem's lowest multiphoton-table node (``population.K_H_G0_GRID[0]``), so no basis holds its
+#: extrapolation below the grid
+G0_LIN = 1.0
+#: the regulariser: G0 (its photon part cancels in the differences), n_e and n(H I) [cm^-3]
+G0_TINY = 1e-30
+N_REG = 1.0
+#: the photon bases' temperature [K]
+T_PHOTON_K = 100.0
+#: log10 T [K] of the collision columns (3 K - 1e8 K; hot gas and cosmic rays are P6's)
+LT = np.round(np.arange(0.5, 8.0 + 1e-9, 0.1), 6)
+OBSERVABLES = ("heating", "cooling", "absorbed", "carbon_erode", "carbon_cat", "h2", "h_uptake", "e_source")
+#: the bare skeleton's destruction keys of ``joint_state_observables`` that are not channels
+_NOT_CHANNELS = {"C2H2", "explosions", "cr_beyond", "hot_beyond", "knockout", "events", "carbon", "h2", "heating",
+                 "cooling", "absorbed"}
+
+
+def standard_groups():
+    """(L0, L1) [eV] of the eight standard CALIMA/RTZ groups, 0.1 eV - 0.5 keV."""
+    from pycalima.models.dust_charge.rt_group_charging import DEFAULT_GROUP_L0, DEFAULT_GROUP_L1
+
+    return np.asarray(DEFAULT_GROUP_L0, float), np.asarray(DEFAULT_GROUP_L1, float)
+
+
+def agn_groups():
+    """(L0, L1) [eV] of the twelve AGN groups to 10 keV (``charging.AGN_GROUPS``; optional, R3)."""
+    from pycalima.gsd.charging import AGN_GROUP_L0, AGN_GROUP_L1
+
+    return np.asarray(AGN_GROUP_L0, float), np.asarray(AGN_GROUP_L1, float)
+
+
+def group_validity(L0, L1):
+    """(valid[g], why[g]): the groups the kernels are built for, and why the others are not (module docstring)."""
+    from pycalima.pahchem import population as P
+
+    L0, L1 = np.asarray(L0, float), np.asarray(L1, float)
+    if L0.shape != L1.shape or np.any(L1 <= L0):
+        raise ValueError("each group needs L0 < L1")
+    valid, why = [], []
+    for hi in L1:
+        if hi <= P.E_PH_MIN_EV:
+            valid.append(False)
+            why.append(f"below pahchem's lowest photon energy ({P.E_PH_MIN_EV:g} eV)")
+        elif hi >= P.K_GRID[0]:
+            valid.append(False)
+            why.append("reaches the C K edge: pahchem's joint chain raises there (its deposit check, found 2026-11-28)")
+        else:
+            valid.append(True)
+            why.append("")
+    return np.array(valid), tuple(why)
+
+
+def electrons_per_event(name):
+    """Free electrons a photon- or collision-driven event of process ``name`` makes (negative: captured).
+
+    - "ionisation (dZ +j)...", "electron capture (dZ -1)" and "deposit dZ d, ..." make the charge step in their name.
+      A proton emitted or lost takes no electron, so it is the name's step, not the process's dZ.
+    - Associative detachment frees 1.
+    - Every other process frees 0.
+
+    The ions' steps are not counted here; ``build_anchor`` gives them 0."""
+    if name.startswith(("ionisation (dZ", "electron capture (dZ", "deposit dZ")):
+        return int(name.split("dZ ")[1].split(")")[0].split(",")[0])
+    return 1 if name == "associative detachment" else 0
+
+
+def carbon_split(W, nc, channels):
+    """(erode, cat) [C atoms s^-1 per molecule in each state] of one molecule's ``joint_state_observables`` W
+    (module docstring): ``channels`` {name: C atoms lost} of the bare skeleton (``population.bare_channels``)."""
+    erode = sum(n * W[c] for c, n in channels.items()) + 2.0 * W["C2H2"] + W["knockout"]
+    cat = nc * (W["explosions"] + W["cr_beyond"] + W["hot_beyond"])
+    scale = float(np.max(np.abs(W["carbon"]))) if np.size(W["carbon"]) else 0.0
+    if np.max(np.abs(erode + cat - W["carbon"]), initial=0.0) > 1e-12 * scale:
+        raise ValueError("carbon_erode + carbon_cat differ from pahchem's carbon: a destruction key is not split")
+    return erode, cat
+
+
+def photon_environment(g0, alpha, lo, hi, n_e=N_REG, n_h=N_REG, T=T_PHOTON_K, ions=()):
+    """A pahchem ``Environment`` with the band-limited power law F_nu ~ nu^-alpha on [lo, hi] eV at ``g0``."""
+    from pycalima.pahchem.baseline import Environment
+
+    return Environment("pah_kernels", float(g0), float(n_h), float(n_e), float(T), teff_k=None, ions=tuple(ions),
+                       optical_isrf=0.0, field_powerlaw=float(alpha), field_e_min_ev=float(lo), field_e_max_ev=float(hi))
+
+
+def band_photons(env):
+    """(photon flux [cm^-2 s^-1], mean photon energy [eV]) of ``env``'s field at G0 = 1 (pahchem's ``env_field``) on
+    its band."""
+    from pycalima.pahchem import population as P
+
+    f = P.env_field(replace(env, g0=1.0))
+    E, n = f.energy_ev, f.photon_flux
+    flux = float(np.trapezoid(n, E))
+    return flux, float(np.trapezoid(n * E, E)) / flux
+
+
+def kernel_params(params_kw=None):
+    """pahchem ``Params`` of the kernels: ``KERNEL_PARAMS`` and ``params_kw`` over its defaults (the joint chain
+    always)."""
+    from pycalima.pahchem import population as P
+
+    kw = {**KERNEL_PARAMS, **(params_kw or {})}
+    if kw["hydrogen_chain"] != "joint":
+        raise ValueError("the kernels read the joint (Z, N_H) chain: hydrogen_chain must be 'joint'")
+    return P.Params(**kw)
+
+
+def population(mol, params_kw=None, cache_dir=None):
+    """pahchem's ``Population`` of the molecule ``mol`` with ``kernel_params``; its bases are cached in ``cache_dir``
+    (default model_data/pahchem_population_basis)."""
+    from pycalima import _paths
+    from pycalima.pahchem import population as P
+
+    cache = _paths.get_model_data_dir() / "pahchem_population_basis" if cache_dir is None else Path(cache_dir)
+    return P.Population([mol], {"all": (1.0, 1e4)}, params=kernel_params(params_kw), cache_dir=cache)
+
+
+def _read(pop, env):
+    """(charges, nh_values, {(name, dZ, dN_H, H2): rate[Z, N_H]}, {observable: W[Z, N_H]}) of the population's one
+    molecule at ``env``: its joint network's processes, and the observables of ``joint_state_observables`` ("heating",
+    "cooling", "absorbed", and carbon split by ``carbon_split``)."""
+    from pycalima.pahchem import population as P
+
+    net = pop.joint_networks(env)[0]
+    W = pop.joint_state_observables(env)[0]
+    mol = pop.library[0]
+    procs = {}
+    for p in net.processes:
+        key = (p.name, int(p.dz), int(p.dnh), int(p.h2_released))
+        procs[key] = procs.get(key, 0.0) + p.rate
+    obs = {k: np.asarray(W[k], float) for k in ("heating", "cooling", "absorbed")}
+    channels = {name: n for name, n, *_ in P.bare_channels(mol, pop.p)}
+    extra = set(W) - _NOT_CHANNELS - set(channels)
+    if extra:
+        raise ValueError(f"{mol.name}: unknown destruction keys {sorted(extra)} in joint_state_observables")
+    obs["carbon_erode"], obs["carbon_cat"] = carbon_split(W, float(mol.nc), channels)
+    return net.charges, net.nh_values, procs, obs
+
+
+@dataclass
+class AnchorKernels:
+    """One anchor's kernels on its states (``charges`` x ``nh_values``; every charge of its ladder, module docstring).
+
+    - ``jumps``: the (dZ, dN_H) of each merged jump; ``observables``: ``OBSERVABLES``.
+    - Groups: ``L0``, ``L1`` [eV], ``valid``, ``why``; ``alphas``; ``e_mean`` [G, A], the mean photon energy of each
+      basis [eV]; ``f_unit`` [G, A], its group photon flux at G0 = 1 [cm^-2 s^-1].
+    - ``photon_k`` [G, A, J, Z, N]: kappa [cm^2]; ``photon_w`` [G, A, O, Z, N]: the observables per unit flux.
+    - ``lt``: log10 T [K]; ``coll_kinds``: "e", "H", then the ions; ``coll_cols``: (kind, "jump" or "obs", index) of each
+      stored column; ``coll`` [C, T, Z, N]: the columns per unit density [cm^3 s^-1, or the observable's unit times
+      cm^3].
+    - ``params``: the pahchem Params (``dataclasses.asdict``); ``meta``: the build's other settings."""
+
+    name: str
+    nc: int
+    nh0: int
+    edges: dict
+    charges: tuple
+    nh_values: tuple
+    jumps: tuple
+    L0: np.ndarray
+    L1: np.ndarray
+    valid: np.ndarray
+    why: tuple
+    alphas: np.ndarray
+    e_mean: np.ndarray
+    f_unit: np.ndarray
+    photon_k: np.ndarray
+    photon_w: np.ndarray
+    lt: np.ndarray
+    coll_kinds: tuple
+    coll_cols: tuple
+    coll: np.ndarray
+    params: dict
+    meta: dict
+    observables: tuple = OBSERVABLES
+
+    @property
+    def shape(self):
+        return len(self.charges), len(self.nh_values)
+
+    # -- file format -------------------------------------------------------------------------------------------
+    def save(self, path):
+        """Write the kernels to ``path`` (npz: the arrays and a JSON header, ``FORMAT_VERSION``)."""
+        head = {"version": FORMAT_VERSION, "name": self.name, "nc": int(self.nc), "nh0": int(self.nh0),
+                "edges": {k: int(v) for k, v in self.edges.items()}, "charges": [int(z) for z in self.charges],
+                "nh_values": [int(n) for n in self.nh_values], "jumps": [list(map(int, j)) for j in self.jumps],
+                "why": list(self.why), "coll_kinds": list(self.coll_kinds),
+                "coll_cols": [[k, b, int(i)] for k, b, i in self.coll_cols], "observables": list(self.observables),
+                "params": self.params, "meta": self.meta}
+        np.savez_compressed(path, header=json.dumps(head, default=str), L0=self.L0, L1=self.L1, valid=self.valid,
+                            alphas=self.alphas, e_mean=self.e_mean, f_unit=self.f_unit, photon_k=self.photon_k,
+                            photon_w=self.photon_w, lt=self.lt, coll=self.coll)
+
+    @classmethod
+    def load(cls, path):
+        """The kernels written by ``save``."""
+        with np.load(path) as d:
+            head = json.loads(str(d["header"]))
+            if head["version"] != FORMAT_VERSION:
+                raise ValueError(f"{path}: kernel format {head['version']}, expected {FORMAT_VERSION}")
+            arr = {k: d[k] for k in d.files if k != "header"}
+        return cls(head["name"], head["nc"], head["nh0"], head["edges"], tuple(head["charges"]),
+                   tuple(head["nh_values"]), tuple(tuple(j) for j in head["jumps"]), arr["L0"], arr["L1"],
+                   arr["valid"].astype(bool), tuple(head["why"]), arr["alphas"], arr["e_mean"], arr["f_unit"],
+                   arr["photon_k"], arr["photon_w"], arr["lt"], tuple(head["coll_kinds"]),
+                   tuple((k, b, int(i)) for k, b, i in head["coll_cols"]), arr["coll"], head["params"], head["meta"],
+                   tuple(head["observables"]))
+
+    # -- a cell's rates ----------------------------------------------------------------------------------------
+    def slope_weights(self, g, egy=None):
+        """(a0, a1, t) of group g: the slopes bracketing the mean photon energy ``egy`` [eV], linear in it and clamped to
+        the bases' range; ``egy`` None: the slope alpha = 1."""
+        if egy is None:
+            a = int(np.argmin(np.abs(self.alphas - 1.0)))
+            return a, a, 0.0
+        em = self.e_mean[g]
+        order = np.argsort(em)
+        x = em[order]
+        if egy <= x[0]:
+            return int(order[0]), int(order[0]), 0.0
+        if egy >= x[-1]:
+            return int(order[-1]), int(order[-1]), 0.0
+        j = int(np.searchsorted(x, egy)) - 1
+        return int(order[j]), int(order[j + 1]), float((egy - x[j]) / (x[j + 1] - x[j]))
+
+    def _t_weights(self, T):
+        lt = np.log10(T)
+        j = int(np.clip(np.searchsorted(self.lt, lt) - 1, 0, self.lt.size - 2))
+        return j, float(np.clip((lt - self.lt[j]) / (self.lt[j + 1] - self.lt[j]), 0.0, 1.0))
+
+    def _densities(self, n_e, n_h, ions):
+        dens = {"e": float(n_e), "H": float(n_h)}
+        for ion, n in ions:
+            if ion not in self.coll_kinds:
+                raise ValueError(f"{self.name}: no collision columns for the ion {ion!r}")
+            dens[ion] = dens.get(ion, 0.0) + float(n)
+        return dens
+
+    def photon_rates(self, F, egy=None):
+        """(K[J, Z, N] [s^-1], W[O, Z, N]): the photon-driven jumps and observables of the group photon fluxes ``F``
+        [cm^-2 s^-1] (``egy``: each group's mean photon energy, or None). Groups that are not ``valid`` must carry no
+        flux."""
+        F = np.asarray(F, float)
+        if F.shape != self.L0.shape:
+            raise ValueError(f"{self.name}: {F.size} group fluxes for {self.L0.size} groups")
+        if np.any(F < 0.0):
+            raise ValueError("group photon fluxes must be >= 0")
+        if np.any((F > 0.0) & ~self.valid):
+            bad = list(np.nonzero((F > 0.0) & ~self.valid)[0])
+            raise ValueError(f"{self.name}: flux in groups without kernels {bad}: {[self.why[g] for g in bad]}")
+        K = np.zeros((len(self.jumps), *self.shape))
+        W = np.zeros((len(self.observables), *self.shape))
+        for g in np.nonzero(F > 0.0)[0]:
+            a0, a1, t = self.slope_weights(g, None if egy is None else egy[g])
+            K += F[g] * ((1.0 - t) * self.photon_k[g, a0] + t * self.photon_k[g, a1])
+            W += F[g] * ((1.0 - t) * self.photon_w[g, a0] + t * self.photon_w[g, a1])
+        return K, W
+
+    def collision_rates(self, T, n_e, n_h, ions=()):
+        """(K[J, Z, N] [s^-1], W[O, Z, N]): the collision-driven jumps and observables at T [K], n_e, n(H I) and the
+        ions ((name, n [cm^-3]), ...), linear in log10 T between the columns' nodes (clamped to them)."""
+        j, u = self._t_weights(T)
+        dens = self._densities(n_e, n_h, ions)
+        K = np.zeros((len(self.jumps), *self.shape))
+        W = np.zeros((len(self.observables), *self.shape))
+        for p, (kind, block, i) in enumerate(self.coll_cols):
+            n = dens.get(kind, 0.0)
+            if n == 0.0:
+                continue
+            v = n * ((1.0 - u) * self.coll[p, j] + u * self.coll[p, j + 1])
+            if block == "jump":
+                K[i] += v
+            else:
+                W[i] += v
+        return K, W
+
+    def ion_rates(self, T):
+        """{ion: K[J, Z, N]} [cm^3 s^-1]: each ion's steps per unit density at T (its recombination on the molecule)."""
+        j, u = self._t_weights(T)
+        out = {}
+        for p, (kind, block, i) in enumerate(self.coll_cols):
+            if kind in ("e", "H") or block != "jump":
+                continue
+            K = out.setdefault(kind, np.zeros((len(self.jumps), *self.shape)))
+            K[i] += (1.0 - u) * self.coll[p, j] + u * self.coll[p, j + 1]
+        return out
+
+    def rates(self, F, T, n_e, n_h, ions=(), egy=None):
+        """(K[J, Z, N], W[O, Z, N]) of a cell: ``photon_rates`` plus ``collision_rates``."""
+        Kp, Wp = self.photon_rates(F, egy)
+        Kc, Wc = self.collision_rates(T, n_e, n_h, ions)
+        return Kp + Kc, Wp + Wc
+
+    def network(self, K):
+        """A pahchem ``network.PAHNetwork`` on the anchor's states with the merged jumps' rates K[J, Z, N]."""
+        from pycalima.pahchem.network import PAHNetwork
+
+        net = PAHNetwork(self.charges, self.nh_values)
+        for (dz, dnh), r in zip(self.jumps, K, strict=True):
+            if r.any():
+                net.add(f"jump dZ {dz:+d} dN_H {dnh:+d}", r, dz, dnh)
+        return net
+
+    def outputs(self, F, W, T=None, ions=()):
+        """{name: value} of the state F[Z, N] (any, e.g. a steady state) with observables W[O, Z, N]: f(Z) ("f(+1)",
+        ...), "z_mean", "z_width", each observable, "carbon" (their sum), "alpha(<ion>)" [cm^3 s^-1] for each ion of
+        ``ions`` at T, and the hydrogenation shares ("bare", "dehydrogenated", "intact", "superh", "dnh")."""
+        z, nh = np.asarray(self.charges), np.asarray(self.nh_values)
+        fz = F.sum(axis=1)
+        out = {f"f({int(q):+d})": float(f) for q, f in zip(z, fz, strict=True)}
+        out["z_mean"] = float(fz @ z)
+        out["z_width"] = float(np.sqrt(max(fz @ z**2 - out["z_mean"] ** 2, 0.0)))
+        for o, k in enumerate(self.observables):
+            out[k] = float((W[o] * F).sum())
+        out["carbon"] = out["carbon_erode"] + out["carbon_cat"]
+        if ions:
+            Ki = self.ion_rates(T)
+            for ion, _ in ions:
+                out[f"alpha({ion})"] = float((Ki[ion] * F[None]).sum()) if ion in Ki else 0.0
+        fn = F.sum(axis=0)
+        out["bare"] = float(fn[nh == 0].sum())
+        out["dehydrogenated"] = float(fn[(nh > 0) & (nh < self.nh0)].sum())
+        out["intact"] = float(fn[nh == self.nh0].sum())
+        out["superh"] = float(fn[nh > self.nh0].sum())
+        out["dnh"] = float(fn @ (nh - self.nh0))
+        return out
+
+    def solve(self, F, T, n_e, n_h, ions=(), egy=None):
+        """(state F[Z, N], ``outputs``) of a cell: the steady state of the kernels' full network (pahchem's
+        ``steady_state_closed``; the per-node solver is P3's)."""
+        K, W = self.rates(F, T, n_e, n_h, ions, egy)
+        state = self.network(K).steady_state_closed()
+        return state, self.outputs(state, W, T, ions)
+
+
+#: round-off allowed below 0 in a basis difference (clipped to 0), relative to each state's larger term, and
+#: ``DIFF_FLOOR`` of the larger term's maximum over the states (where a step's deposits move all of it, its residual is
+#: round-off of the step, whatever G0); beyond it the build raises
+DIFF_RTOL = 1e-10
+DIFF_FLOOR = 1e-14
+
+
+def _clip(d, a, b, what):
+    """d = a - b with the round-off below 0 set to 0; raises past ``DIFF_RTOL`` of max(|a|, |b|) plus ``DIFF_FLOOR``
+    of its maximum over the states."""
+    big = np.maximum(np.abs(a), np.abs(b))
+    tol = DIFF_RTOL * big + DIFF_FLOOR * float(np.max(big, initial=0.0))
+    if np.any(d < -tol):
+        raise ValueError(f"{what}: a basis difference is negative beyond round-off ({float(d.min()):.3e})")
+    return np.where(d < 0.0, 0.0, d)
+
+
+def _diff(on, reg, scale, ion=False):
+    """({jump (dZ, dN_H): rate}, {observable: W}) of (on - reg) / scale (``_read`` tuples), differenced process by process
+    (a process of the regulariser cancels exactly) and then merged. "h2", "h_uptake" and "e_source" come from the
+    processes (``electrons_per_event``; ``ion``: the ions' steps, which free none)."""
+    _, _, p1, o1 = on
+    _, _, p0, o0 = reg
+    zero = np.zeros_like(next(iter(o1.values())))
+    jumps = {}
+    obs = {k: _clip(o1[k] - o0[k], o1[k], o0[k], k) / scale for k in o1}
+    obs.update(h2=zero.copy(), h_uptake=zero.copy(), e_source=zero.copy())
+    for key in set(p1) | set(p0):
+        a, b = p1.get(key, zero), p0.get(key, zero)
+        r = _clip(a - b, a, b, key[0]) / scale
+        if not r.any():
+            continue
+        name, dz, dnh, h2 = key
+        jumps[(dz, dnh)] = jumps.get((dz, dnh), 0.0) + r
+        obs["h2"] += h2 * r
+        if dnh > 0:
+            obs["h_uptake"] += dnh * r
+        if not ion:
+            obs["e_source"] += electrons_per_event(name) * r
+    return jumps, obs
+
+
+def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_kw=None, cache_dir=None):
+    """``AnchorKernels`` of the pahchem molecule ``mol`` (e.g. one of ``hydrogen_tables.library()``) on the groups
+    [L0, L1] (default ``standard_groups``), with the in-group slopes ``alphas``, the collision columns on ``lt`` for
+    n_e, n(H I) and ``ions`` (default ``group_tables.ION_NAMES``), and ``kernel_params(params_kw)``."""
+    from pycalima.pahchem import group_tables as GT
+    from pycalima.pahchem import population as P
+
+    if L0 is None or L1 is None:
+        L0, L1 = standard_groups()
+    L0, L1 = np.asarray(L0, float), np.asarray(L1, float)
+    alphas, lt = np.asarray(alphas, float), np.asarray(lt, float)
+    ions = tuple(GT.ION_NAMES if ions is None else ions)
+    valid, why = group_validity(L0, L1)
+    if not valid.any():
+        raise ValueError("no group with kernels: every group is below 1 eV or reaches the C K edge")
+    pop = population(mol, params_kw, cache_dir)
+    own = pop.library[0]
+    G, A = L0.size, alphas.size
+    e_mean, f_unit = np.zeros((G, A)), np.zeros((G, A))
+    states = None
+
+    def read(env):
+        nonlocal states
+        r = _read(pop, env)
+        if states is None:
+            states = (r[0], r[1])
+        elif (r[0], r[1]) != states:
+            raise ValueError(f"{mol.name}: the joint network's states differ between bases ({r[0]} x {len(r[1])})")
+        return r
+
+    photon = {}
+    for g in np.nonzero(valid)[0]:
+        lo, hi = max(L0[g], P.E_PH_MIN_EV), L1[g]
+        for a, alpha in enumerate(alphas):
+            f_unit[g, a], e_mean[g, a] = band_photons(photon_environment(1.0, alpha, lo, hi))
+            reg = read(photon_environment(G0_TINY, alpha, lo, hi))
+            photon[(g, a)] = _diff(read(photon_environment(G0_LIN, alpha, lo, hi)), reg, G0_LIN * f_unit[g, a])
+    # the collision columns, under the first valid group's first slope (every charge is live in any shape, and no
+    # collision rate depends on it)
+    g_b = int(np.nonzero(valid)[0][0])
+    lo_b, hi_b, a_b = max(L0[g_b], P.E_PH_MIN_EV), L1[g_b], alphas[0]
+    kinds = ("e", "H", *ions)
+    coll = {}
+    for t, lgt in enumerate(lt):
+        env0 = photon_environment(G0_TINY, a_b, lo_b, hi_b, T=10.0**lgt)
+        reg = read(env0)
+        for kind in kinds:
+            env = (replace(env0, n_e=N_REG + 1.0) if kind == "e" else replace(env0, n_h=N_REG + 1.0) if kind == "H"
+                   else replace(env0, ions=((kind, 1.0),)))
+            coll[(kind, t)] = _diff(read(env), reg, 1.0, ion=kind not in ("e", "H"))
+    keys = set()
+    for jumps, _ in list(photon.values()) + list(coll.values()):
+        keys |= {k for k, r in jumps.items() if np.any(r != 0.0)}
+    jumps = tuple(sorted(keys))
+    shape = (len(states[0]), len(states[1]))
+    pk = np.zeros((G, A, len(jumps), *shape))
+    pw = np.zeros((G, A, len(OBSERVABLES), *shape))
+    for (g, a), (jr, ob) in photon.items():
+        for j, key in enumerate(jumps):
+            pk[g, a, j] = jr.get(key, 0.0)
+        for o, k in enumerate(OBSERVABLES):
+            pw[g, a, o] = ob[k]
+    cols, data = [], []
+    for kind in kinds:
+        for j, key in enumerate(jumps):
+            c = np.array([coll[(kind, t)][0].get(key, np.zeros(shape)) for t in range(lt.size)])
+            if np.any(c != 0.0):
+                cols.append((kind, "jump", j))
+                data.append(c)
+        for o, k in enumerate(OBSERVABLES):
+            c = np.array([coll[(kind, t)][1][k] for t in range(lt.size)])
+            if np.any(c != 0.0):
+                cols.append((kind, "obs", o))
+                data.append(c)
+    meta = {"g0_lin": G0_LIN, "g0_tiny": G0_TINY, "n_reg": N_REG, "t_photon_k": T_PHOTON_K,
+            "kernel_params": {**KERNEL_PARAMS, **(params_kw or {})}, "source": own.name}
+    return AnchorKernels(own.name, int(own.nc), int(own.nh), dict(own.edges), tuple(states[0]), tuple(states[1]),
+                         jumps, L0, L1, valid, why, alphas, e_mean, f_unit, pk, pw, lt, kinds, tuple(cols),
+                         np.array(data) if data else np.zeros((0, lt.size, *shape)), _params_dict(pop.p), meta)
+
+
+def _params_dict(p):
+    """The pahchem Params as a JSON-safe dict."""
+    return json.loads(json.dumps(asdict(p), default=str))
+
+
+def slug(name):
+    """A file name for a molecule name ("C22H12 (2347)" -> "C22H12_2347")."""
+    return name.replace(" (", "_").replace(")", "").replace(" ", "_")
+
+
+def _prepare_job(job):
+    """Build and cache pahchem's bases of one molecule under one photon basis shape; (name, alpha, lo, hi, seconds)."""
+    import time
+
+    mol, alpha, lo, hi, params_kw, cache_dir = job
+    t = time.time()
+    population(mol, params_kw, cache_dir).joint_networks(photon_environment(G0_LIN, alpha, lo, hi))
+    return mol.name, float(alpha), float(lo), float(hi), time.time() - t
+
+
+def prepare(mols, L0=None, L1=None, alphas=ALPHAS, params_kw=None, cache_dir=None, workers=1):
+    """Build pahchem's bases of every (molecule, photon basis shape) on ``workers`` processes, the largest molecules and
+    hardest groups first; yields each job's (name, alpha, lo, hi, seconds). ``build_molecules`` then reads them from
+    ``cache_dir``."""
+    from pycalima.pahchem import population as P
+
+    if L0 is None or L1 is None:
+        L0, L1 = standard_groups()
+    valid, _ = group_validity(L0, L1)
+    jobs = [(m, a, max(L0[g], P.E_PH_MIN_EV), L1[g], params_kw, cache_dir) for m in mols
+            for g in np.nonzero(valid)[0] for a in alphas]
+    jobs.sort(key=lambda j: (-j[0].nc, -j[3]))
+    if workers > 1:
+        with ProcessPoolExecutor(workers) as ex:
+            yield from ex.map(_prepare_job, jobs)
+    else:
+        yield from map(_prepare_job, jobs)
+
+
+def _build_job(job):
+    import time
+
+    mol, L0, L1, params_kw, cache_dir, out = job
+    path = Path(out) / f"{slug(mol.name)}.npz"
+    t = time.time()
+    if not path.exists():
+        build_anchor(mol, L0, L1, params_kw=params_kw, cache_dir=cache_dir).save(path)
+    return mol.name, str(path), time.time() - t
+
+
+def build_molecules(mols, out, L0=None, L1=None, params_kw=None, cache_dir=None, workers=1):
+    """``build_anchor`` of each of ``mols`` into ``out``/<slug>.npz (files already there are kept), one molecule per
+    process, the largest first; yields (name, path, seconds)."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    jobs = sorted(((m, L0, L1, params_kw, cache_dir, out) for m in mols), key=lambda j: -j[0].nc)
+    if workers > 1:
+        with ProcessPoolExecutor(workers) as ex:
+            yield from ex.map(_build_job, jobs)
+    else:
+        yield from map(_build_job, jobs)

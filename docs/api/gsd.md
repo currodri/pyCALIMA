@@ -179,6 +179,27 @@ half of a wide bin fell inside the table's first interval).
 `tva_step_velocities` takes one velocity per moment and cell, for
 comparisons; it can leave the bin.
 
+`pah_kernels` holds the per-anchor kernels of the PAH lean operator. The
+molecular bins are in equilibrium per cell, and each is represented by compact
+anchor molecules (no quartet H). The kernels read pahchem's joint
+$(Z, N_{\rm H})$ chain read-only (`Population.joint_networks`,
+`joint_state_observables`) on basis environments: each a difference from a
+regulariser, with every charge of the ladder live. Per anchor they give:
+- the processes merged into their $(\Delta Z, \Delta N_{\rm H})$ jumps;
+- the observables per state: photoelectric heating, recombination cooling,
+  absorbed power, carbon loss split into erosion and catastrophic loss, H$_2$,
+  H uptake, and the free electrons, with the $\Delta Z = +2, +3$ steps counted;
+- linear photon kernels per RT group and in-group slope, per unit group photon
+  flux;
+- collision columns per unit $n_e$, $n({\rm H\,I})$ and ion density, on
+  $\log T$.
+
+`AnchorKernels` folds them with a cell's group fluxes and gas into a network
+and solves its steady state. The multiphoton processes are linearised through
+pahchem's lowest table node. The groups below 1 eV and those reaching the
+C K edge (the top standard group) have no kernels yet: pahchem's joint chain
+raises in C K-edge fields. The kernels store their pahchem `Params`.
+
 `materials` holds one record per grain material (bulk density, optics set,
 shattering constants, sputtering, sublimation and charging inputs, with
 sources), so every operator reads the same density; constants borrowed from
@@ -321,6 +342,7 @@ charging (phases 2a-2e of the plan). The AGN rim on the solver follows.
    pycalima.gsd.pairs
    pycalima.gsd.release
    pycalima.gsd.drift
+   pycalima.gsd.pah_kernels
    pycalima.gsd.optics
    pycalima.gsd._kernels
    pycalima.gsd._jit
