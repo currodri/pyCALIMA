@@ -4,7 +4,8 @@ The per-cell GSD operator adds opt-in features to these operators (a collision p
 With every feature off, the outputs must stay what they were before that work. ``data/gsd_golden.npz`` holds them for fixed inputs, which cover:
 - collisions, on both the fused table path and the generic path;
 - sputtering, and growth through the remap;
-- the gas exchange;
+- the gas exchange at its default law ('reactants', decided 2026-11-28: a hot graphite box and a cold silicate cell
+  with ion stages), and the earlier GD89 exchange ('exchange_gd89', unchanged since 39bec68);
 - the group charge solve, for graphite and for 'ac' (which needs the DustEM THEMIS data).
 
 Regenerate the file only on purpose (a new reference machine, at the commit that introduced it):
@@ -88,6 +89,52 @@ def case_growth():
 
 
 def case_exchange():
+    """The exchange at its default law ('reactants'): the hot graphite box of ``case_exchange_gd89`` (growth against
+    sublimation, the sticking ramp), then a cold silicate cell (O4MgSiFe: the key, the partners, the stage shares with
+    focused and repelled ions, the bare fraction)."""
+    from pycalima.gsd.closures import area_node, pieces, radius_moments
+    from pycalima.gsd.exchange import CellLaw, GrowthOptions, Population, bare_fraction_h09, chain_exchange
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.gsd.materials import get_material
+
+    def run(mat, grid, N, M, gas, stages, T, T_d, D, f_bare, dt, n):
+        for _ in range(n):
+            law = CellLaw(mat, grid, GrowthOptions(), T, np.full(grid.n_bins, T_d), gas, stages,
+                          radius_moments(pieces(grid, N, M), 2), area_node(grid, N, M)[0], D=D, f_bare=f_bare)
+            pop = Population(law.vapour, grid, N, M, law.T_d, nucleation=False, law=law)
+            r = chain_exchange(pop, law.key, law.per_gram, {e: law.shares(e) for e in gas}, gas, stages, T, dt)
+            N, M, gas = pop.N, pop.M, r.gas
+        return N, M, gas, r
+
+    out = {}
+    mat = get_material("graphite")
+    grid = MassGrid.from_radii(3e-8, 1e-3, 8, mat.rho)
+    n_C = 10 ** -3.44 * 1e10
+    a = grid.a_centres
+    w = np.exp(-np.log(a / 1e-5) ** 2 / (2 * 0.15 ** 2))
+    M = w / w.sum() * 0.99 * n_C * 12.011 * 1.66053906660e-24
+    N, M, gas, _ = run(mat, grid, M / grid.mass(a), M, {"C": 0.01 * n_C}, None, 1e4, 1700.0, None, None, 1e7, 3)
+    out.update(hot_N=N, hot_M=M, hot_gas_C=gas["C"])
+    mat = get_material("silicate")
+    grid = MassGrid.from_radii(1e-7, 1e-4, 1.0, mat.rho)
+    a = grid.a_centres
+    N = a ** -2.5
+    M = N * np.sqrt(grid.m_edges[:-1] * grid.m_edges[1:])
+    s = 0.5 * 300.0 * 3.24e-6 * mat.growth.unit_mass_amu * 1.66053906660e-24 / M.sum()
+    gas = {"O": 300.0 * 3.577e-4, "Mg": 300.0 * 6.368e-6, "Si": 300.0 * 3.24e-6, "Fe": 300.0 * 3.16e-7}
+    stages = {"O": np.array([1.0]), "Mg": np.array([0.05, 0.95]), "Si": np.array([0.1, 0.9]),
+              "Fe": np.array([0.2, 0.75, 0.05])}
+    D = np.ones((grid.n_bins, 3))
+    D[:, 1] = np.geomspace(30.0, 1e-9, grid.n_bins)
+    D[:, 2] = D[:, 1] ** 2
+    f_bare = bare_fraction_h09(gas["O"], 100.0, 1.7, np.full(grid.n_bins, 18.0))
+    N, M, gas, r = run(mat, grid, N * s, M * s, gas, stages, 100.0, 18.0, D, f_bare, 3e13, 3)
+    out.update(cold_N=N, cold_M=M, cold_gas=np.array([gas[e] for e in ("O", "Mg", "Si", "Fe")]),
+               cold_d_stages=np.concatenate([r.d_stages[e] for e in ("O", "Mg", "Si", "Fe")]))
+    return out
+
+
+def case_exchange_gd89():
     from pycalima.gsd.exchange import Population, exchange_step
     from pycalima.models.dust_radiation.sublimation_kinetics import get_sublimation_model
 
@@ -136,7 +183,7 @@ def case_charging(material):
 
 
 CASES = {"collide_table": lambda: case_collide("default"), "collide_generic": lambda: case_collide(None),
-         "sputter": case_sputter, "growth": case_growth, "exchange": case_exchange,
+         "sputter": case_sputter, "growth": case_growth, "exchange": case_exchange, "exchange_gd89": case_exchange_gd89,
          "charging_graphite": lambda: case_charging("graphite"), "charging_ac": lambda: case_charging("ac")}
 NEEDS_DUSTEM = {"charging_ac"}
 
