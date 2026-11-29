@@ -38,10 +38,42 @@ with the gas density held at its end-of-step value n (backward Euler in the
 gas): n is the root of n + X_dust(n) = X_total, which is monotone in n, so
 the step is stable for any dt and keeps n >= 0, and the gas is then set to
 X_total - X_dust so that every key element is conserved to round-off.
+
+The growth law of the per-cell operator (``cell``; decided 2026-11-28) is
+chosen with ``GrowthOptions``, whose every field is a run-time option with the
+decided default:
+
+- ``law``: 'reactants' (default), the law of poptrans's growth rewrite: per
+  grain da/dt = n_k G_k(a) - E(a), with the formula's key element k chosen per
+  cell by the least area-weighted arrival per stoichiometric unit,
+  G_k = (V_F / nu_k) alpha_k s_ice v_k sum_z x_k,z D_z(a) / 4 over the ion
+  stages z of k (each with its Coulomb factor D_z at the grains' charge), and
+  E the laboratory sublimation with the Kelvin term; 'lebourlot12', RAMSES's
+  classic law (Le Bourlot+12 S(T) x the ice factor, the element totals,
+  RAMSES's flux rule for the key, the rate cap); 'gd89', the law above
+  (``Population``) for parity.
+- ``sticking``: the low-T_d sticking of 'reactants': 'esmerian26' (default,
+  per element, ``materials.esmerian26_sticking``), 'unity', 'constant'
+  (``alpha``) or 'lebourlot12'. Above ``GrowthData.T_lo`` it ramps to the
+  vapour's evaporation coefficient (detailed balance).
+- ``ice``: 'bare' (growth on the ice-free surface only, the Hollenbach+09
+  coverage, s_ice,0 = 0), 'lebourlot12' (RAMSES's S_ice with its 0.1 floor) or
+  'none'; by default the law's own.
+- ``co``: carbon in CO is not available to growth: 'auto' (the cell's n_CO if
+  given, else the Dubois+24 cut), 'cell', 'dubois' or 'none'.
+- ``cap``: the classic law's rate cap.
+
+``CellLaw`` evaluates 'reactants' and 'lebourlot12' for one composition in
+one cell: every per-bin quantity once, G_k at the bins' area nodes, and G_k
+and E cached on the velocity table, as RAMSES will cache them per substep.
+The sublimation is skipped where every bin's T_d lies below
+``sublimation_gate`` (a 1 nm grain then needs over 10 Gyr to sublimate).
 """
 
 from __future__ import annotations
 
+import functools
+import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
@@ -72,6 +104,11 @@ class Population:
     the ionised rest accretes with that factor (else all of it at the
     geometric rate, as before). ``method`` selects the in-bin closure of the
     remap (``closures``; None: ``closures.DEFAULT_METHOD``).
+
+    ``law`` (a ``CellLaw``) replaces the velocity above by the law's
+    n G(a) - E(a), cached on the velocity table; such a population does not
+    nucleate. ``per_gram`` overrides the key atoms per gram of grains (the
+    grains' formula, when it differs from the model's unit).
     """
 
     model: object
@@ -89,6 +126,8 @@ class Population:
     microcanonical: bool = False
     kelvin: bool = True
     method: object = None
+    law: object = None
+    per_gram: Optional[float] = None
     _fcorr: tuple = field(default=None, repr=False)
     _profile: tuple = field(default=None, repr=False)
 
@@ -101,6 +140,10 @@ class Population:
 
     @property
     def key_atoms_per_gram(self) -> float:
+        if self.per_gram is not None:
+            return self.per_gram
+        if self.law is not None:
+            return self.law.per_gram_key
         return self.model.key_per_unit / (self.model.unit_mass_amu * _AMU)
 
     def key_atoms(self) -> float:
@@ -126,6 +169,8 @@ class Population:
 
     def adot(self, n_key, T_gas):
         """Vectorised da/dt(a) [cm s^-1] for key-species density n_key [cm^-3]."""
+        if self.law is not None:
+            return lambda a: self.law.rate(n_key, a)
         m = self.model
         V = m.unit_volume_cm3
         m_X = m.key_mass_amu * _AMU
@@ -155,9 +200,12 @@ class Population:
     def advanced(self, n_key, T_gas, dt, nucleate=True):
         """(N, M, overflow_N, overflow_M, born) after dt at fixed gas n_key (no
         mutation); ``born`` is the number nucleated in the step."""
-        rate = self.adot(n_key, T_gas)
-        table = velocity_table(rate, self.grid.a_edges[0] * 0.3, self.grid.a_edges[-1] * 3.0,
-                               self.table_points)
+        lo, hi = self.grid.a_edges[0] * 0.3, self.grid.a_edges[-1] * 3.0
+        if self.law is not None:
+            table = self.law.table(n_key, lo, hi, self.table_points)
+        else:
+            rate = self.adot(n_key, T_gas)
+            table = velocity_table(rate, lo, hi, self.table_points)
         meth = resolve(self.method)
         # the reconstruction of (N, M) is the same for every gas density the root finder tries
         if (self._profile is None or self._profile[0] is not self.N or self._profile[1] is not self.M
@@ -169,7 +217,7 @@ class Population:
                                       lambda a: advance(table, a, dt),
                                       profile=self._profile[2], method=meth)
         born = 0.0
-        if nucleate and self.nucleation and n_key > 0.0:
+        if nucleate and self.nucleation and self.law is None and n_key > 0.0:
             T_c = self.T_cluster if self.T_cluster is not None else float(self.T_d[0])
             J, n_star = ds.steady_state_nucleation_rate(
                 self.model, self.neutral_fraction * n_key, T_c, T_gas)
@@ -292,3 +340,326 @@ def _implicit_step(pops, gas, key, T_gas, dt, rtol):
         born += b
     gas[key] = max(total - sum(p.key_atoms() for p in pops), 0.0)
     return born
+
+
+# =====================================================================================================================
+# The growth law of the per-cell exchange (decided 2026-11-28)
+# =====================================================================================================================
+
+#: the choices of ``GrowthOptions``
+LAWS = ("reactants", "lebourlot12", "gd89")
+STICKING = ("esmerian26", "unity", "constant", "lebourlot12")
+ICE = ("bare", "lebourlot12", "none")
+CO = ("auto", "cell", "dubois", "none")
+#: each law's ice treatment when ``GrowthOptions.ice`` is None
+LAW_ICE = {"reactants": "bare", "lebourlot12": "lebourlot12", "gd89": "none"}
+
+_GYR = 1e9 * 3.15576e7
+#: the sublimation gate (decided 2026-11-28): sublimation is skipped where T_d lies below the temperature at which a
+#: grain of GATE_RADIUS [cm] sublimates by GATE_RADIUS in GATE_TIME [s]
+GATE_RADIUS = 1e-7
+GATE_TIME = 10.0 * _GYR
+
+
+@dataclass(frozen=True)
+class GrowthOptions:
+    """The growth law of the per-cell exchange and its options (module doc). Every field is a run-time choice with the
+    decided default (2026-11-28), to be marginalised over.
+
+    - ``law``: 'reactants', 'lebourlot12' or 'gd89'.
+    - ``sticking``: the low-T_d sticking of 'reactants' ('lebourlot12' and 'gd89' carry their own): 'esmerian26'
+      (Esmerian+26 per element, ``materials.esmerian26_sticking``), 'unity', 'constant' (``alpha``) or 'lebourlot12'
+      (S(T) = 1 / (1 + 1e-4 T^1.5)). Above ``GrowthData.T_lo`` every option ramps to the vapour's evaporation
+      coefficient (``sticking``).
+    - ``alpha``: the value of sticking='constant'.
+    - ``ice``: 'bare' (growth on the ice-free surface only: s_ice = f_bare, s_ice,0 = 0), 'lebourlot12' (RAMSES's
+      S_ice = 0.1 + 0.9 f_bare in [0.1, 1]) or 'none' (s_ice = 1); None: the law's own (``LAW_ICE``).
+    - ``co``: carbon locked in CO does not grow grains (``available_gas``): 'auto' (the cell's n_CO if it gives one, else
+      'dubois'), 'cell' (the cell's n_CO, required), 'dubois' (no gas carbon above ``co_density``) or 'none'.
+    - ``co_density`` [cm^-3]: the n_H of the Dubois+24 cut.
+    - ``cap`` [s^-1]: 'lebourlot12' only, RAMSES's ``max_accretion_rate`` on (dM/dt)/M, i.e. da/dt <= cap a / 3 (RAMSES's
+      default 1e-7); None: no cap."""
+
+    law: str = "reactants"
+    sticking: str = "esmerian26"
+    alpha: float = 0.3
+    ice: Optional[str] = None
+    co: str = "auto"
+    co_density: float = 1e3
+    cap: Optional[float] = 1e-7
+
+    def __post_init__(self):
+        for name, val, allowed in (("law", self.law, LAWS), ("sticking", self.sticking, STICKING),
+                                   ("co", self.co, CO)):
+            if val not in allowed:
+                raise ValueError(f"GrowthOptions.{name} = {val!r}; allowed: {allowed}")
+        if self.ice is not None and self.ice not in ICE:
+            raise ValueError(f"GrowthOptions.ice = {self.ice!r}; allowed: {ICE} or None")
+        if not 0.0 < self.alpha <= 1.0:
+            raise ValueError("GrowthOptions.alpha must lie in (0, 1]")
+
+    @property
+    def ice_model(self) -> str:
+        """The ice treatment in force: ``ice``, or the law's own."""
+        return self.ice if self.ice is not None else LAW_ICE[self.law]
+
+
+def lebourlot12_sticking(T):
+    """Le Bourlot+12 S(T) = 1 / (1 + 1e-4 T^1.5), as RAMSES writes it (their App. C.2, T2 = 464 K: an empirical H-atom
+    law)."""
+    T = np.asarray(T, float)
+    return 1.0 / (1.0 + 1e-4 * T ** 1.5)
+
+
+def low_sticking(opt: GrowthOptions, element: str, T_gas):
+    """The sticking of ``element`` at T_d below the ramp, for ``opt.sticking``."""
+    from .materials import esmerian26_sticking
+
+    if opt.sticking == "esmerian26":
+        return np.asarray(esmerian26_sticking(element, T_gas), float)
+    T = np.asarray(T_gas, float)
+    if opt.sticking == "unity":
+        return np.ones_like(T)
+    if opt.sticking == "constant":
+        return np.full_like(T, opt.alpha)
+    return lebourlot12_sticking(T)
+
+
+def sticking(opt: GrowthOptions, growth, vapour, element: str, T_gas, T_d):
+    """alpha_e(T, T_d) of 'reactants': ``low_sticking`` up to ``growth.T_lo``, the vapour's flux-weighted evaporation
+    coefficient (``SublimationModel.condensation_alpha``) from ``growth.T_hi``, log-linear in T_d between. At
+    T_d >= T_hi growth and sublimation then balance at the vapour's saturation (detailed balance)."""
+    T_d = np.asarray(T_d, float)
+    lo = np.array(np.broadcast_to(low_sticking(opt, element, T_gas), T_d.shape), float)
+    f = np.clip((T_d - growth.T_lo) / (growth.T_hi - growth.T_lo), 0.0, 1.0)
+    if not np.any(f > 0.0):
+        return lo
+    hi = np.asarray(vapour.condensation_alpha(np.maximum(T_d, 1.0)), float)
+    ramp = np.exp(np.log(lo) + f * (np.log(hi) - np.log(lo)))
+    return np.where(f >= 1.0, hi, np.where(f > 0.0, ramp, lo))
+
+
+#: RAMSES's ``Hollenbach2009_icemodel`` (calima/dust_surface_chemistry.f90): O's mean speed per sqrt(T)
+#: [cm s^-1 K^-1/2], F0 Y = 1e8 cm^-2 s^-1 x 3e-3, monolayers per unit H2O coverage (the mantle taken half H2O), no ice
+#: at T_d >= 100 K
+H09_V_O = 3624.65
+H09_F0_Y = 3e5
+H09_LAYERS = 2.0
+H09_T_ICE = 100.0
+
+
+def bare_fraction_h09(n_O, T, G0, T_d):
+    """The ice-free fraction of the grain surface, until the effective ice model replaces it (the ``f_bare`` hook of
+    ``cell.precool``).
+
+    Hollenbach+09 Eq. 22 gives the H2O-ice coverage from O sticking against photodesorption,
+    f_s = n_O v_O / (G0 F0 Y), with Y = 3e-3 and F0 = 1e8 cm^-2 s^-1 (G0 the local field in Habing units). RAMSES's
+    ``Hollenbach2009_icemodel`` takes N = f_s / 0.5 monolayers (the mantle half H2O), the bare fraction exp(-N) and no
+    ice at T_d >= 100 K. This is that routine without its 0.1 floor, which has no source (decided 2026-11-28,
+    lit/REPORT.md L5). Per value of T_d [K]; n_O [cm^-3] is the O available in the gas, T [K] the gas temperature."""
+    T_d = np.asarray(T_d, float)
+    N = H09_LAYERS * n_O * (H09_V_O * math.sqrt(T)) / (max(G0, 1e-5) * H09_F0_Y)
+    return np.where(T_d >= H09_T_ICE, 1.0, math.exp(-N))
+
+
+def ice_factor(f_bare, ice: str):
+    """s_ice from the bare fraction: 'bare' f_bare (s_ice,0 = 0), 'lebourlot12' RAMSES's 0.1 + 0.9 f_bare clipped to
+    [0.1, 1], 'none' 1."""
+    f = np.asarray(f_bare, float)
+    if ice == "bare":
+        return f.copy()
+    if ice == "lebourlot12":
+        return np.clip(0.1 + 0.9 * f, 0.1, 1.0)
+    if ice == "none":
+        return np.ones_like(f)
+    raise ValueError(f"unknown ice treatment {ice!r}; allowed: {ICE}")
+
+
+def available_gas(gas: dict, opt: GrowthOptions, n_H: float, n_CO: Optional[float] = None) -> dict:
+    """The gas of each element available to growth [cm^-3] (``GrowthOptions.co``).
+
+    - With the cell's CO ('cell', or 'auto' with ``n_CO`` given): C and O each lose n_CO, as RTZ's element densities for
+      CALIMA exclude CO (``nElement_dep``).
+    - 'dubois' (or 'auto' without ``n_CO``): above n_H = ``co_density`` no gas carbon is available, the rule of Dubois
+      et al. (2024, Sect. 3.4: "carbon in the gas phase is fully molecular (CO) above a gas density of n > 1e3 H cm^-3").
+    - 'none': all of it."""
+    out = {e: float(v) for e, v in gas.items()}
+    mode = opt.co
+    if mode == "auto":
+        mode = "cell" if n_CO is not None else "dubois"
+    if mode == "cell":
+        if n_CO is None:
+            raise ValueError("GrowthOptions.co = 'cell' needs the cell's n_CO")
+        for e in ("C", "O"):
+            if e in out:
+                out[e] = max(out[e] - float(n_CO), 0.0)
+    elif mode == "dubois" and n_H > opt.co_density and "C" in out:
+        out["C"] = 0.0
+    return out
+
+
+@functools.lru_cache(maxsize=64)
+def sublimation_gate(model, a: float = GATE_RADIUS, t: float = GATE_TIME) -> float:
+    """The T_d [K] at which a grain of radius ``a`` [cm] sublimates at the rate a / t [cm/s] (``model``'s flux with the
+    Kelvin term, as ``CellLaw.E``). The rate grows with T_d and falls with radius, so below this T_d no grain of radius
+    >= a loses more than a in t: skipping the sublimation there is exact to that tolerance."""
+    V = model.unit_volume_cm3
+    c = model.theta * max(4.0 / 3.0 * math.pi * a ** 3 / V, 1.0) ** (-1.0 / 3.0)
+    target = math.log(a / t / V)
+
+    def f(T):
+        return float(model.log_flux(T)) + min(c / T, 700.0) - target
+
+    return brentq(f, 30.0, 2e4, xtol=1e-12, rtol=1e-15, maxiter=200)
+
+
+def stage_fractions(stages: Optional[dict], element: str) -> np.ndarray:
+    """The fractions of ``element``'s free gas in its ion stages z = 0, 1, ...: ``stages[element]``, normalised; all
+    neutral where ``stages`` does not give the element."""
+    if stages is None or element not in stages:
+        return np.array([1.0])
+    x = np.asarray(stages[element], float)
+    if x.ndim != 1 or x.size == 0 or np.any(x < 0.0) or not x.sum() > 0.0:
+        raise ValueError(f"stage fractions of {element!r} must be non-negative with a positive sum")
+    return x / x.sum()
+
+
+def _vbar(T, m_amu):
+    return math.sqrt(8.0 * _KB * T / (math.pi * m_amu * _AMU))
+
+
+class CellLaw:
+    """da/dt(a; n_k) = n_k G_k(a) - E(a) of one composition's grains in one cell over one substep, for the laws
+    'reactants' and 'lebourlot12' (module doc).
+
+    Inputs, per bin of ``grid`` (the composition's grain bins): ``T_d`` [K], ``area`` = int a^2 dN [cm^2 cm^-3] of the
+    current state, and at the node radii ``a_node`` [cm] (where precool solved the charge) the Coulomb factors
+    ``D[:, z]`` of each ion charge z (column 0 is the neutrals' 1; None: neutral grains) and the bare fraction
+    ``f_bare`` (None: 1). Per element of the material's formula: ``gas``, the density available to growth [cm^-3]
+    (``available_gas``), and ``stages``, its free gas's fractions per ion stage (``stage_fractions``).
+
+    Every per-bin quantity is computed once: the sticking alpha_e and the ice factor s per bin (at the bin's T_d), and
+    the node values G_e,b = (V_F / nu_e) alpha_e,b s_b v_e sum_z x_e,z D_z,b / 4 ('lebourlot12': S(T) S_ice,b
+    V_F v_e / (4 nu_e), the element totals). Between the nodes G_k is interpolated log-log in a, constant beyond the end
+    nodes, as the mirror's ion focusing. E(a) = V_u J(T_d(a)) exp(min(theta N_u^-1/3 / T_d, 700)) is the vapour's
+    sublimation (the material's ``GrowthData.vapour``) with T_d linear in ln a through the bins' geometric centres,
+    and zero where every bin lies below ``sublimation_gate``. ``table`` caches G_k and E on the velocity table.
+
+    The key k: 'reactants', the least area-weighted arrival per stoichiometric unit, argmin_e n_e sum_b area_b G_e,b;
+    'lebourlot12', RAMSES's ``limit_rate``, argmin_e n_e / (nu_e sqrt(m_e)) over the element totals."""
+
+    def __init__(self, material, grid, opt: GrowthOptions, T_gas: float, T_d, gas: dict, stages: Optional[dict],
+                 area, a_node, D=None, f_bare=None):
+        if opt.law not in ("reactants", "lebourlot12"):
+            raise ValueError(f"CellLaw evaluates 'reactants' and 'lebourlot12', not {opt.law!r}")
+        g = material.growth
+        if g is None:
+            raise ValueError(f"material {material.name!r} has no growth data")
+        if not np.isclose(material.rho, grid.rho, rtol=1e-12):
+            raise ValueError(f"the material's density ({material.rho}) differs from the grid's ({grid.rho})")
+        missing = [e for e in g.elements if e not in gas]
+        if missing:
+            raise ValueError(f"the gas lacks the elements {missing} of {material.name!r}")
+        from .materials import ELEMENT_AMU
+
+        nb = grid.n_bins
+        self.material, self.growth, self.grid, self.opt = material, g, grid, opt
+        self.vapour = material.sublimation_model(g.vapour)
+        self.T_gas = float(T_gas)
+        self.T_d = np.broadcast_to(np.asarray(T_d, float), (nb,)).copy()
+        self.elements, self.nu = g.elements, g.nu
+        self.per_gram = g.atoms_per_gram()
+        self.V_F = g.unit_mass_amu * _AMU / grid.rho
+        self.n = {e: float(gas[e]) for e in self.elements}
+        self.x = {e: stage_fractions(stages, e) for e in self.elements}
+        self.area = np.asarray(area, float)
+        self.a_node = np.asarray(a_node, float)
+        self._D = None if D is None else np.asarray(D, float)
+        self.s_ice = ice_factor(np.ones(nb) if f_bare is None else np.asarray(f_bare, float), opt.ice_model)
+        if opt.law == "reactants":
+            self.alpha = {e: sticking(opt, g, self.vapour, e, self.T_gas, self.T_d) for e in self.elements}
+            self.coul = {e: self._coulomb(e) for e in self.elements}
+        else:
+            s_lb = float(lebourlot12_sticking(self.T_gas))
+            self.alpha = {e: np.full(nb, s_lb) for e in self.elements}
+            self.coul = {e: np.ones(nb) for e in self.elements}
+        self.v = {e: _vbar(self.T_gas, ELEMENT_AMU[e]) for e in self.elements}
+        self.G_node = {e: self.V_F / self.nu[e] * self.alpha[e] * self.s_ice * self.v[e] * self.coul[e] / 4.0
+                       for e in self.elements}
+        self.key = self._key(ELEMENT_AMU)
+        self.per_gram_key = self.per_gram[self.key]
+        self.T_gate = sublimation_gate(self.vapour)
+        self.gated = bool(np.max(self.T_d) < self.T_gate)
+        self._la_node = np.log(self.a_node)
+        self._lG = np.log(np.maximum(self.G_node[self.key], 1e-300))
+        self._table = None
+
+    def _stage_D(self, z):
+        if z == 0 or self._D is None:
+            return np.ones(self.grid.n_bins)
+        if z >= self._D.shape[1]:
+            raise ValueError(f"no Coulomb factor for ion charge +{z}")
+        return self._D[:, z]
+
+    def _coulomb(self, e):
+        out = np.zeros(self.grid.n_bins)
+        for z, xz in enumerate(self.x[e]):
+            if xz > 0.0:
+                out = out + xz * self._stage_D(z)
+        return out
+
+    def _key(self, masses):
+        if self.opt.law == "reactants" and np.any(self.area > 0.0):
+            r = [self.n[e] * float(np.sum(self.area * self.G_node[e])) for e in self.elements]
+        else:                       # RAMSES's limit_rate (and any rule, with no grains to grow)
+            r = [self.n[e] / (self.nu[e] * math.sqrt(masses[e])) for e in self.elements]
+        return self.elements[int(np.argmin(r))]
+
+    # -- the law ------------------------------------------------------------------------------------------------------
+    def G(self, a):
+        """G_k(a) [cm s^-1 per cm^-3 of the key element]."""
+        la = np.log(np.maximum(np.asarray(a, float), 1e-30))
+        return np.exp(np.interp(la, self._la_node, self._lG))
+
+    def E(self, a):
+        """The sublimation term E(a) >= 0 [cm s^-1]."""
+        a = np.asarray(a, float)
+        if self.gated:
+            return np.zeros(a.shape)
+        m = self.vapour
+        V = m.unit_volume_cm3
+        T = np.interp(np.log(np.maximum(a, 1e-30)), np.log(self.grid.a_centres), self.T_d)
+        N_u = np.maximum((4.0 / 3.0) * np.pi * np.maximum(a, 1e-30) ** 3 / V, 1.0)
+        return V * m.flux(T) * np.exp(np.minimum(m.theta * N_u ** (-1.0 / 3.0) / T, 700.0))
+
+    def _growth(self, n, a, G):
+        grow = n * G
+        if self.opt.law == "lebourlot12" and self.opt.cap is not None:
+            grow = np.minimum(grow, self.opt.cap * np.asarray(a, float) / 3.0)
+        return grow
+
+    def rate(self, n, a):
+        """da/dt(a) [cm s^-1] at the key element's density n [cm^-3]."""
+        return self._growth(n, a, self.G(a)) - self.E(a)
+
+    def table(self, n, a_lo, a_hi, n_points):
+        """The velocity table (radii, da/dt) at n, as ``remap.velocity_table``; G_k and E cached at its radii."""
+        key = (float(a_lo), float(a_hi), int(n_points))
+        if self._table is None or self._table[0] != key:
+            ta = np.geomspace(a_lo, a_hi, n_points)
+            self._table = (key, ta, self.G(ta), self.E(ta))
+        _, ta, G, E = self._table
+        return ta, self._growth(n, ta, G) - E
+
+    def shares(self, e):
+        """Each ion stage's share of what element e deposits: x_z F_z / sum_z x_z F_z with
+        F_z = sum_b area_b alpha_e,b s_b D_z,b, the area-weighted flux at the nodes (poptrans's nu_r R F_c / Phi_r);
+        'lebourlot12' (no focusing), x_z."""
+        x = self.x[e]
+        if self.opt.law == "lebourlot12" or self._D is None or not np.any(self.area > 0.0):
+            return x.copy()
+        wa = self.area * self.alpha[e] * self.s_ice
+        F = np.array([float(np.sum(wa * self._stage_D(z))) if xz > 0.0 else 0.0 for z, xz in enumerate(x)])
+        f = x * F
+        tot = f.sum()
+        return f / tot if tot > 0.0 else x.copy()
