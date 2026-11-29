@@ -25,6 +25,14 @@ re-implemented here.
   barriers make those rates steep in T. In log rate the error there is 3-8 % (P2's V1, case d).
 - **Observables** (``OBSERVABLES``), per molecule in each state (Z, N_H), so that O = sum W F for any state F:
   - "heating" [erg s^-1]: the photoelectric heating of the gas;
+  - "pah_heating" [erg s^-1]: the PAH's own heating, the IR power it emits (``_pah_heating``):
+    - the bases' photon and recombination heating of each state (``Population.state_powers``), on the member
+      pahchem's emission takes for its N_H: N_H0 ... N_H0 - 3 their own, the super-hydrogenated states the parent's,
+      the deeper states none (``Population.emission_weights``);
+    - the deposits' IR power (``Population.joint_deposit_powers``, PR #40): the product-state ionisation heat, the
+      captures, the C 1s Auger excitation, less the captures the bases emit. pahchem puts each on the charge that emits
+      it (PR #38); the weight sums them over the emitting charges, in the source state's share, so that sum W F is
+      the molecule's total. The split by emitting charge is not kept;
   - "cooling" [erg s^-1]: the recombination cooling;
   - "absorbed" [erg s^-1]: the absorbed power;
   - "carbon_erode" [C atoms s^-1]: the sequential losses: the bare skeleton's C, C2 and C3 channels, C2H2 (2 C each)
@@ -57,13 +65,10 @@ Everything else is pahchem's default: fission routing (R1), the C 1s live-state 
 cold limit, the super-H chain to N_H0 + 4. No ad hoc factor enters (R5). The kernels store their Params
 (``AnchorKernels.params``).
 
-**Groups not built** (``valid`` False, ``why``):
-- those below pahchem's lowest photon energy (``population.E_PH_MIN_EV``, 1 eV): the 0.1-1 eV group;
-- those reaching the C K edge (pahchem's ``K_GRID``, from 282 eV): the top group of the standard eight, 54.42-500 eV.
-  There pahchem's joint chain raises in ``Population._joint_build``: "deposits of dZ +j exceed the charge step they
-  ride on". It is a round-off false positive, found 2026-11-28 (P2) and awaiting a pahchem change. When C 1s products
-  lose H with probability ~1, the check compares the last deposit with the step left after the others, a residual of
-  round-off size, at a tolerance relative to that residual: C22H12 trips at 2e-18 of the original step.
+**Groups not built** (``valid`` False, ``why``): those below pahchem's lowest photon energy
+(``population.E_PH_MIN_EV``, 1 eV), the 0.1-1 eV group of the standard eight. The groups reaching the C K edge (from
+282 eV, ``population.K_GRID``) are built since PR #40 (2026-11-29): before it pahchem's joint chain raised in every
+such field, its deposit check a round-off false positive (found 2026-11-28, P2).
 
 The builder caches pahchem's bases on disk (``Population``'s ``cache_dir``). ``prepare`` builds them per (molecule,
 shape) in parallel, and ``build_molecules`` then assembles and saves each molecule's kernels.
@@ -77,7 +82,8 @@ from pathlib import Path
 
 import numpy as np
 
-FORMAT_VERSION = 1
+#: 2 (2026-11-29): the observable "pah_heating"
+FORMAT_VERSION = 2
 #: pahchem Params beyond its defaults (R7; module docstring)
 KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True}
 #: in-group slopes of the photon bases (F_nu ~ nu^-alpha, photon flux per eV ~ E^-(alpha + 1)): from a rising E^2 (a
@@ -94,7 +100,8 @@ N_REG = 1.0
 T_PHOTON_K = 100.0
 #: log10 T [K] of the collision columns (3 K - 1e8 K; hot gas and cosmic rays are P6's)
 LT = np.round(np.arange(0.5, 8.0 + 1e-9, 0.1), 6)
-OBSERVABLES = ("heating", "cooling", "absorbed", "carbon_erode", "carbon_cat", "h2", "h_uptake", "e_source")
+OBSERVABLES = ("heating", "pah_heating", "cooling", "absorbed", "carbon_erode", "carbon_cat", "h2", "h_uptake",
+               "e_source")
 #: the bare skeleton's destruction keys of ``joint_state_observables`` that are not channels
 _NOT_CHANNELS = {"C2H2", "explosions", "cr_beyond", "hot_beyond", "knockout", "events", "carbon", "h2", "heating",
                  "cooling", "absorbed"}
@@ -121,18 +128,9 @@ def group_validity(L0, L1):
     L0, L1 = np.asarray(L0, float), np.asarray(L1, float)
     if L0.shape != L1.shape or np.any(L1 <= L0):
         raise ValueError("each group needs L0 < L1")
-    valid, why = [], []
-    for hi in L1:
-        if hi <= P.E_PH_MIN_EV:
-            valid.append(False)
-            why.append(f"below pahchem's lowest photon energy ({P.E_PH_MIN_EV:g} eV)")
-        elif hi >= P.K_GRID[0]:
-            valid.append(False)
-            why.append("reaches the C K edge: pahchem's joint chain raises there (its deposit check, found 2026-11-28)")
-        else:
-            valid.append(True)
-            why.append("")
-    return np.array(valid), tuple(why)
+    valid = L1 > P.E_PH_MIN_EV
+    why = tuple("" if v else f"below pahchem's lowest photon energy ({P.E_PH_MIN_EV:g} eV)" for v in valid)
+    return valid, why
 
 
 def electrons_per_event(name):
@@ -200,10 +198,39 @@ def population(mol, params_kw=None, cache_dir=None):
     return P.Population([mol], {"all": (1.0, 1e4)}, params=kernel_params(params_kw), cache_dir=cache)
 
 
+def _emitting_members(pop, nn):
+    """k[N_H] (N_H = 0 ... nn - 1): the hydrogenation member N_H0 - k of pahchem's bases that the joint chain's state
+    N_H emits as, as ``Population.emission_weights`` and ``joint_deposit_powers`` take it: N_H0 ... N_H0 - 3 their own,
+    the super-hydrogenated states the parent's (k = 0), the deeper states none (-1); every N_H the parent's without
+    ``dehydrogenated_emission``."""
+    from pycalima.pahchem import population as P
+
+    nh0 = pop.library[0].nh
+    k = np.zeros(nn, dtype=int)
+    if pop.dehydrogenated_emission:
+        kmax = min(P.N_EMITTING, nh0)
+        k[:nh0 + 1] = -1
+        k[nh0 - kmax + 1:nh0 + 1] = np.arange(kmax)[::-1]
+    return k
+
+
+def _pah_heating(pop, env, net):
+    """W[Z, N_H] [erg s^-1 per molecule in the state]: the PAH heating (module docstring) on ``net``'s states, the bases'
+    IR power at the state's G0 and the deposits' (``joint_deposit_powers``) summed over the charges that emit them."""
+    from pycalima.pahchem import chemistry, dos
+    from pycalima.pahchem import population as P
+
+    lo = int(net.charges[0]) - pop.zmin
+    E = pop.state_powers(P.field_shape(env))[0, lo:lo + len(net.charges)]        # [cm^-1 s^-1] at G0 = 1
+    k = _emitting_members(pop, len(net.nh_values))
+    base = np.where(k >= 0, env.g0 * E[:, np.maximum(k, 0)], 0.0)
+    return (base + pop.joint_deposit_powers(env)[0].sum(axis=0)) * (chemistry.EV_ERG / dos.CM_PER_EV)
+
+
 def _read(pop, env):
     """(charges, nh_values, {(name, dZ, dN_H, H2): rate[Z, N_H]}, {observable: W[Z, N_H]}) of the population's one
     molecule at ``env``: its joint network's processes, and the observables of ``joint_state_observables`` ("heating",
-    "cooling", "absorbed", and carbon split by ``carbon_split``)."""
+    "cooling", "absorbed", and carbon split by ``carbon_split``) and "pah_heating" (``_pah_heating``)."""
     from pycalima.pahchem import population as P
 
     net = pop.joint_networks(env)[0]
@@ -214,6 +241,7 @@ def _read(pop, env):
         key = (p.name, int(p.dz), int(p.dnh), int(p.h2_released))
         procs[key] = procs.get(key, 0.0) + p.rate
     obs = {k: np.asarray(W[k], float) for k in ("heating", "cooling", "absorbed")}
+    obs["pah_heating"] = _pah_heating(pop, env, net)
     channels = {name: n for name, n, *_ in P.bare_channels(mol, pop.p)}
     extra = set(W) - _NOT_CHANNELS - set(channels)
     if extra:

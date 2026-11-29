@@ -66,17 +66,19 @@ def test_carbon_split_covers_every_destruction_key():
 
 
 def test_the_standard_groups_without_kernels_are_flagged():
+    """Only the 0.1-1 eV group, below pahchem's photon grid; the C K edge groups build since PR #40."""
     L0, L1 = PK.standard_groups()
     valid, why = PK.group_validity(L0, L1)
-    assert L0.size == 8 and list(valid) == [False] + [True] * 6 + [False]
-    assert "1 eV" in why[0] and "C K edge" in why[-1]
+    assert L0.size == 8 and list(valid) == [False] + [True] * 7
+    assert "1 eV" in why[0] and not any(why[1:])
     agn = PK.group_validity(*PK.agn_groups())[0]
-    assert agn.size == 12 and not agn[0] and not agn[8:].any()          # 300 eV and up reach the edge
+    assert agn.size == 12 and list(agn) == [False] + [True] * 11
 
 
 @pytest.fixture(scope="module")
 def anchor(tmp_path_factory):
-    """The smallest anchor's kernels on one group (two slopes) and three T nodes, with pahchem's own population."""
+    """The smallest anchor's kernels on two groups, 5.6-11.2 eV and the top one, 54.42-500 eV (to the C K edge), with
+    two slopes and three T nodes, and pahchem's own population."""
     from pycalima.pahchem import hydrogen_tables as HT
 
     try:
@@ -85,16 +87,17 @@ def anchor(tmp_path_factory):
         pytest.skip(f"pahchem's PAHdb v4.00 library is not available: {e}")
     mol = by[ANCHOR]
     cache = tmp_path_factory.mktemp("pahchem_population_basis")
-    k = PK.build_anchor(mol, L0=(0.1, 5.6), L1=(1.0, 11.2), alphas=(1.0, 5.0), lt=LT_TEST, ions=IONS_TEST,
-                        cache_dir=cache)
+    k = PK.build_anchor(mol, L0=(0.1, 5.6, 54.42), L1=(1.0, 11.2, 500.0), alphas=(1.0, 5.0), lt=LT_TEST,
+                        ions=IONS_TEST, cache_dir=cache)
     return mol, k, PK.population(mol, cache_dir=cache)
 
 
-def _cell(k, g0=PK.G0_LIN, slope=0):
-    """Group fluxes of the basis of slope ``slope`` at ``g0``, and their mean energies."""
-    F = np.zeros(k.L0.size)
-    F[1] = g0 * k.f_unit[1, slope]
-    return F, np.array([0.0, k.e_mean[1, slope]])
+def _cell(k, g0=PK.G0_LIN, slope=0, g=1):
+    """Group fluxes of group g's basis of slope ``slope`` at ``g0``, and their mean energies."""
+    F, egy = np.zeros(k.L0.size), np.zeros(k.L0.size)
+    F[g] = g0 * k.f_unit[g, slope]
+    egy[g] = k.e_mean[g, slope]
+    return F, egy
 
 
 def test_kernels_state_their_params_and_hold_every_charge(anchor):
@@ -103,7 +106,7 @@ def test_kernels_state_their_params_and_hold_every_charge(anchor):
     assert k.edges["quartet"] == 0
     assert k.charges == tuple(pop.library[0].charges)            # the ladder to the cold limit, every charge live
     assert k.nh_values == tuple(range(mol.nh + k.params["superh_levels"] + 1))
-    assert not k.valid[0] and k.valid[1]
+    assert not k.valid[0] and k.valid[1] and k.valid[2]
 
 
 def test_rates_are_non_negative(anchor):
@@ -126,16 +129,17 @@ def test_photon_rates_are_linear_in_the_group_fluxes(anchor):
     K2, W2 = k.photon_rates(3.7 * F, egy)
     assert np.allclose(K2, 3.7 * K1, rtol=1e-14, atol=0.0) and np.allclose(W2, 3.7 * W1, rtol=1e-14, atol=0.0)
     # between the slopes: linear in the mean photon energy, so the halfway energy gives the mean of the two
-    mid = np.array([0.0, 0.5 * (k.e_mean[1, 0] + k.e_mean[1, 1])])
+    mid = np.array([0.0, 0.5 * (k.e_mean[1, 0] + k.e_mean[1, 1]), 0.0])
     Km, _ = k.photon_rates(F, mid)
     assert np.allclose(Km, 0.5 * F[1] * (k.photon_k[1, 0] + k.photon_k[1, 1]), rtol=1e-12, atol=0.0)
 
 
-def test_merged_jumps_conserve_each_states_rates(anchor):
+@pytest.mark.parametrize("g", [1, 2])
+def test_merged_jumps_conserve_each_states_rates(anchor, g):
     """At a basis node the merged jumps hold every pahchem process: per jump and per state, the same total rate."""
     _, k, pop = anchor
-    F, egy = _cell(k)
-    env = PK.photon_environment(PK.G0_LIN, 1.0, 5.6, 11.2, **GAS)
+    F, egy = _cell(k, g=g)
+    env = PK.photon_environment(PK.G0_LIN, 1.0, k.L0[g], k.L1[g], **GAS)
     K, _ = k.rates(F, GAS["T"], GAS["n_e"], GAS["n_h"], GAS["ions"], egy)
     net = pop.joint_networks(env)[0]
     truth = {}
@@ -149,12 +153,16 @@ def test_merged_jumps_conserve_each_states_rates(anchor):
     assert np.allclose(out_k, out_t, rtol=1e-9, atol=0.0)
 
 
-def test_the_steady_state_matches_pahchem_at_a_basis_node(anchor):
+@pytest.mark.parametrize("g", [1, 2])
+def test_the_steady_state_matches_pahchem_at_a_basis_node(anchor, g):
+    """The kernels' steady state and outputs are pahchem's at a basis node, in the far UV and to the C K edge. The PAH
+    heating's truth takes pahchem's emission shares (``emission_weights``), not the kernels' member map."""
+    from pycalima.pahchem import chemistry, dos
     from pycalima.pahchem import population as P
 
     _, k, pop = anchor
-    F, egy = _cell(k)
-    env = PK.photon_environment(PK.G0_LIN, 1.0, 5.6, 11.2, **GAS)
+    F, egy = _cell(k, g=g)
+    env = PK.photon_environment(PK.G0_LIN, 1.0, k.L0[g], k.L1[g], **GAS)
     state, out = k.solve(F, GAS["T"], GAS["n_e"], GAS["n_h"], GAS["ions"], egy)
     assert state.min() >= 0.0 and state.sum() == pytest.approx(1.0, abs=1e-12)
     net = pop.joint_networks(env)[0]
@@ -166,7 +174,10 @@ def test_the_steady_state_matches_pahchem_at_a_basis_node(anchor):
              "absorbed": (W["absorbed"] * Ft).sum(), "carbon": (W["carbon"] * Ft).sum(),
              "h2": sum((p.h2_released * p.rate * Ft).sum() for p in net.processes),
              "h_uptake": sum((p.dnh * p.rate * Ft).sum() for p in net.processes if p.dnh > 0),
-             "e_source": sum((PK.electrons_per_event(p.name) * p.rate * Ft).sum() for p in nets0.processes)}
+             "e_source": sum((PK.electrons_per_event(p.name) * p.rate * Ft).sum() for p in nets0.processes),
+             "pah_heating": (env.g0 * (pop.emission_weights(env) * pop.state_powers(P.field_shape(env))).sum()
+                             + (pop.joint_deposit_powers(env)[0] * Ft[None]).sum()) * chemistry.EV_ERG / dos.CM_PER_EV}
+    assert out["pah_heating"] > 0.0
     for name, v in truth.items():
         assert out[name] == pytest.approx(v, rel=1e-8, abs=1e-30), name
     own = pop.library[0]
@@ -194,7 +205,7 @@ def test_kernels_round_trip_through_their_file(anchor, tmp_path):
 
 def test_flux_in_a_group_without_kernels_raises(anchor):
     _, k, _ = anchor
-    F = np.array([1e8, 0.0])
+    F = np.array([1e8, 0.0, 0.0])
     with pytest.raises(ValueError, match="groups without kernels"):
         k.photon_rates(F)
     with pytest.raises(ValueError, match="no collision columns"):

@@ -188,9 +188,11 @@ $(Z, N_{\rm H})$ chain read-only (`Population.joint_networks`,
 `joint_state_observables`) on basis environments: each a difference from a
 regulariser, with every charge of the ladder live. Per anchor they give:
 - the processes merged into their $(\Delta Z, \Delta N_{\rm H})$ jumps;
-- the observables per state: photoelectric heating, recombination cooling,
-  absorbed power, carbon loss split into erosion and catastrophic loss, H$_2$,
-  H uptake, and the free electrons, with the $\Delta Z = +2, +3$ steps counted;
+- the observables per state: photoelectric heating of the gas, the PAH's own
+  heating (its IR power, with the deposits pahchem puts on the charge that emits
+  them, `Population.joint_deposit_powers`), recombination cooling, absorbed
+  power, carbon loss split into erosion and catastrophic loss, H$_2$, H uptake,
+  and the free electrons, with the $\Delta Z = +2, +3$ steps counted;
 - linear photon kernels per RT group and in-group slope, per unit group photon
   flux;
 - collision columns per unit $n_e$, $n({\rm H\,I})$ and ion density, on
@@ -198,9 +200,9 @@ regulariser, with every charge of the ladder live. Per anchor they give:
 
 `AnchorKernels` folds them with a cell's group fluxes and gas into a network
 and solves its steady state. The multiphoton processes are linearised through
-pahchem's lowest table node. The groups below 1 eV and those reaching the
-C K edge (the top standard group) have no kernels yet: pahchem's joint chain
-raises in C K-edge fields. The kernels store their pahchem `Params`.
+pahchem's lowest table node. The groups below 1 eV, pahchem's lowest photon
+energy, have no kernels; those reaching the C K edge (the top standard group)
+are built since pahchem PR #40. The kernels store their pahchem `Params`.
 
 `materials` holds one record per grain material (bulk density, optics set,
 shattering constants, sputtering, sublimation and charging inputs, with
