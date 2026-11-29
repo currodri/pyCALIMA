@@ -313,3 +313,188 @@ def test_the_sublimation_gate_is_exact_to_its_tolerance():
             out.append(pop.M)
         bound = 3.0 * (dt / GATE_TIME) * (GATE_RADIUS / grid.a_edges[:-1]) * M
         assert np.all(np.abs(out[0] - out[1]) <= bound)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# exchange: the multi-element exchange with per-stage carriers
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _chain(law_name, material, grid, N, M, gas, x, D, T, T_d, f_bare=None, opt=None):
+    """(Population, key, per_gram, shares) of one chain for chain_exchange, as gsd.cell builds them."""
+    from pycalima.gsd.closures import area_node, pieces, radius_moments
+    from pycalima.gsd.exchange import CellLaw, GrowthOptions, Population, gd89_shares
+    from pycalima.gsd.materials import get_material
+
+    mat = get_material(material)
+    opt = opt or GrowthOptions(law=law_name)
+    a_node, _ = area_node(grid, N, M)
+    area = radius_moments(pieces(grid, N, M), 2)
+    T_d = np.full(grid.n_bins, float(T_d))
+    if law_name == "gd89":
+        model = mat.sublimation_model("GD89")
+        k = model.key_species
+        pg = mat.growth.atoms_per_gram()
+        lD = np.log(np.maximum(D[:, 1], 1e-300))
+        focus = lambda a: np.exp(np.interp(np.log(np.maximum(a, 1e-30)), np.log(a_node), lD))   # noqa: E731
+        pop = Population(model, grid, N.copy(), M.copy(), T_d, nucleation=False, neutral_fraction=float(x[k][0]),
+                         ion_focusing=focus, per_gram=pg[k])
+        alpha = model.condensation_alpha(T_d)
+        return pop, k, pg, {e: gd89_shares(x[e], area, alpha, D[:, 1]) for e in pg}
+    law = CellLaw(mat, grid, opt, T, T_d, gas, x, area, a_node, D=D, f_bare=f_bare)
+    pop = Population(law.vapour, grid, N.copy(), M.copy(), T_d, nucleation=False, law=law)
+    return pop, law.key, law.per_gram, {e: law.shares(e) for e in law.elements}
+
+
+def _silicate_cell(n_H=300.0, fe=1.0):
+    """Silicate on 1 nm - 1 um (9 bins), MRN-like, with RTZ's gas (Fe scaled by ``fe``), stages and Coulomb factors
+    that focus ions onto the small grains and repel them from the large ones."""
+    from pycalima.gsd.grid import MassGrid
+
+    grid = MassGrid.from_radii(1e-7, 1e-4, 1.0, 3.3)
+    a = grid.a_centres
+    N = a ** -2.5
+    M = N * np.sqrt(grid.m_edges[:-1] * grid.m_edges[1:])
+    scale = 0.5 * n_H * GAS_PER_H["Si"] * 172.2331 * AMU / M.sum()
+    gas = {e: n_H * GAS_PER_H[e] for e in ("O", "Mg", "Si", "Fe")}
+    gas["Fe"] *= fe
+    stages = {"O": np.array([1.0]), "Mg": np.array([0.05, 0.95]), "Si": np.array([0.1, 0.9]),
+              "Fe": np.array([0.2, 0.75, 0.05])}
+    D = np.ones((grid.n_bins, 3))
+    D[:, 1] = np.geomspace(30.0, 1e-9, grid.n_bins)
+    D[:, 2] = D[:, 1] ** 2
+    return grid, N * scale, M * scale, gas, stages
+
+
+@pytest.mark.parametrize("law_name, fe", [("reactants", 1.0), ("lebourlot12", 1.0), ("gd89", 30.0)])
+def test_the_chain_exchange_conserves_every_element_and_stage(law_name, fe):
+    """40 substeps of 1 Myr in dense-ish gas: every element of O4MgSiFe (gas + grains + what grew past the grid) is
+    conserved to round-off, every stage stays >= 0, and each element's stage changes sum to its change. Under the
+    reactants and classic laws Fe (1 % in the gas) is the key; gd89 keeps its Si key (Fe raised so it suffices)."""
+    from pycalima.gsd.exchange import chain_exchange
+
+    grid, N, M, gas, stages = _silicate_cell(fe=fe)
+    D = np.ones((grid.n_bins, 3))
+    D[:, 1] = np.geomspace(30.0, 1e-9, grid.n_bins)
+    D[:, 2] = D[:, 1] ** 2
+    n_st = {e: gas[e] * stages[e] for e in gas}
+    gas0 = dict(gas)
+    over = 0.0
+    pg0 = None
+    keys = set()
+    for k in range(40):
+        x = {e: n_st[e] / n_st[e].sum() if n_st[e].sum() > 0 else stages[e] for e in gas}
+        pop, key, pg, sh = _chain(law_name, "silicate", grid, N, M, gas, x, D, 100.0, 18.0)
+        if pg0 is None:
+            pg0 = pg
+            tot0 = {e: gas[e] + (M.sum() + over) * pg[e] for e in pg}
+        res = chain_exchange(pop, key, pg, sh, gas, x, 100.0, 1e6 * YR)
+        keys.add(res.key)
+        N, M, over = pop.N, pop.M, over + pop.overflow_M
+        for e in pg:
+            gas[e] += res.d_gas[e]
+            n_st[e] = n_st[e] + res.d_stages[e]
+            assert np.all(n_st[e] >= -1e-15 * tot0[e])                # an emptied stage: zero to round-off
+            n_st[e] = np.maximum(n_st[e], 0.0)
+            assert abs(res.d_stages[e].sum() - res.d_gas[e]) <= 1e-15 * tot0[e]
+            assert abs(n_st[e].sum() - gas[e]) <= 1e-14 * tot0[e]
+            assert abs(gas[e] + (M.sum() + over) * pg[e] - tot0[e]) <= 1e-14 * tot0[e]
+    assert keys == ({"Si"} if law_name == "gd89" else {"Fe"})
+    k = keys.pop()
+    assert gas[k] < 0.95 * gas0[k]                                    # the grains grew
+
+
+def test_stages_are_drawn_by_their_flux_share_and_settled_when_overdrawn():
+    """A short step draws each element's stages by the area-weighted flux share x_z F_z / sum (the focused ions more
+    than their fraction); a long one would overdraw the focused ions, which then go to zero and pass the rest to the
+    neutrals (poptrans's settle)."""
+    from pycalima.gsd.exchange import chain_exchange
+
+    grid, N, M, gas, stages = _silicate_cell()
+    D = np.ones((grid.n_bins, 3))
+    D[:, 1] = 30.0
+    D[:, 2] = 900.0
+    x = {e: stages[e] for e in gas}
+    pop, key, pg, sh = _chain("reactants", "silicate", grid, N, M, gas, x, D, 100.0, 18.0)
+    np.testing.assert_allclose(sh["Si"], np.array([0.1, 0.9 * 30.0]) / (0.1 + 0.9 * 30.0), rtol=1e-14)
+    res = chain_exchange(pop, key, pg, sh, gas, x, 100.0, 1e3 * YR)
+    for e in pg:
+        if res.d_gas[e] < 0.0:
+            np.testing.assert_allclose(res.d_stages[e], res.d_gas[e] * sh[e], rtol=1e-12)
+    assert key == "Fe" and sh["Fe"][2] > 0.5                           # Fe++ focused 900x: most of the uptake
+    pop, key, pg, sh = _chain("reactants", "silicate", grid, N, M, gas, x, D, 100.0, 18.0)
+    res = chain_exchange(pop, key, pg, sh, gas, x, 100.0, 3e8 * YR)
+    left = {e: gas[e] * x[e] + res.d_stages[e] for e in pg}
+    assert left["Fe"][2] == 0.0 and left["Fe"][1] < gas["Fe"] * x["Fe"][1] and np.all(left["Fe"] >= 0.0)
+    assert abs(res.d_stages["Fe"].sum() - res.d_gas["Fe"]) <= 1e-15 * gas["Fe"]
+
+
+def test_an_overdrawn_partner_rejects_the_step_and_changes_nothing():
+    """The key has the least flux per unit, not the least atoms: Mg (light) with fewer atoms than Fe (heavy, the key)
+    runs out first in a long step, which is refused (StepRejected) with the grains untouched; a short step passes.
+    Likewise gd89's fixed Si key overdraws RTZ's scarce Fe."""
+    from pycalima.gsd.exchange import StepRejected, chain_exchange
+
+    grid, N, M, gas, stages = _silicate_cell()
+    gas["Mg"], gas["Si"] = 0.9 * gas["Fe"], 10.0 * gas["Fe"]          # flux per atom: Fe 0.107, Mg 0.135 (x alpha)
+    x = {e: np.array([1.0]) for e in gas}
+    D = np.ones((grid.n_bins, 1))
+    pop, key, pg, sh = _chain("reactants", "silicate", grid, N, M, gas, x, D, 100.0, 18.0)
+    assert key == "Fe"
+    N0, M0 = pop.N.copy(), pop.M.copy()
+    with pytest.raises(StepRejected) as err:
+        chain_exchange(pop, key, pg, sh, dict(gas), x, 100.0, 1e10 * YR)
+    assert err.value.element == "Mg"
+    assert np.array_equal(pop.N, N0) and np.array_equal(pop.M, M0) and pop.overflow_M == 0.0
+    chain_exchange(pop, key, pg, sh, dict(gas), x, 100.0, 1e5 * YR)
+    grid, N, M, gas, stages = _silicate_cell(fe=1.0)
+    D = np.ones((grid.n_bins, 3))
+    pop, key, pg, sh = _chain("gd89", "silicate", grid, N, M, gas, {e: stages[e] for e in gas}, D, 100.0, 18.0)
+    with pytest.raises(StepRejected, match="Fe"):
+        chain_exchange(pop, key, pg, sh, dict(gas), {e: stages[e] for e in gas}, 100.0, 3e9 * YR)
+
+
+@pytest.mark.parametrize("law_name", ["reactants", "gd89"])
+def test_a_silicate_box_relaxes_to_the_saturated_key_density(law_name):
+    """Hot silicate (T_d = T = 1500 K > T_hi) in a closed box with the key Si scarce: the exchange takes the key gas to
+    the law's saturated density, where growth cancels sublimation (net zero), and the other elements follow by
+    stoichiometry, every element conserved to round-off."""
+    from pycalima.gsd.exchange import chain_exchange
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.models.dust_radiation import dust_sublimation as ds
+
+    T = 1500.0
+    grid = MassGrid.from_radii(3e-6, 3e-5, 8.0, 3.3)
+    a = grid.a_centres
+    N = np.exp(-np.log(a / 1e-5) ** 2 / (2 * 0.1 ** 2))
+    M = N * np.sqrt(grid.m_edges[:-1] * grid.m_edges[1:])
+    x = {e: np.array([1.0]) for e in ("O", "Mg", "Si", "Fe")}
+    D = np.ones((grid.n_bins, 2))
+    gas = {"O": 1e9, "Mg": 1e8, "Si": 1.0, "Fe": 1e8}
+    pop, key, pg, sh = _chain(law_name, "silicate", grid, N, M, gas, x, D, T, T)
+    assert key == "Si"
+    if law_name == "gd89":
+        model = pop.model
+        sat = lambda r: float(ds.saturated_key_density(model, r, T, T) / ds.correction_factor(model, r, T))  # noqa: E731
+    else:
+        law = pop.law
+        sat = lambda r: float(law.E(r) / law.G(r))                                                   # noqa: E731
+    n_sat = sat(1e-5)
+    scale = 3.0 * n_sat / (M.sum() * pg["Si"])
+    N, M = N * scale, M * scale
+    gas["Si"] = 0.2 * n_sat
+    tot0 = {e: gas[e] + M.sum() * pg[e] for e in pg}
+    over = 0.0
+    for _ in range(40):
+        pop, key, pg, sh = _chain(law_name, "silicate", grid, N, M, gas, x, D, T, T)
+        res = chain_exchange(pop, key, pg, sh, gas, x, T, 3e5 if law_name == "reactants" else 3e6)
+        N, M, over = pop.N, pop.M, over + pop.overflow_M
+        for e in pg:
+            gas[e] += res.d_gas[e]
+            assert abs(gas[e] + (M.sum() + over) * pg[e] - tot0[e]) <= 1e-14 * tot0[e]
+    # the gas sits at the saturated density of the grains present (their Kelvin terms spread it by ~1 % over
+    # 30-300 nm) and no longer moves
+    filled = grid.a_centres[N > 1e-6 * N.max()]
+    assert sat(filled[-1]) * (1 - 1e-3) <= gas["Si"] <= sat(filled[0]) * (1 + 1e-3)
+    assert gas["Si"] == pytest.approx(n_sat, rel=1e-2)
+    assert abs(res.d_gas["Si"]) < 1e-3 * gas["Si"]                    # (slow Ostwald ripening remains)
+    assert (tot0["Fe"] - gas["Fe"]) == pytest.approx(tot0["Si"] - gas["Si"], rel=1e-9)

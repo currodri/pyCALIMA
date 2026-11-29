@@ -663,3 +663,104 @@ class CellLaw:
         f = x * F
         tot = f.sum()
         return f / tot if tot > 0.0 else x.copy()
+
+
+# =====================================================================================================================
+# The multi-element exchange of one chain, with per-stage carriers
+# =====================================================================================================================
+
+class StepRejected(RuntimeError):
+    """An element of the formula other than the key would go negative: the substep must be retried shorter (RTZ
+    halves ddt). ``element`` names it; the populations are left as they were."""
+
+    def __init__(self, element, msg):
+        super().__init__(msg)
+        self.element = element
+
+
+@dataclass
+class ChainResult:
+    """One chain's exchange over a substep: the key element, the grains' mass change dM [g cm^-3] (with what grew past
+    the grid; negative: released), and per element the change of its free gas [cm^-3] and of each of its ion stages
+    [cm^-3]."""
+
+    key: str
+    dM: float
+    d_gas: dict
+    d_stages: dict
+
+
+def gd89_shares(x, area, alpha, D1):
+    """Stage shares of an uptake under 'gd89' (today's law: the neutrals at the geometric rate, every ion focused as a
+    +1 ion): x_0 F_0 : x_z F_1 with F_j = sum_b area_b alpha_b D_j,b (D_0 = 1; D1 None: no focusing)."""
+    x = np.asarray(x, float)
+    if D1 is None or x.size == 1 or not np.any(np.asarray(area) > 0.0):
+        return x.copy()
+    wa = np.asarray(area, float) * np.asarray(alpha, float)
+    F0, F1 = float(np.sum(wa)), float(np.sum(wa * np.asarray(D1, float)))
+    f = x * np.concatenate([[F0], np.full(x.size - 1, F1)])
+    tot = f.sum()
+    return f / tot if tot > 0.0 else x.copy()
+
+
+def _settle(take, have):
+    """poptrans's ``GrowthSystem.settle``: a stage asked for more than it holds gives the excess to the other stages of
+    the element, in proportion to what they take (to what they hold, if they take nothing). The element's total
+    covers the take, so every stage ends >= 0 and the sum is unchanged."""
+    take = np.array(take, float)
+    have = np.asarray(have, float)
+    for _ in range(take.size + 1):
+        over = take > have
+        if not np.any(over):
+            break
+        excess = float(np.sum(take[over] - have[over]))
+        take[over] = have[over]
+        room = np.where(over, 0.0, have - take)
+        weight = np.where(over | (room <= 0.0), 0.0, take)
+        if not weight.sum() > 0.0:
+            weight = room
+        take = take + excess * weight / weight.sum()
+    return np.minimum(take, have)
+
+
+def chain_exchange(pop: Population, key: str, per_gram: dict, shares: dict, gas: dict, stages: dict, T_gas: float,
+                   dt: float, rtol: float = 1e-10) -> ChainResult:
+    """One exchange step of a chain whose formula has the elements of ``per_gram`` (atoms per gram of grains).
+
+    ``pop`` moves with the key element's law (``CellLaw`` or today's GD89 ``Population``); ``gas`` holds each
+    element's free gas available to growth [cm^-3] and ``stages`` its fractions per ion stage (``stage_fractions``).
+
+    - The key: backward Euler in its density, the root of n + dust_k(n) = total (``_implicit_step``), so it is
+      conserved to round-off and stays >= 0.
+    - Every other element changes by -dM_F per_gram_e, dM_F the grains' mass change including what grew past the grid:
+      stoichiometric. One that would go negative raises ``StepRejected`` (beyond round-off: 1e-13 of its total).
+    - The stages: an uptake is drawn by ``shares[e]`` (the area-weighted flux share), a stage asked for more than it
+      holds giving the excess to the others (``_settle``); what is released returns in the existing fractions, as
+      RAMSES returns sputtered mass (labelled)."""
+    saved = (pop.N, pop.M, pop.overflow_N, pop.overflow_M)
+    M0 = pop.M.sum() + pop.overflow_M
+    sub = {key: float(gas[key])}
+    _implicit_step([pop], sub, key, T_gas, dt, rtol)
+    dM = (pop.M.sum() + pop.overflow_M) - M0
+    new = {}
+    for e, pg in per_gram.items():
+        if e == key:
+            new[e] = sub[key]
+            continue
+        n = float(gas[e]) - dM * pg
+        if n < 0.0:
+            if n < -1e-13 * (float(gas[e]) + (M0 + max(dM, 0.0)) * pg):
+                pop.N, pop.M, pop.overflow_N, pop.overflow_M = saved
+                raise StepRejected(e, f"the exchange would take {e} below zero ({n:.3e} cm^-3; key {key})")
+            n = 0.0
+        new[e] = n
+    d_gas = {e: new[e] - float(gas[e]) for e in per_gram}
+    d_stages = {}
+    for e, d in d_gas.items():
+        x = stage_fractions(stages, e)
+        if d < 0.0:
+            s = np.asarray(shares.get(e, x), float)
+            d_stages[e] = -_settle(-d * s, float(gas[e]) * x)
+        else:
+            d_stages[e] = d * x
+    return ChainResult(key, float(dM), d_gas, d_stages)
