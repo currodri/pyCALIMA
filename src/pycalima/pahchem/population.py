@@ -1110,9 +1110,11 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
 
     ``shift`` [eV] raises the state's threshold, at each photon energy, as the joint chain raises it at an N_H
     (``Population._threshold_shift``; ``Population._pe_state`` the same for the photoelectrons):
+
     - Z >= 0: the yield moved rigidly, Y(E - shift), and the electron's share read on the neutral's IP raised by
       ``ref_shift``;
     - the anion: the molecule with that EA (``_with_ea``).
+
     The internal energy is left over the shifted threshold, and the double ionisation keeps the intact thresholds."""
     shifted = shift != 0.0 or ref_shift != 0.0
     key = ("ion_deposits", z, params, shape) + ((float(shift), float(ref_shift)) if shifted else ())
