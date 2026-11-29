@@ -32,14 +32,17 @@ SOLAR_IONS = ((1.008, 1, 1.0), (4.0026, 2, 0.0851), (12.011, 6, 2.69e-4), (15.99
 
 
 def erosion_rate(material, T, n_H, rho=None, ions=SOLAR_IONS, size_correction=True,
-                 a_lo=1e-8, a_hi=1e-3, n_a=33, nbins_v=100):
+                 a_lo=1e-8, a_hi=1e-3, n_a=33, nbins_v=150):
     """da/dt(a) [cm s^-1], a vectorised callable (negative), for grains of
     ``material`` ('graphite' or 'silicate') in gas at T [K] and n_H [cm^-3].
 
     ``rho`` is the bulk density used to turn the eroded atoms into a radius
     loss (default: the sputtering module's); pass the grid's so that the mass
     returned to the gas is the mass the grains lose. Without
-    ``size_correction`` the rate does not depend on a.
+    ``size_correction`` the rate does not depend on a. ``nbins_v`` is the
+    number of velocity nodes per Maxwellian average: the default keeps each
+    ion's <Y v>_T within 1e-3 of the converged value (worst 7e-4) for
+    1e4-1e9 K and 0.1 nm-10 um; 100 nodes reach 1.4e-3.
     """
     radii = np.geomspace(a_lo, a_hi, n_a) if size_correction else np.array([1e-5])
     rates = np.empty(radii.size)

@@ -1184,6 +1184,44 @@ def test_the_joint_chain_builds_in_fields_reaching_the_c_k_edge():
             assert np.allclose(carried, steps[j - 1][0, lo], rtol=1e-12, atol=0.0)
 
 
+def test_the_joint_chain_adds_up_over_the_bands_of_a_field():
+    """The joint chain's photoionisation and its deposits are linear in the spectrum. Split a field into bands with
+    edges at midpoints between nodes of E_PH, where the split is exact on the grid: each process summed over the bands
+    is the whole field's, at every (Z, N_H) state. Each N_H's deposits are its own, photon energy by photon energy
+    (``_photo_deposits``). Until 2026-11-29 a shifted threshold's deposits took the intact ones times one ratio over the
+    whole field, and the bands' sum was off by 5-20 % for C22H12 (GSD P2)."""
+    import itertools
+
+    from pycalima.pahchem.baseline import Params
+
+    mol = min((m for m in _library() if m.ea_ev is not None), key=lambda m: m.nc)
+    # every charge live (cosmic rays at zeta = 0 add nothing else), so that every band's network has the same states
+    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint", cosmic_rays=True))
+    E = population.E_PH
+
+    def env(lo, hi):
+        return Environment("band", 1.0, 1.0, 1.0, 100.0, None, ions=(), optical_isrf=0.0, field_powerlaw=1.0,
+                           field_e_min_ev=lo, field_e_max_ev=hi)
+
+    def photo(e):
+        return {p.name: p.rate for p in pop.joint_networks(e)[0].processes
+                if p.name.startswith(("ionisation (dZ +1)", "deposit dZ +1"))}
+
+    mids = 0.5 * (E[:-1] + E[1:])
+    edges = [1.0, *(float(mids[np.argmin(np.abs(mids - t))]) for t in (5.6, 11.2)), 24.59]
+    whole, total = photo(env(1.0, 24.59)), {}
+    ff = population.env_field(env(1.0, 24.59))
+    for lo, hi in itertools.pairwise(edges):
+        fb = population.env_field(env(lo, hi))
+        nodes = E[(E > lo) & (E < hi)]
+        scale = float(np.median(ff.flux_at(nodes) / fb.flux_at(nodes)))         # the band's photons in the field's
+        for k, r in photo(env(lo, hi)).items():
+            total[k] = total.get(k, 0.0) + scale * r
+    assert set(total) == set(whole) and any(k.startswith("deposit") for k in whole)
+    for k, r in whole.items():                          # 1e-6: the bands' own field grids, not the chain
+        assert np.allclose(total[k], r, rtol=1e-6, atol=1e-9 * float(np.max(r))), k
+
+
 def test_vectorised_charges_equal_the_scalar_chain():
     """The charge chain of a Population (every molecule's row at once) is the scalar chain ``charge_fractions`` of each,
     without proton emission, which the scalar chain lacks. The rows are independent, so a sample of the M20 library with

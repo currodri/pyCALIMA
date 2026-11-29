@@ -355,7 +355,7 @@ def group_fluxes(field, L0, L1):
     F, egy = np.zeros(len(L0)), np.zeros(len(L0))
     for g, (l0, l1) in enumerate(zip(L0, L1)):
         E = np.geomspace(l0, l1, 2001)
-        n = field.flux_at(E)
+        n = field.flux_on(E)
         F[g] = np.trapezoid(n, E)
         egy[g] = np.trapezoid(n * E, E) / F[g] if F[g] > 0 else np.sqrt(l0 * l1)
     return F, egy

@@ -775,7 +775,7 @@ def kshell_rates(mol, z, params, field1):
     The electrons lose what they leave: E* and the extra charges' ionisation energies (the product's IP)."""
     E = K_GRID
     tw = _trapezoid_weights(E)
-    rate = sigma_kshell(mol.nc, params, E) * params.sigma_scale * field1.flux_at(E) * tw   # per K_GRID node [s^-1]
+    rate = sigma_kshell(mol.nc, params, E) * params.sigma_scale * field1.flux_on(E) * tw   # per K_GRID node [s^-1]
     pe, free, e_k, _ = _photoelectron(mol, z, params, E)
     ip = [_ladder_ip(mol, z + i) for i in range(3)]
     e_a1 = e_k - ip[0] - ip[1] - K_AUGER_EXCITATION_EV
@@ -1091,7 +1091,7 @@ def valence_sigma(mol, z, params, shape):
     return sigma
 
 
-def ionisation_deposits(mol, z, params, shape):
+def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
     """[(dz, k [s^-1], E_int [eV], w)] of the valence photoionisations (detachments) out of charge z under ``shape`` at G0 = 1
     (none out of the top state, whose ionisations leave the chain): their rate k and, on the photon nodes of E_PH where they
     happen, the internal energy E_int = E - threshold - <E_k> each leaves the product z + dz, with the share w of the events
@@ -1106,21 +1106,37 @@ def ionisation_deposits(mol, z, params, shape):
     The same sigma (``valence_sigma``), yield and partition as the charge balance (``Population._jump_rates``) and the
     photoelectric heating (``Population._pe_stack``), so the absorbed energy closes: deposits, electrons and ionisation
     work. E_int is the mean at each photon energy; the spread of the photoelectron spectra about it is not followed, which
-    for the H loss of the product (convex in E_int) makes it a lower bound. The C 1s products are ``kshell_rates``'."""
-    key = ("ion_deposits", z, params, shape)
+    for the H loss of the product (convex in E_int) makes it a lower bound. The C 1s products are ``kshell_rates``'.
+
+    ``shift`` [eV] raises the state's threshold, at each photon energy, as the joint chain raises it at an N_H
+    (``Population._threshold_shift``; ``Population._pe_state`` the same for the photoelectrons):
+
+    - Z >= 0: the yield moved rigidly, Y(E - shift), and the electron's share read on the neutral's IP raised by
+      ``ref_shift``;
+    - the anion: the molecule with that EA (``_with_ea``).
+
+    The internal energy is left over the shifted threshold, and the double ionisation keeps the intact thresholds."""
+    shifted = shift != 0.0 or ref_shift != 0.0
+    key = ("ion_deposits", z, params, shape) + ((float(shift), float(ref_shift)) if shifted else ())
     if key in mol._cache:
         return mol._cache[key]
     out = []
     if z < max(mol.charges):
         field1 = _unit_field(shape)
-        rate = valence_sigma(mol, z, params, shape) * _yield(mol, z, params) * field1.flux_at(E_PH) * _trapezoid_weights(E_PH)
-        thr = float(state_threshold(mol, z))
+        c = _with_ea(mol, shift) if z == -1 and shift != 0.0 else mol
+        y = _yield(c, z, params)
+        thr = float(state_threshold(c, z))
+        if z >= 0 and shift != 0.0:
+            y = np.interp(E_PH - shift, E_PH, y, left=0.0, right=y[-1])
+            thr += shift
+        rate = valence_sigma(c, z, params, shape) * y * field1.flux_on(E_PH) * _trapezoid_weights(E_PH)
         if z >= 0:
-            e1 = photo.photoelectron_energy(E_PH, thr, reference_ev=photoelectron_reference(mol, params))[1]
+            ref = photoelectron_reference(mol, params)
+            e1 = photo.photoelectron_energy(E_PH, thr, reference_ev=None if ref is None else ref + ref_shift)[1]
             p2 = (photo.double_fraction(E_PH, double_threshold(mol, z)) if params.double_ionisation == "knockout"
                   else np.zeros(E_PH.size))
         else:
-            e1 = E_PH - thr - electron_energy(mol, z, params)
+            e1 = E_PH - thr - electron_energy(c, z, params)
             p2 = np.zeros(E_PH.size)
         rows = [(1, rate * (1.0 - p2), e1)]
         if np.any(p2 > 0.0):
@@ -1535,7 +1551,14 @@ def _unit_field(shape):
         parts = [(_unit_field(s), w) for s, w in shape[1]]
         E = np.unique(np.concatenate([np.concatenate([f.energy_ev, f.energy_ev[[0, -1]] * (1.0 + np.array([-1e-9, 1e-9]))])
                                       for f, _ in parts]))
-        return fields.RadiationField(E, sum(w * f.flux_at(E) for f, w in parts), "sum")
+        vals = [w * f.flux_at(E) for f, w in parts]
+        total = sum(vals)
+        for v in vals:          # where parts abut, each counts half at its edge node: the mean of the two sides
+            on = np.nonzero(v > 0.0)[0]
+            for i, beyond in ((on[0], on[0] - 1), (on[-1], on[-1] + 1)) if on.size else ():
+                if 0 <= beyond < E.size and total[beyond] - v[beyond] > 0.0:
+                    v[i] *= 0.5
+        return fields.RadiationField(E, sum(vals), "sum")
     if shape[0] == "kurucz":
         e_max = shape[2] if len(shape) > 2 else fields.LYMAN_EV
         e_min = shape[3] if len(shape) > 3 else E_PH_MIN_EV
@@ -1715,8 +1738,10 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 #: normalised over the whole 6-13.6 eV band (``fields.RadiationField.g0``, +0.15 %); 8 the emission of the
 #: dehydrogenated states N_H0-1 ... N_H0-3; 9 (2026-11-02) the loss ceiling of 45 eV at every size (tilted counts,
 #: ``dos.count_tilt``), each state's deposit grid and ceilings up to its hardest non-ionising deposit, and yields
-#: unity only above the threshold; 10 (2026-11-04) the loss channels of ``loss_extras`` (C2H2 loss, proton emission).
-BASIS_VERSION = 10
+#: unity only above the threshold; 10 (2026-11-04) the loss channels of ``loss_extras`` (C2H2 loss, proton emission);
+#: 11 (2026-11-29) band-cut fields counted once at their edges (``fields.RadiationField.flux_on``) and Kurucz fields to
+#: their e_max cut.
+BASIS_VERSION = 11
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key)
 TSHARES_VERSION = 1
 
@@ -1829,7 +1854,7 @@ def deposit_grid(field, sigma, yield_):
     """The deposit grid of one state: E_DEP, and above it, where the state absorbs without ionising (a threshold above
     E_DEP's top, highly charged states in EUV fields), the photon nodes of E_PH up to the first at which every
     absorption ionises again."""
-    non = np.asarray(sigma) * (1.0 - np.asarray(yield_, dtype=float)) * field.flux_at(E_PH)
+    non = np.asarray(sigma) * (1.0 - np.asarray(yield_, dtype=float)) * field.flux_on(E_PH)
     above = np.nonzero((E_PH > E_DEP[-1]) & (non > 0.0))[0]
     if not above.size:
         return E_DEP
@@ -1848,7 +1873,7 @@ def deposit_spectrum(field, sigma, yield_, threshold_ev, ionising_heat, electron
     state's grid (``deposit_grid``; E_DEP by default).
     """
     e_dep = E_DEP if e_dep is None else e_dep
-    F = field.flux_at(E_PH)
+    F = field.flux_on(E_PH)
     y = np.asarray(yield_, dtype=float)
     non = np.asarray(sigma) * (1.0 - y) * F
     if np.any(non[E_PH > e_dep[-1]] > 0.0):
@@ -1959,8 +1984,9 @@ BARE_IR_LAW = (54.66, -0.522)
 #: Berné, Montillaud & Joblin 2015 (A&A 577, A133) Table 2, from the MD of C96 by Lebedeva+12; for N_C >= BARE_FOLD_MIN_NC
 #: (C60, the smallest stable fullerene)
 BARE_FOLD, BARE_FOLD_MIN_NC = (1.0e15, 4.0), 60
-#: bump when ``bare_loss_table`` changes, so stored tables are rebuilt
-BARE_VERSION = 1
+#: bump when ``bare_loss_table`` changes, so stored tables are rebuilt. 2 (2026-11-29): band-cut fields counted once at
+#: their edges (``fields.RadiationField.flux_on``), as the bases (BASIS_VERSION 11)
+BARE_VERSION = 2
 
 
 def bare_species(mol, z):
@@ -2072,8 +2098,9 @@ def bare_event_yields(freqs, einstein_a, channels, e_max_ev):
 
 # -- super-hydrogenated states (Params.hydrogen_chain = "joint", 2026-11-08) ---------------------------------------------
 #: bump when ``superh_loss_table`` or its stored format changes, so stored tables are rebuilt. 2: the {"H", "C2H2"}
-#: outcome tables (stored as h, c) replaced the one-H k; older code sharing a cache_dir keeps reading its own v1 files
-SUPERH_VERSION = 2
+#: outcome tables (stored as h, c) replaced the one-H k; older code sharing a cache_dir keeps reading its own v1 files.
+#: 3 (2026-11-29): band-cut fields counted once at their edges (``fields.RadiationField.flux_on``), as the bases
+SUPERH_VERSION = 3
 
 #: Boschman+15 (arXiv 1504.08276) Table A.1: coronene's H-addition barriers [eV] above N_H0, on the neutral's step
 #: N_H0 + j -> N_H0 + j + 1 (from its closed-shell states, j even); the cation's are the same one H later (j odd), and
@@ -2536,7 +2563,10 @@ def _response_inputs(mol, z, de_cm, e_max_cm, params, which):
         return head + (tuple(K_AUGER_EXCITATION_EV + HEAT_NODES_EV),) + ((None,) + odd if odd else ())
     if which == "heat":
         return head + (tuple(HEAT_NODES_EV),) + ((None,) + odd if odd else ())
-    rows = ionisation_products(mol, z, params, which[1])
+    if len(which) == 2:                            # ("ion", shape): the intact states' products
+        rows = ionisation_products(mol, z, params, which[1])
+    else:                                          # ("ion", shape, shift, ref_shift): the single step out of z - 1 at them
+        rows = [r for r in ionisation_deposits(mol, z - 1, params, which[1], which[2], which[3]) if r[0] == 1]
     energies = np.concatenate([e for _, _, e, _ in rows])
     W = np.zeros((len(rows), energies.size))
     at = np.cumsum([0] + [e.size for _, _, e, _ in rows])
@@ -4538,7 +4568,8 @@ class Population:
         terms = self._flow_terms(env)
         use = lambda which: which != "rec" or p.recombination_dissociation      # noqa: E731
         self._responses(dict.fromkeys([(s, z, w) for s, plain, _ in terms for z, w, *_ in plain if use(w)]
-                                      + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]))
+                                      + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]
+                                      + self._photo_deposit_sets(shape)))
         out = []
         for s, mol in enumerate(self.library):
             on = np.nonzero(live[s])[0]
@@ -4602,7 +4633,8 @@ class Population:
             if (HP[0] > 0.0).any():
                 raise ValueError(f"{mol.name}: proton emission out of its lowest live charge")
             # deposits: a share of each event's charge step lands with H, H2 or a proton less
-            deposits = self._joint_deposits(s, mol, terms, use, r_ip[s], lo, nz, nn, r_cap)
+            photo1 = r_ip[s][sl] * vps[s, sl][:, None] + g0 * a_ip[s][sl]    # the valence photoionisation at each N_H
+            deposits = self._joint_deposits(s, mol, terms, use, shape, photo1, lo, nz, nn, r_cap)
             dep = {}                                       # (dZ of the charge step, what is lost) -> (rate, dZ, dN_H, H2)
             # the steps before any deposit moves its share: the round-off allowed is the whole step's, not that of what
             # the earlier deposits left (C 1s products lose H with probability ~1, so their deposits move nearly all of
@@ -4680,18 +4712,31 @@ class Population:
         self._joints[env] = out
         return out
 
-    def _joint_deposits(self, s, mol, terms, use, r_ip, lo, nz, nn, r_cap=None):
-        """[(z_prod, which, index, source slot, c[N_H], {"H", "H2", "Hp": P[N_H]}, P[4, member])] of molecule s: each deposit flow of
-        ``_flow_terms`` per molecule in its source state (a valence photoionisation's scaled by the threshold shift,
-        ``_threshold_factors``, an attachment's by ``r_cap``, ``_attachment_factors``), and its product's loss probabilities at each N_H: ``_response``'s for N_H0 ... N_H0-3, the
-        deeper by ``_chain_rates``' mapping, the extra H's of super-hydrogenated states from ``superh_event_yields``; and the
-        product's own loss probabilities (H, H2, C2H2, proton) of its members N_H0 ... N_H0-3 (``_response``)."""
+    def _joint_deposits(self, s, mol, terms, use, shape, photo1, lo, nz, nn, r_cap=None):
+        """[(z_prod, which, index, source slot, c[N_H], {"H", "H2", "Hp": P[N_H]}, P[4, member])] of molecule s.
+
+        - The deposit flows of ``_flow_terms`` per molecule in their source state (an attachment's scaled by ``r_cap``,
+          ``_attachment_factors``).
+        - In place of their valence photoionisations, ``_photo_deposits``: per group of N_H with the same threshold
+          shifts, at the network's own rate ``photo1`` [slot - lo, N_H] (the shifted ionisation, ``_threshold_factors``)
+          with that group's deposits, photon energy by photon energy.
+        - Each with its product's loss probabilities at each N_H: ``_response``'s for N_H0 ... N_H0-3, the deeper by
+          ``_chain_rates``' mapping, the extra H's of super-hydrogenated states from ``superh_event_yields``; and the
+          product's own loss probabilities (H, H2, C2H2, proton) of its members N_H0 ... N_H0-3 (``_response``)."""
         p, K, nh0 = self.p, int(self.p.superh_levels), mol.nh
         solo = mol.edges.get("solo", 0)
         _, plain, passages = terms[s]
-        flows = [(z, which, idx, i, a * b) for z, which, idx, i, a, b, *_ in plain if use(which) and a * b != 0.0]
+        single = lambda z, which, i: isinstance(which, tuple) and which[0] == "ion" and (z - self.zmin) - i == 1  # noqa: E731
+        flows = [(z, which, idx, i, a * b) for z, which, idx, i, a, b, *_ in plain
+                 if use(which) and a * b != 0.0 and not single(z, which, i)]
         flows += [(zp, "heat", int(node), i, float(k[node])) for zp, parents in passages for i, k in parents
                   for node in np.nonzero((k > 0.0) & (HEAT_NODES_EV > 0.0))[0]]
+        if p.ionisation_heating:
+            for a in range(nz - 1):
+                for which, idx, mask in self._photo_deposits(mol, lo + a, shape, nn):
+                    c = np.where(mask, photo1[a], 0.0)
+                    if c.any():
+                        flows.append((self.zs[lo + a + 1], which, idx, lo + a, c))
         top = max([LOSS_E_MAX_EV] + [float(self._flow_energies(mol, z, w)[0].max()) + 5.0 for z, w, *_ in flows])
         out = []
         for z, which, idx, i, c in flows:
@@ -4719,14 +4764,55 @@ class Population:
                         elif v > 0.0:
                             pe.setdefault(("xH", row), np.zeros(nn))[nh0 + j] = v
             dz = (z - self.zmin) - i
-            photo_single = isinstance(which, tuple) and which[0] == "ion" and dz == 1
-            if photo_single:
-                cm = c * r_ip[i]
+            if np.ndim(c):                                   # a photoionisation's, at its rate at each N_H
+                cm = c
             elif dz == -1 and r_cap is not None and self.zs[i] == 0:      # an attachment's deposit: as the attachment
                 cm = c * r_cap
             else:
                 cm = c * np.ones(nn)
             out.append((z, which, idx, i, cm, pe, P))
+        return out
+
+    def _photo_deposits(self, mol, i, shape, nn):
+        """[(which, index, mask[N_H])]: the valence photoionisation (detachment) deposits of the joint chain out of slot i
+        under ``shape``, per group of N_H = 0 ... nn - 1 with the same threshold shifts, as ``_joint_pe`` takes them: the
+        state's own (``_threshold_shift``) and, for a cation, the neutral's as the photoelectron reference. Each group's
+        response set holds ``ionisation_deposits`` at those shifts, photon energy by photon energy: ("ion", shape, shift,
+        ref_shift), row 0; the unshifted group's is the intact states' ("ion", shape), row 0.
+
+        Before 2026-11-29 every N_H took the intact deposits times one ratio over the whole field. That made the chain
+        non-linear in the spectrum: C22H12's deposit flow was up to 2x low in a field cut at 13.6 eV (GSD P2,
+        CALIMA_GSD_dev studies/pah_lean_20261127)."""
+        key = ("photo_dep", id(mol), i, shape, nn)
+        if key not in self._arrays:
+            z = self.zs[i]
+            groups = {}
+            for m in range(nn):
+                d = float(self._threshold_shift(mol, m, z))
+                d0 = float(self._threshold_shift(mol, m, 0)) if z > 0 else d
+                groups.setdefault((d, d0), []).append(m)
+            out = []
+            for (d, d0), ms in groups.items():
+                if not any(r[0] == 1 for r in ionisation_deposits(mol, z, self.p, shape, d, d0)):
+                    continue
+                mask = np.zeros(nn, dtype=bool)
+                mask[ms] = True
+                out.append((("ion", shape) if d == 0.0 and d0 == 0.0 else ("ion", shape, d, d0), 0, mask))
+            self._arrays[key] = out
+        return self._arrays[key]
+
+    def _photo_deposit_sets(self, shape):
+        """[(s, z, which)]: the shifted response sets of ``_photo_deposits`` of every molecule's live states under
+        ``shape``, for ``_responses`` to build together."""
+        if not self.p.ionisation_heating:
+            return []
+        live, K = self._live(shape), int(self.p.superh_levels)
+        out = []
+        for s, mol in enumerate(self.library):
+            on = np.nonzero(live[s])[0]
+            for i in range(int(on[0]), int(on[-1])):
+                out += [(s, self.zs[i + 1], w) for w, _, _ in self._photo_deposits(mol, i, shape, mol.nh + K + 1)
+                        if len(w) > 2]
         return out
 
     def joint_fractions(self, env):
@@ -4796,8 +4882,9 @@ class Population:
         power of ``_deposit_flows`` that charge slot lo + j emits, the flow's product state as in ``deposit_powers``, per
         molecule in the flow's source state. The power charge lo + j emits is sum(D[j] * F) for any state F[Z, N_H].
 
-        - Each flow runs at the joint chain's rate (``_joint_deposits``): a valence photoionisation's scaled by the
-          threshold shift at its N_H, an attachment's by the attachment shift.
+        - Each flow runs at the joint chain's rate (``_joint_deposits``): an attachment's scaled by the attachment shift,
+          a valence photoionisation's at the shifted ionisation of its N_H, with that N_H's own deposits photon energy
+          by photon energy (``_photo_deposits``).
         - Its product emits at the source's N_H: N_H0 ... N_H0-3 on their own modes, the super-hydrogenated states as
           the parent, the deeper states not at all (``emission_weights``).
         - Less the captures the bases emit: f(z) G0 k_up(z) in the product state's own share, at its N_H.
@@ -4808,11 +4895,15 @@ class Population:
             raise ValueError('joint_deposit_powers needs Params.hydrogen_chain = "joint"')
         shape = field_shape(env)
         live, K = self._live(shape), int(self.p.superh_levels)
-        r_ip, _ = self._threshold_factors(shape)
+        r_ip, a_ip = self._threshold_factors(shape)
         r_att = self._attachment_factors(env.temperature_k)
+        ks = self._kshell_stack(shape)                  # the valence photoionisation, as _joint_build takes it
+        vps = np.maximum(env.g0 * (self._k_up(shape) - (ks["over"] if ks is not None else 0.0) - self._double_stack(shape)),
+                         0.0)
         terms = self._flow_terms(env)
         self._responses(dict.fromkeys([(s, z, w) for s, plain, _ in terms for z, w, *_ in plain]
-                                      + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]))
+                                      + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]
+                                      + self._photo_deposit_sets(shape)))
         out = []
         for s, plain, passages in terms:
             mol = self.library[s]
@@ -4836,17 +4927,23 @@ class Population:
 
             for z, which, idx, i, a, b, _, ib, ba, bb in plain:
                 j = z - self.zmin - lo
+                dz = (z - self.zmin) - i
+                if isinstance(which, tuple) and which[0] == "ion" and dz == 1:
+                    continue                                          # per N_H below (_photo_deposits)
                 e = emitted(z, which, idx)
                 if a * b != 0.0:
-                    dz = (z - self.zmin) - i
                     c = a * b * np.ones(nn)
-                    if isinstance(which, tuple) and which[0] == "ion" and dz == 1:
-                        c = c * r_ip[s][i]
-                    elif dz == -1 and r_cap is not None and self.zs[i] == 0:
+                    if dz == -1 and r_cap is not None and self.zs[i] == 0:
                         c = c * r_cap
                     D[j, i - lo] += c * e
                 if ib is not None and ba * bb != 0.0:                  # what the bases already emit
                     D[j, ib - lo] -= ba * bb * e
+            if self.p.ionisation_heating:
+                for a in range(nz - 1):
+                    i = lo + a
+                    photo1 = r_ip[s][i] * vps[s, i] + env.g0 * a_ip[s][i]
+                    for which, idx, mask in self._photo_deposits(mol, i, shape, nn):
+                        D[a + 1, a] += np.where(mask, photo1, 0.0) * emitted(self.zs[i + 1], which, idx)
             for zp, parents in passages:
                 j = zp - self.zmin - lo
                 for i, k in parents:

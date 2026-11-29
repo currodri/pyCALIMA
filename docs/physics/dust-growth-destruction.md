@@ -225,16 +225,16 @@ the bin radius taken from the grain-size JSON
 (`export_sputtering_rates_bins.py:128`). For each species, `export_rates_T_phi`
 averages the yield over a Maxwell–Boltzmann speed distribution
 $f_\mathrm{MB}(v)$ (`models/dust_gas_collisions/dust_sputtering.py:124`), with
-the projectile energy $E = \tfrac12 m_i v^2 + \phi$ (`dust_sputtering.py:791`):
+the projectile energy $E = \tfrac12 m_i v^2 + \phi$ (`dust_sputtering.py:792`):
 
 $$
 R_e = \frac{m_d}{2\rho_\mathrm{gr}}\int f_\mathrm{MB}(v)\,v\,Y(E)\,dv
 \times 10^4\,t_\mathrm{yr}
 $$ (eq-dgd-spu-export)
 
-(`dust_sputtering.py:812`, `:1056`). Here $m_d$ is the mean atomic mass of
+(`dust_sputtering.py:813`, `:1057`). Here $m_d$ is the mean atomic mass of
 the grain material, and the result is floored at $10^{-30}$
-(`dust_sputtering.py:1057`). The yield $Y(E)$ is the semi-infinite-target
+(`dust_sputtering.py:1058`). The yield $Y(E)$ is the semi-infinite-target
 formula
 
 $$
@@ -245,21 +245,21 @@ Y = \frac{3.56}{U_0}\,\frac{M_i}{M_i+M_d}\,
 \left(1-\frac{E_\mathrm{th}}{E}\right)^{2}
 $$ (eq-dgd-yield)
 
-(`dust_sputtering.py:320`), with $E$ and $U_0$ in eV, $\mu = M_d/M_i$, and
+(`dust_sputtering.py:342`), with $E$ and $U_0$ in eV, $\mu = M_d/M_i$, and
 $s_n$ the screened-Coulomb nuclear stopping function of {cite:t}`Matsunami1980`
-(`dust_sputtering.py:217`). The threshold is
+(`dust_sputtering.py:239`). The threshold is
 $E_\mathrm{th} = U_0/[g(1-g)]$ if $M_i/M_d \le 0.3$, and
 $8U_0(M_i/M_d)^{1/3}$ otherwise, where $g = 4M_iM_d/(M_i+M_d)^2$
-(`dust_sputtering.py:250`–`257`). The model uses $U_0 = 4.0$ and $5.7$ eV and
+(`dust_sputtering.py:272`–`279`). The model uses $U_0 = 4.0$ and $5.7$ eV and
 $K = 0.65$ and $0.1$ for carbon and silicate (`dust_sputtering.py:64`–`65`).
 The exporter also turns on a finite-size correction
 (`export_sputtering_rates_bins.py:162`). This multiplies $Y$ by the fitted
 function `bocchio_correction` of $x = a/(0.7\,r_p)$, clipped at zero, where
 $r_p$ is the ion penetration depth. $r_p$ is integrated from a Bethe–Bloch
-stopping formula (`dust_sputtering.py:301`–`306`, `:1545`). Grain materials are graphite
+stopping formula (`dust_sputtering.py:323`–`328`, `:1546`). Grain materials are graphite
 ($\rho_\mathrm{gr}=2.24$, $M_d=12.011$, $Z_d=6$) and a silicate of mean
 atomic mass $(24.305+55.845+28.0855+4\times15.999)/7$ with
-$\rho_\mathrm{gr}=3.3$ g cm$^{-3}$ (`dust_sputtering.py:662`–`679`).
+$\rho_\mathrm{gr}=3.3$ g cm$^{-3}$ (`dust_sputtering.py:677`–`694`).
 
 :::{note}
 The table interpolator is bilinear in $(\log_{10}T,\phi)$ on
