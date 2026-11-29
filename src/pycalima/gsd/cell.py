@@ -153,7 +153,10 @@ class CellInputs:
       accreting with its own Coulomb factor; elements absent are neutral (or follow ``neutral``).
     - ``n_CO`` [cm^-3]: the cell's CO (RAMSES with -DCO): its carbon and oxygen are in ``gas`` but do not grow grains
       (``exchange.available_gas``). None: no CO given (``GrowthOptions.co`` then decides).
-    - ``G0``: the local FUV field [Habing] of the ice coverage (RAMSES's local_G0); None: ``G0_bg``."""
+    - ``G0``: the local FUV field [Habing] of the ice coverage (RAMSES's local_G0); None: ``G0_bg``.
+    - ``rho_gas`` [g cm^-3], ``mu_gas`` (mean mass per particle [m_H]) and ``x_ion`` (n_e/n_H): the local gas of the
+      collision velocities (``velocities.RelativeVelocity``: the stopping time, the thermal speed and the viscosity
+      with the ions; RAMSES's local_rho, local_mu and n_e/n_H). None: 1.4 n_H m_H, 1.4 and the neutral viscosity."""
 
     T: float
     n_H: float
@@ -170,6 +173,9 @@ class CellInputs:
     stages: dict | None = None
     n_CO: float | None = None
     G0: float | None = None
+    rho_gas: float | None = None
+    mu_gas: float | None = None
+    x_ion: float | None = None
 
     def stage_fractions(self, element) -> np.ndarray:
         """The fractions of ``element``'s free gas per ion stage: ``stages`` (normalised), else (x_n, 1 - x_n) from
@@ -526,11 +532,12 @@ def _collisions(c, inputs, opt, state):
     from .shattering import GrainCollisions
     from .velocities import RelativeVelocity
 
-    key = (inputs.T, inputs.n_H, inputs.v_turb, inputs.L, id(state), opt.processes, opt.n_speed, opt.table_ppd,
-           opt.alpha_frag)
+    key = (inputs.T, inputs.n_H, inputs.v_turb, inputs.L, inputs.rho_gas, inputs.mu_gas, inputs.x_ion, id(state),
+           opt.processes, opt.n_speed, opt.table_ppd, opt.alpha_frag)
     if c._collision_key != key:
         rv = RelativeVelocity(T=inputs.T, n_H=inputs.n_H, mu=1.4, v_turb=inputs.v_turb, L=inputs.L,
-                              charges=None if state is None else state.charge_points)
+                              charges=None if state is None else state.charge_points, rho_gas=inputs.rho_gas,
+                              mu_particle=inputs.mu_gas, x_ion=inputs.x_ion)
         c._collision_model = GrainCollisions(
             c.material, rv, law="KT10", alpha_f=opt.alpha_frag, coagulation="coagulation" in opt.processes,
             v_shat=None if "shattering" in opt.processes else 1e30,

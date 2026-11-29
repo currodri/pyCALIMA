@@ -159,3 +159,63 @@ def test_brownian_rms_and_mean_are_consistent():
     m = np.array([1e-17, 3e-16])
     mean = vel.mean_collision_speed(vel.brownian_rms(30.0, m))
     np.testing.assert_allclose(mean, vel.brownian_dv(30.0, m), rtol=1e-12)
+
+
+def _pair_case():
+    a = np.geomspace(3e-8, 3e-4, 9)
+    return a, 4.0 / 3.0 * math.pi * 2.2 * a ** 3
+
+
+def test_relative_velocity_without_local_gas_inputs_is_unchanged_bit_for_bit():
+    """rho_gas, mu_particle and x_ion left out: the stopping time, the thermal speed and the neutral viscosity of
+    1.4 n_H m_H and mu, bit for bit (the same as passing those values explicitly, for the density and mu)."""
+    from pycalima.gsd.velocities import RelativeVelocity
+
+    a, m = _pair_case()
+    kw = dict(T=80.0, n_H=40.0, mu=1.4, v_turb=2e5, L=3e19)
+    base = RelativeVelocity(**kw)
+    same = RelativeVelocity(**kw, rho_gas=40.0 * 1.4 * MH, mu_particle=1.4)
+    assert base.tau_eta == same.tau_eta and base.rho_gas == same.rho_gas
+    for x, y in zip(base.pair_statistics(a, m, 2.2), same.pair_statistics(a, m, 2.2)):
+        assert np.array_equal(x, y)
+
+
+def test_relative_velocity_takes_the_cells_local_gas_as_ramses_does():
+    """With the local gas: Epstein t_s = rho_s a / (rho_gas v_th(mu_particle)), and the viscosity of RAMSES's
+    relvel_ormel2007, nu = v_th / (3 n_H) [(1 - x)/sigma_n + x/(x sigma_C + (1 - x) sigma_n)]; x_ion = 0 is the
+    neutral viscosity to round-off."""
+    from pycalima.gsd.velocities import COULOMB_LOG, RelativeVelocity
+
+    a, m = _pair_case()
+    T, n_H, v_t, L, rho, mu_p, x = 8000.0, 0.5, 1e6, 3e20, 0.5 * 1.37 * MH, 0.62, 0.9
+    rv = RelativeVelocity(T=T, n_H=n_H, v_turb=v_t, L=L, rho_gas=rho, mu_particle=mu_p, x_ion=x)
+    v_th = math.sqrt(8.0 * KB * T / (math.pi * mu_p * MH))
+    sig_C = math.pi * (vel.E_STATC ** 2 / (KB * T)) ** 2 * COULOMB_LOG
+    nu = v_th / (3.0 * n_H) * ((1.0 - x) / 2e-15 + x / (x * sig_C + (1.0 - x) * 2e-15))
+    tau_L = L / v_t
+    assert rv.tau_eta == pytest.approx(tau_L / math.sqrt(max(v_t * L / nu, 1.0)), rel=1e-14)
+    t_s = 2.2 * a / (rho * v_th)
+    turb = vel.ormel_cuzzi_dv(t_s, v_t, tau_L, rv.tau_eta)
+    dV, _ = rv.pair_statistics(a, m, 2.2)
+    np.testing.assert_allclose(dV, np.sqrt(vel.brownian_rms(T, m) ** 2 + turb ** 2), rtol=1e-13)
+    neutral = RelativeVelocity(T=T, n_H=n_H, v_turb=v_t, L=L, rho_gas=rho, mu_particle=mu_p)
+    zero = RelativeVelocity(T=T, n_H=n_H, v_turb=v_t, L=L, rho_gas=rho, mu_particle=mu_p, x_ion=0.0)
+    assert zero.tau_eta == pytest.approx(neutral.tau_eta, rel=1e-15)
+
+
+def test_the_cell_passes_its_local_gas_to_the_collision_velocities():
+    """CellInputs' rho_gas, mu_gas and x_ion reach the collision model's RelativeVelocity; left out, the model is
+    built as before."""
+    from pycalima.gsd.carbon import CarbonLayout
+    from pycalima.gsd.cell import CellInputs, Composition, Options, _collisions
+    from pycalima.gsd.materials import get_material
+
+    g = CarbonLayout().grid()
+    c = Composition(g, np.ones(g.n_bins), g.m_centres.copy(), "C", 1.0, get_material("themis_ac").shatter)
+    inp = CellInputs(T=100.0, n_H=30.0, n_e=0.01, gas={"C": 1e-3}, v_turb=2e5, L=3e19)
+    rv0 = _collisions(c, inp, Options(), None).velocity
+    assert (rv0.rho_gas, rv0.mu_particle, rv0.x_ion) == (30.0 * 1.4 * MH, 1.4, None)
+    inp2 = CellInputs(T=100.0, n_H=30.0, n_e=0.01, gas={"C": 1e-3}, v_turb=2e5, L=3e19, rho_gas=6.9e-23,
+                      mu_gas=1.27, x_ion=0.01 / 30.0)
+    rv = _collisions(c, inp2, Options(), None).velocity
+    assert (rv.rho_gas, rv.mu_particle, rv.x_ion) == (6.9e-23, 1.27, 0.01 / 30.0)

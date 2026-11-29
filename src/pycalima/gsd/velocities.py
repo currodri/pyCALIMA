@@ -52,6 +52,8 @@ _SQPI = math.sqrt(math.pi)
 #: rate. Physical dispersions are far above it (Brownian motion of 10 um grains at 10 K: ~1e-3 cm/s), and a drift with
 #: dV at the floor is a delta distribution to 1e-10 cm/s.
 DV_MIN = 1e-10
+#: Coulomb logarithm of the ion-ion collisions in the viscosity with ``x_ion`` (Braginskii 1965; RAMSES-CALIMA's)
+COULOMB_LOG = 20.0
 
 
 def _log_J(u, c):
@@ -232,13 +234,26 @@ class RelativeVelocity:
     ``charges(a)``: charge points and weights per radius (e.g.
     ``charging.ChargeState.charge_points``) for Coulomb focusing and barriers
     between grains (``coulomb_rate_factor``); None for neutral grains.
+
+    The cell's local gas, all optional (None keeps the values above bit for
+    bit): ``rho_gas`` [g cm^-3], the gas density of the Epstein stopping time
+    (default n_H mu m_H); ``mu_particle``, the mean mass per gas particle [m_H]
+    of the gas thermal speed in the stopping time and the viscosity (default
+    mu); ``x_ion``, the ionised fraction n_e/n_H of the viscosity, which then
+    adds the ions' Coulomb collisions to the neutral ones as RAMSES-CALIMA does
+    (``relvel_ormel2007``: nu = v_th / (3 n_H) [(1 - x)/sigma_n + x/(x sigma_C
+    + (1 - x) sigma_n)], sigma_C = pi (e^2/kT)^2 ln Lambda, ln Lambda = 20,
+    Braginskii 1965; default: the neutral viscosity alone).
     """
 
     def __init__(self, T, n_H, mu=1.4, v_turb=0.0, L=0.0, sigma_neutral=2.0e-15,
                  drift: Optional[Callable] = None, y_star="exact", brownian=True,
-                 charges: Optional[Callable] = None):
+                 charges: Optional[Callable] = None, rho_gas: Optional[float] = None,
+                 mu_particle: Optional[float] = None, x_ion: Optional[float] = None):
         self.T, self.n_H, self.mu = float(T), float(n_H), float(mu)
-        self.rho_gas = self.n_H * self.mu * cvel.MH_CGS
+        self.rho_gas = self.n_H * self.mu * cvel.MH_CGS if rho_gas is None else float(rho_gas)
+        self.mu_particle = self.mu if mu_particle is None else float(mu_particle)
+        self.x_ion = None if x_ion is None else min(max(float(x_ion), 0.0), 1.0)
         self.v_turb, self.L = float(v_turb), float(L)
         self.sigma_neutral = sigma_neutral
         self.drift = drift
@@ -247,7 +262,14 @@ class RelativeVelocity:
         self.charges = charges
         if self.v_turb > 0.0 and self.L > 0.0:
             self.tau_L = self.L / self.v_turb
-            nu = cvel.thermal_speed(self.T, self.mu) / (3.0 * self.n_H * sigma_neutral)
+            v_th = cvel.thermal_speed(self.T, self.mu_particle)
+            if self.x_ion is None:
+                nu = v_th / (3.0 * self.n_H * sigma_neutral)
+            else:
+                x = self.x_ion
+                sigma_C = math.pi * (cvel.E_STATC ** 2 / (cvel.KB_CGS * self.T)) ** 2 * COULOMB_LOG
+                nu = v_th / (3.0 * self.n_H) * ((1.0 - x) / sigma_neutral
+                                                + x / (x * sigma_C + (1.0 - x) * sigma_neutral))
             self.tau_eta = self.tau_L / math.sqrt(max(self.v_turb * self.L / nu, 1.0))
         else:
             self.tau_L = self.tau_eta = None
@@ -258,7 +280,7 @@ class RelativeVelocity:
         m = np.asarray(m, float)
         dV2 = cvel.brownian_rms(self.T, m) ** 2 if self.brownian else np.zeros((a.size, a.size))
         if self.tau_L is not None:
-            t_s = cvel.epstein_stopping_time(a, rho_s, self.T, self.rho_gas, self.mu)
+            t_s = cvel.epstein_stopping_time(a, rho_s, self.T, self.rho_gas, self.mu_particle)
             dV2 = dV2 + cvel.ormel_cuzzi_dv(t_s, self.v_turb, self.tau_L, self.tau_eta,
                                             y_star=self.y_star) ** 2
         if self.drift is None:

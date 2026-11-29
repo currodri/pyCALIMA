@@ -363,7 +363,8 @@ class GrainCollisions:
         changed numbers, rebuild the table; a provider mutated in place needs
         ``refresh()``)."""
         v = self.velocity
-        return (v.T, v.n_H, v.mu, v.v_turb, v.L, v.sigma_neutral, v.y_star, v.brownian,
+        return (v.T, v.n_H, v.mu, v.rho_gas, v.mu_particle, v.x_ion, v.v_turb, v.L,
+                v.sigma_neutral, v.y_star, v.brownian,
                 id(v.drift), id(v.charges), self.v_shat, self.n_speed, self.coagulation,
                 self.F_stick, self.material)
 
