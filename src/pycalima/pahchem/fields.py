@@ -57,7 +57,7 @@ class RadiationField:
         """Habing G0 of this field."""
         m = (self.energy_ev > 6.0) & (self.energy_ev < LYMAN_EV)
         E = np.concatenate([[6.0], self.energy_ev[m], [LYMAN_EV]])      # whole band, also on a coarse grid
-        return float(np.trapezoid(E * self.flux_at(E), E) * EV_ERG / HABING_FLUX)
+        return float(np.trapezoid(E * self.flux_on(E), E) * EV_ERG / HABING_FLUX)
 
     def intensity(self) -> float:
         """The scale ``scaled`` sets: the Habing G0, or for a field with no flux at 6-13.6 eV (X-rays only, the far and
@@ -80,11 +80,49 @@ class RadiationField:
         out = np.exp(np.interp(E, self.energy_ev, logF, left=-np.inf, right=-np.inf))
         return np.where(np.isfinite(out), out, 0.0)
 
+    def flux_on(self, energy_ev) -> np.ndarray:
+        """F on the grid ``energy_ev`` for the trapezoid rule there: ``flux_at``, except at a node next to a cut of the
+        field, a cell with the field at one end and none at the other. There the value is scaled so that the trapezoid
+        takes the cut integrand: the cell holds the field only up to its edge, by the trapezoid on that part.
+
+        - A band edge on the node itself contributes nothing from the cell beyond, so the node keeps only its half-cell
+          inside the band.
+        - An edge inside the cell is taken with the node's sigma.
+
+        Before 2026-11-29 the trapezoid took the field to fall linearly to zero across the cell beyond. That counted
+        half a cell too many photons at each band edge: +0.06-1.2 % of an RT group's photons in the far UV, +4-6 % at
+        15.2-24.59 eV, whose 15.2 eV node has a 0.32 eV cell below it. Exact for a flat field; a field's interior is
+        unchanged."""
+        E = np.asarray(energy_ev, dtype=float)
+        F = self.flux_at(E)
+        if E.ndim != 1 or E.size < 2:
+            return F
+        pos = F > 0.0
+        cuts = np.nonzero(pos[:-1] != pos[1:])[0]
+        if not cuts.size:
+            return F
+        h = np.diff(E)
+        w = np.zeros(E.size)
+        w[:-1] += 0.5 * h
+        w[1:] += 0.5 * h
+        new = w.copy()
+        fe, ff = self.energy_ev, self.photon_flux
+        for c in cuts:
+            k, m = (c, c + 1) if pos[c] else (c + 1, c)              # the node inside the field, the node beyond
+            lo, hi = min(E[k], E[m]), max(E[k], E[m])
+            inside = np.nonzero((fe >= lo) & (fe <= hi) & (ff > 0.0))[0]
+            if not inside.size:
+                continue
+            j = inside[-1] if m > k else inside[0]                  # the field's own edge, between the two nodes
+            d = abs(fe[j] - E[k])
+            new[k] += 0.5 * d * (1.0 + ff[j] / F[k]) - 0.5 * h[c]
+        return np.where(w > 0.0, F * np.maximum(new, 0.0) / np.where(w > 0.0, w, 1.0), F)
+
     def photon_rate(self, sigma_cm2, energy_ev=None) -> float:
         """int sigma(E) F(E) dE [s^-1], for sigma given on ``energy_ev``
         (default: this field's grid)."""
         E = self.energy_ev if energy_ev is None else np.asarray(energy_ev, dtype=float)
-        return float(np.trapezoid(np.asarray(sigma_cm2) * self.flux_at(E), E))
+        return float(np.trapezoid(np.asarray(sigma_cm2) * self.flux_on(E), E))
 
 
 #: flat-F_nu equivalent of Habing G0 = 1, 1.6e-3 erg cm^-2 s^-1 over 6-13.6 eV [erg cm^-2 s^-1 Hz^-1] (Peeters+24 App. A)
@@ -190,18 +228,25 @@ def powerlaw(alpha, g0, e_min=1.0, e_max=1e4, n=2001) -> RadiationField:
 def kurucz(teff, g0, e_max=LYMAN_EV, e_min=None) -> RadiationField:
     """Kurucz atmosphere ``kp00_<teff>`` (bundled), cut at ``e_max`` (and below ``e_min``), scaled to ``g0``.
 
-    The ``e_min`` cut adds a node at ``e_min`` with the log-interpolated flux, so integrals above it are those of
-    the uncut spectrum.
+    Each cut adds a node there with the log-interpolated flux, so integrals inside the cuts are those of the uncut
+    spectrum. The ``e_max`` cut has done so since 2026-11-29; before, the field stopped at the last tabulated energy
+    below it (13.55 eV for 13.6 eV), up to 0.13 % of a hot star's photons fewer.
     """
     data = np.loadtxt(_paths.get_external_data_path(f"kp00_{int(teff)}"), skiprows=3)
     E = HC_EV_NM / data[:, 0]
     F = data[:, 1] * HC_EV_NM / E**2 / (E * EV_ERG)               # 4 pi dropped: shape only
     order = np.argsort(E)
     E, F = E[order], F[order]
-    keep = (E <= e_max) & (F > 0)
-    E, F = E[keep], F[keep]
+    pos = F > 0
+    E, F = E[pos], F[pos]
     E, idx = np.unique(E, return_index=True)
     F = F[idx]
+    if E[0] < e_max < E[-1] and not np.any(E == e_max):
+        E, F = np.append(E, e_max), np.append(F, np.exp(np.interp(e_max, E, np.log(F))))
+        order = np.argsort(E)
+        E, F = E[order], F[order]
+    keep = E <= e_max
+    E, F = E[keep], F[keep]
     if e_min is not None and e_min > E[0]:
         f_min = np.exp(np.interp(e_min, E, np.log(F)))
         above = E > e_min
