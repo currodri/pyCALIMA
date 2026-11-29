@@ -4790,6 +4790,71 @@ class Population:
             out.append({**c, **{k: v for k, v in w.items() if k != "Hp"}})
         return out
 
+    def joint_deposit_powers(self, env):
+        """[D[j, slot - lo, N_H]] [cm^-1 s^-1 per molecule in the state] of every molecule at ``env`` with
+        ``Params.hydrogen_chain = "joint"``, on ``joint_networks``' charges (slots lo, lo + 1, ...) and nh_values: the IR
+        power of ``_deposit_flows`` that charge slot lo + j emits, the flow's product state as in ``deposit_powers``, per
+        molecule in the flow's source state. The power charge lo + j emits is sum(D[j] * F) for any state F[Z, N_H].
+
+        - Each flow runs at the joint chain's rate (``_joint_deposits``): a valence photoionisation's scaled by the
+          threshold shift at its N_H, an attachment's by the attachment shift.
+        - Its product emits at the source's N_H: N_H0 ... N_H0-3 on their own modes, the super-hydrogenated states as
+          the parent, the deeper states not at all (``emission_weights``).
+        - Less the captures the bases emit: f(z) G0 k_up(z) in the product state's own share, at its N_H.
+
+        At an F with charge and hydrogenation independent (the product of its marginals) and unshifted thresholds
+        (``Params.threshold_shifts = "none"``), the sums are ``deposit_powers``."""
+        if not self._joint_on():
+            raise ValueError('joint_deposit_powers needs Params.hydrogen_chain = "joint"')
+        shape = field_shape(env)
+        live, K = self._live(shape), int(self.p.superh_levels)
+        r_ip, _ = self._threshold_factors(shape)
+        r_att = self._attachment_factors(env.temperature_k)
+        terms = self._flow_terms(env)
+        self._responses(dict.fromkeys([(s, z, w) for s, plain, _ in terms for z, w, *_ in plain]
+                                      + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]))
+        out = []
+        for s, plain, passages in terms:
+            mol = self.library[s]
+            on = np.nonzero(live[s])[0]
+            lo, nz = int(on[0]), int(on[-1] - on[0] + 1)
+            nh0, nn = mol.nh, mol.nh + K + 1
+            kmap = np.zeros(nn, dtype=int)            # the emitting member of each N_H; -1: none (as _joint_weights)
+            if self.dehydrogenated_emission:
+                kmax = min(N_EMITTING, nh0)
+                kmap[:nh0 + 1] = -1
+                kmap[nh0 - kmax + 1:nh0 + 1] = np.arange(kmax)[::-1]
+            a0 = -self.zmin - lo                                 # the neutral's slot (as _joint_build)
+            r_cap = r_att.get(s) if 1 <= a0 < nz else None
+            D = np.zeros((nz, nz, nn))
+
+            def emitted(z, which, idx, mol=mol, kmap=kmap):
+                """IR per deposit [cm^-1] of row idx of the state z's response, at each N_H."""
+                e = np.array([float(np.sum(em)) for em, *_ in self._response(mol, z, which)[1][idx][:N_EMITTING]])
+                ok = (kmap >= 0) & (kmap < e.size)
+                return np.where(ok, e[np.clip(kmap, 0, max(e.size - 1, 0))] if e.size else 0.0, 0.0)
+
+            for z, which, idx, i, a, b, _, ib, ba, bb in plain:
+                j = z - self.zmin - lo
+                e = emitted(z, which, idx)
+                if a * b != 0.0:
+                    dz = (z - self.zmin) - i
+                    c = a * b * np.ones(nn)
+                    if isinstance(which, tuple) and which[0] == "ion" and dz == 1:
+                        c = c * r_ip[s][i]
+                    elif dz == -1 and r_cap is not None and self.zs[i] == 0:
+                        c = c * r_cap
+                    D[j, i - lo] += c * e
+                if ib is not None and ba * bb != 0.0:                  # what the bases already emit
+                    D[j, ib - lo] -= ba * bb * e
+            for zp, parents in passages:
+                j = zp - self.zmin - lo
+                for i, k in parents:
+                    for node in np.nonzero((k > 0.0) & (HEAT_NODES_EV > 0.0))[0]:
+                        D[j, i - lo] += float(k[node]) * emitted(zp, "heat", int(node))
+            out.append(D)
+        return out
+
     def _joint_charge_weights(self, env, partition=photo.PHOTOELECTRON_PARTITION):
         """[{"heating", "absorbed", "cooling": W[slot - lo, N_H]}] [erg s^-1 per molecule in the state] of every molecule at
         ``env`` (``joint_state_observables``): the photoelectron and absorbed powers of ``_joint_pe``, and n_e alpha <E> of

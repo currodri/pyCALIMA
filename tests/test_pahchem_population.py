@@ -1129,6 +1129,30 @@ def test_deposit_powers_split_the_deposits_by_the_charge_that_emits_them():
     assert flows, "the anion's photodetachment lands on the neutral"
 
 
+def test_joint_deposit_powers_put_each_deposit_on_the_state_that_emits_it():
+    """``joint_deposit_powers`` is ``deposit_powers`` per (Z, N_H) state of the joint chain: with unshifted thresholds
+    (the joint chain's flows are then the charge-averaged chain's) and charge and hydrogenation independent (the
+    product of the joint state's marginals, as ``deposit_powers`` takes them), each emitting charge's sum is its slot of
+    ``deposit_powers``; an anion's photodetachment heats the neutral."""
+    from pycalima.pahchem.baseline import Params
+
+    mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)
+    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint", threshold_shifts="none"))
+    env = Environment("df", 1e3, 3e4, 100.0, 660.0, 40000)          # an anion-rich front (gamma ~ 260)
+    D = pop.joint_deposit_powers(env)[0]
+    (charges, F), = pop.joint_fractions(env)
+    lo = charges[0] - pop.zmin
+    assert D.shape == (len(charges), *F.shape)
+    product = np.outer(F.sum(axis=1), F.sum(axis=0))
+    dE = pop.deposit_powers(env)[0]
+    got = np.array([(D[j] * product).sum() for j in range(len(charges))])
+    assert dE[lo:lo + len(charges)].any() and not np.delete(dE, np.arange(lo, lo + len(charges))).any()
+    assert np.allclose(got, dE[lo:lo + len(charges)], rtol=1e-10, atol=1e-12 * np.abs(dE).max())
+    assert got[list(charges).index(0)] > 0.0
+    with pytest.raises(ValueError, match="joint"):
+        population.Population([mol], WINDOWS).joint_deposit_powers(env)
+
+
 def test_the_joint_chain_builds_in_fields_reaching_the_c_k_edge():
     """C 1s products lose an H with probability ~1, so their deposits move nearly all of each +2 and +3 step. The
     check that the deposits stay within their step compared each with what the earlier ones had left, whose round-off
