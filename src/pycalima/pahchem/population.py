@@ -4604,6 +4604,10 @@ class Population:
             # deposits: a share of each event's charge step lands with H, H2 or a proton less
             deposits = self._joint_deposits(s, mol, terms, use, r_ip[s], lo, nz, nn, r_cap)
             dep = {}                                       # (dZ of the charge step, what is lost) -> (rate, dZ, dN_H, H2)
+            # the steps before any deposit moves its share: the round-off allowed is the whole step's, not that of what
+            # the earlier deposits left (C 1s products lose H with probability ~1, so their deposits move nearly all of
+            # each +j step, and the last one met a residual of round-off size: C22H12 raised at 2e-18 of its step)
+            whole = {dz: v.copy() for dz, v in C.items()}
             for z_prod, which, idx, i_src, c, pe, _ in deposits:
                 a, b = i_src - lo, (z_prod - self.zmin) - lo
                 dz = b - a
@@ -4613,7 +4617,7 @@ class Population:
                     if dz not in C:
                         raise ValueError(f"{mol.name}: a deposit of dZ {dz} has no charge step to move")
                     short = moved - C[dz][a]
-                    if np.any(short > ROUND_OFF * np.maximum(C[dz][a], 1e-300)):
+                    if np.any(short > ROUND_OFF * np.maximum(whole[dz][a], 1e-300)):
                         raise ValueError(f"{mol.name}: deposits of dZ {dz} exceed the charge step they ride on")
                     C[dz][a] = np.maximum(C[dz][a] - moved, 0.0)
                 for key, dnh, dzz, h2 in (("H", -1, 0, 0), ("H2", -2, 0, 1), ("Hp", -1, -1, 0),
