@@ -125,6 +125,28 @@ def Maxwell_Boltzmann_function(v,m,T):
     
     return f
 
+# The Maxwellian averages <Y v>_T integrate from the sputtering threshold E_th
+# to E_th + _TAIL_KT kT, where the Maxwellian has fallen by e^-40. Both limits
+# are continuous in T, so the averages are smooth in T. (The old limits halved
+# or doubled a velocity until the Maxwellian crossed a fixed value: they moved
+# in steps with T, and the rates jumped, by +27 % for He at 3.7e4 K.)
+_TAIL_KT = 40.0
+# Lowest start [kT] when an attractive grain potential removes the threshold:
+# f(v) v dv goes as E dE there, so the part below is ~(1e-4)^2 / 2 of the average.
+_FLOOR_KT = 1e-4
+
+
+def _maxwellian_velocity_grid(E_lo, E_hi, ion_mass, Tgas, nbins_v):
+    """Velocities [cm/s] for the Maxwellian average of a yield that vanishes
+    below the threshold E_lo [eV]: nbins_v nodes log-spaced from E_lo to
+    E_hi + _TAIL_KT kT, with E_hi >= E_lo the highest of a set of thresholds
+    (one per grain potential; E_hi = E_lo for one). ion_mass in g."""
+    kT = kb * Tgas / eV2erg
+    E_lo = max(E_lo, _FLOOR_KT * kT)
+    E_hi = max(E_hi, E_lo) + _TAIL_KT * kT
+    return np.geomspace(np.sqrt(2. * E_lo * eV2erg / ion_mass),
+                        np.sqrt(2. * E_hi * eV2erg / ion_mass), nbins_v)
+
 def penetration_depth(zion,alphaP,E):
     """
     Fitting function to the penetration depth by Kirchschlager et al. (2019).
@@ -344,23 +366,8 @@ def average_yields_T(args):
         dust_atomic_number,ion_atomic_number,\
         ion_charge,bocchio_fit_params,E_exec,Tgas,\
         nbins_v,do_size_correction,do_dust_charge = args
-    
-    # 1. Determine the minumum velocity for reaching the threshold energy
-    E_sp = threshold_energy(surface_energy,dust_atomic_mass,ion_atomic_mass)
-    v_0  = np.sqrt(2. * E_sp * eV2erg) # [cm/s]
-    while Maxwell_Boltzmann_function(v_0,ion_atomic_mass*au2cgs_m,Tgas) < 1e-20:
-        v_0 = 2 * v_0
-    
-    # 2. We set the maximum velocity to the thermal energy of gas at ~1e11 K
-    v_max = np.sqrt(2. * 1e7 * eV2erg / (ion_atomic_mass*au2cgs_m)) # [cm/s]
-    while Maxwell_Boltzmann_function(v_max,ion_atomic_mass*au2cgs_m,Tgas) < 1e-25:
-        v_max = v_max/ 2.0
-    # print(0.5 * ion_atomic_mass * au2cgs_m *v_0**2./ eV2erg,0.5 * ion_atomic_mass * au2cgs_m *v_max**2./ eV2erg)
-    # 3. Perform loop over velocity range
-    v = np.logspace(np.log10(v_0),np.log10(v_max),nbins_v)
-    Y_v = np.zeros(nbins_v)
-    
-    # 4. Compute the mean dust charge
+
+    # 1. Compute the mean dust charge
     if do_dust_charge:
         if dust_atomic_number == 6:
             Zmean = dust_model.grain_mean_charge(1.0,Tgas,0.1,'graphite',str(int(dust_radius*1e7))+'A')
@@ -368,6 +375,14 @@ def average_yields_T(args):
             Zmean = dust_model.grain_mean_charge(1.0,Tgas,0.1,'silicate',str(int(dust_radius*1e7))+'A')
     else:
         Zmean = 0.0
+
+    # 2. Velocity grid from the threshold energy (raised by the grain's
+    #    Coulomb barrier) over the Maxwellian's tail
+    E_sp = threshold_energy(surface_energy,dust_atomic_mass,ion_atomic_mass)
+    E_th = E_sp + ion_charge * Zmean * elem_charge**2. / dust_radius / eV2erg # [eV]
+    v = _maxwellian_velocity_grid(E_th, E_th, ion_atomic_mass*au2cgs_m, Tgas, nbins_v)
+    Y_v = np.zeros(nbins_v)
+
     n_size_corr = 0
     for i in range(0, nbins_v):
         vi = v[i] # [cm/s]
@@ -383,7 +398,7 @@ def average_yields_T(args):
         if Y == 0.0:
             n_size_corr += 1
 
-    # 5. Integrate Y_v with the trapezoid method
+    # 3. Integrate Y_v with the trapezoid method
     Y0 = np.trapezoid(Y_v, v)
     # print(Tgas,n_size_corr/nbins_v)
     return Y0
@@ -717,15 +732,8 @@ def average_yields_T_fixed_phi(args):
         nbins_v, do_size_correction, phi = args
 
     E_sp = threshold_energy(surface_energy, dust_atomic_mass, ion_atomic_mass)
-    v_0 = np.sqrt(2.0 * E_sp * eV2erg)
-    while Maxwell_Boltzmann_function(v_0, ion_atomic_mass * au2cgs_m, Tgas) < 1e-20:
-        v_0 = 2.0 * v_0
-
-    v_max = np.sqrt(2.0 * 1e7 * eV2erg / (ion_atomic_mass * au2cgs_m))
-    while Maxwell_Boltzmann_function(v_max, ion_atomic_mass * au2cgs_m, Tgas) < 1e-25:
-        v_max = v_max / 2.0
-
-    v = np.logspace(np.log10(v_0), np.log10(v_max), nbins_v)
+    v = _maxwellian_velocity_grid(E_sp - phi, E_sp - phi, ion_atomic_mass * au2cgs_m,
+                                  Tgas, nbins_v)
     Y_v = np.zeros(nbins_v)
 
     # Electrostatic energy shift in eV.
@@ -767,15 +775,8 @@ def average_yields_T_phi_batch(args):
         E_lookup, Y_lookup = args
 
     E_sp = threshold_energy(surface_energy, dust_atomic_mass, ion_atomic_mass)
-    v_0 = np.sqrt(2.0 * E_sp * eV2erg)
-    while Maxwell_Boltzmann_function(v_0, ion_atomic_mass * au2cgs_m, Tgas) < 1e-20:
-        v_0 = 2.0 * v_0
-
-    v_max = np.sqrt(2.0 * 1e7 * eV2erg / (ion_atomic_mass * au2cgs_m))
-    while Maxwell_Boltzmann_function(v_max, ion_atomic_mass * au2cgs_m, Tgas) < 1e-25:
-        v_max = v_max / 2.0
-
-    v = np.logspace(np.log10(v_0), np.log10(v_max), nbins_v)
+    v = _maxwellian_velocity_grid(E_sp - np.max(phi_grid), E_sp - np.min(phi_grid),
+                                  ion_atomic_mass * au2cgs_m, Tgas, nbins_v)
     Ei = 0.5 * ion_atomic_mass * au2cgs_m * v**2.0 / eV2erg
     mb_v = Maxwell_Boltzmann_function(v, ion_atomic_mass * au2cgs_m, Tgas) * v
 
@@ -1685,23 +1686,15 @@ def average_yields_T_fixed_charge(args):
         ion_charge,bocchio_fit_params,E_exec,Tgas,\
         nbins_v,do_size_correction,dust_charge = args
     
-    # 1. Determine the minumum velocity for reaching the threshold energy
-    E_sp = threshold_energy(surface_energy,dust_atomic_mass,ion_atomic_mass)
-    v_0  = np.sqrt(2. * E_sp * eV2erg) # [cm/s]
-    while Maxwell_Boltzmann_function(v_0,ion_atomic_mass*au2cgs_m,Tgas) < 1e-20:
-        v_0 = 2 * v_0
-    
-    # 2. We set the maximum velocity to the thermal energy of gas at ~1e11 K
-    v_max = np.sqrt(2. * 1e7 * eV2erg / (ion_atomic_mass*au2cgs_m)) # [cm/s]
-    while Maxwell_Boltzmann_function(v_max,ion_atomic_mass*au2cgs_m,Tgas) < 1e-25:
-        v_max = v_max/ 2.0
-    
-    # 3. Perform loop over velocity range
-    v = np.logspace(np.log10(v_0),np.log10(v_max),nbins_v)
-    Y_v = np.zeros(nbins_v)
-    
-    # 4. Use the provided fixed dust_charge
+    # 1. Use the provided fixed dust_charge
     Zmean = dust_charge
+
+    # 2. Velocity grid from the threshold energy (raised by the grain's
+    #    Coulomb barrier) over the Maxwellian's tail
+    E_sp = threshold_energy(surface_energy,dust_atomic_mass,ion_atomic_mass)
+    E_th = E_sp + ion_charge * Zmean * elem_charge**2. / dust_radius / eV2erg # [eV]
+    v = _maxwellian_velocity_grid(E_th, E_th, ion_atomic_mass*au2cgs_m, Tgas, nbins_v)
+    Y_v = np.zeros(nbins_v)
     
     for i in range(0, nbins_v):
         vi = v[i] # [cm/s]
@@ -1715,7 +1708,7 @@ def average_yields_T_fixed_charge(args):
                                 do_size_correction,Zmean)
         Y_v[i] = mb_factor * vi * Y
 
-    # 5. Integrate Y_v with the trapezoid method
+    # 3. Integrate Y_v with the trapezoid method
     Y0 = trapezoid(Y_v,v)
     
     return Y0

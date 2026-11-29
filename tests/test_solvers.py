@@ -612,7 +612,7 @@ def test_the_docs_document_every_solver():
 # identically zero rate, which looks exactly like physics.
 #
 #   1. _load_sputtering_tables asked for "thermal_sputtering_<bin>_Z_<Z>";
-#      dust_sputtering.py:1061 writes "sputtering_<bin>_Z_<Z>". Dust thermal
+#      dust_sputtering.py:1062 writes "sputtering_<bin>_Z_<Z>". Dust thermal
 #      sputtering was therefore disabled for every bin.
 #   2. read_pah_sputtering_table did not skip the "#" provenance header the
 #      exporters write, so int(lines[0]) raised. PAH sputtering was disabled.

@@ -353,6 +353,44 @@ def test_size_corrected_sputtering_spares_the_smallest_grains():
     assert M1.sum() + dM == pytest.approx(M.sum(), rel=1e-13)
 
 
+def test_sputtering_rate_is_smooth_in_T_where_the_old_tail_cut_jumped():
+    """<Y v>_T integrates from the threshold to 40 kT above it, limits that
+    are continuous in T. The old top, halved until the Maxwellian fell below
+    1e-25, made the rate jump (He at 3.7e4 K by +0.105 dex, H on 3.65 nm
+    grains near 1.5e5 K by 0.006 dex). No sample may miss the cubic through
+    its four neighbours by more than 1e-3."""
+    from pycalima.gsd.sputtering import SOLAR_IONS
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    a = 3.65e-7
+    s = ds._get_composition_sputtering_setup("graphite", a * 1e4)
+    for (A, Z, _x), T0 in ((SOLAR_IONS[1], 3.7e4), (SOLAR_IONS[0], 1.5e5)):
+        y = np.log10([ds.average_yields_T((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                            s["am_dust"], A, s["an_dust"], Z, Z,
+                                            s["bocchio_fitparams"], s["bocchio_fitparams"]["E_exec"],
+                                            T, 100, True, False))
+                      for T in T0 * np.geomspace(0.9, 1.1, 41)])
+        miss = np.abs(y[:-4] - 4 * y[1:-3] + 6 * y[2:-2] - 4 * y[3:-1] + y[4:]) / 6
+        assert miss.max() < np.log10(1 + 1e-3)
+
+
+def test_erosion_rate_default_velocity_sampling_is_converged():
+    """The default nbins_v agrees with 4x as many nodes to 1e-3, next to the
+    thresholds and far above them, from 1 nm to 10 um (the old grid, which
+    spent most nodes below the threshold, was 16 % off at 100)."""
+    import inspect
+
+    from pycalima.gsd.sputtering import erosion_rate
+
+    n = inspect.signature(erosion_rate).parameters["nbins_v"].default
+    a = np.geomspace(1e-7, 1e-3, 3)
+    for material in ("graphite", "silicate"):
+        for T in (3e4, 1e5, 1e9):
+            got = erosion_rate(material, T, 1.0, a_lo=1e-7, a_hi=1e-3, n_a=3)(a)
+            ref = erosion_rate(material, T, 1.0, a_lo=1e-7, a_hi=1e-3, n_a=3, nbins_v=4 * n)(a)
+            np.testing.assert_allclose(got, ref, rtol=1e-3)
+
+
 # ---------------------------------------------------------------------------
 # gas-grain exchange
 # ---------------------------------------------------------------------------
