@@ -353,6 +353,27 @@ def test_size_corrected_sputtering_spares_the_smallest_grains():
     assert M1.sum() + dM == pytest.approx(M.sum(), rel=1e-13)
 
 
+def test_sputtering_rate_is_smooth_in_T_where_the_old_tail_cut_jumped():
+    """<Y v>_T integrates from the threshold to 40 kT above it, limits that
+    are continuous in T. The old top, halved until the Maxwellian fell below
+    1e-25, made the rate jump (He at 3.7e4 K by +0.105 dex, H on 3.65 nm
+    grains near 1.5e5 K by 0.006 dex). No sample may miss the cubic through
+    its four neighbours by more than 1e-3."""
+    from pycalima.gsd.sputtering import SOLAR_IONS
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    a = 3.65e-7
+    s = ds._get_composition_sputtering_setup("graphite", a * 1e4)
+    for (A, Z, _x), T0 in ((SOLAR_IONS[1], 3.7e4), (SOLAR_IONS[0], 1.5e5)):
+        y = np.log10([ds.average_yields_T((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                            s["am_dust"], A, s["an_dust"], Z, Z,
+                                            s["bocchio_fitparams"], s["bocchio_fitparams"]["E_exec"],
+                                            T, 100, True, False))
+                      for T in T0 * np.geomspace(0.9, 1.1, 41)])
+        miss = np.abs(y[:-4] - 4 * y[1:-3] + 6 * y[2:-2] - 4 * y[3:-1] + y[4:]) / 6
+        assert miss.max() < np.log10(1 + 1e-3)
+
+
 # ---------------------------------------------------------------------------
 # gas-grain exchange
 # ---------------------------------------------------------------------------
