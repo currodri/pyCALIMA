@@ -515,6 +515,47 @@ def test_old_star_light_below_5ev_does_not_scale_with_g0():
     assert cut.photon_rate(sig, E_PH) == pytest.approx(full.photon_rate(sig, E_PH), rel=1e-12)
 
 
+def test_band_cut_fields_count_their_photons_once():
+    """A field cut at a band edge counts its photons once on pahchem's photon grid (``RadiationField.flux_on``): the
+    cell beyond a cut holds the field only up to its edge.
+
+    - A flat band field gives its analytic photon count, whether its edges are nodes of E_PH or not.
+    - The bases of the RTZ groups of a power law add up to the whole field's photons.
+    - A summed field of abutting bands is the whole band.
+    - A Kurucz star cut at 13.6 eV reaches the cut (a node there), as its e_min cut always did.
+
+    Before 2026-11-29 the trapezoid took the field to fall linearly to zero across the cell beyond each edge: +4 % of
+    the 15.2-24.59 eV group's photons for a nu^-1 field, whose 15.2 eV node has a 0.32 eV cell below it."""
+    from pycalima.models.dust_charge.rt_group_charging import DEFAULT_GROUP_L0, DEFAULT_GROUP_L1
+    from pycalima.pahchem import population
+
+    E = population.E_PH                    # 1-500 eV (baseline's E_PH is the far UV only)
+    one = np.ones(E.size)
+    for lo, hi in ((5.6, 11.2), (15.2, 24.59), (24.59, 54.42), (5.61, 11.19)):
+        flat = fields.RadiationField(np.linspace(lo, hi, 50), np.ones(50))
+        assert flat.photon_rate(one, E) == pytest.approx(hi - lo, rel=1e-12)
+    full = fields.powerlaw(1.0, 1.0, e_min=1.0, e_max=500.0)
+    parts = 0.0
+    for lo, hi in zip(DEFAULT_GROUP_L0[1:], DEFAULT_GROUP_L1[1:], strict=True):
+        band = fields.powerlaw(1.0, 1.0, e_min=lo, e_max=hi)
+        mid = np.sqrt(lo * hi)
+        parts += band.photon_rate(one, E) * full.flux_at(mid) / band.flux_at(mid)
+    assert parts == pytest.approx(full.photon_rate(one, E), rel=1e-6)
+    band = fields.powerlaw(1.0, 1.0, e_min=15.2, e_max=24.59)
+    true = np.trapezoid(band.photon_flux, band.energy_ev)
+    assert np.trapezoid(band.flux_at(E), E) / true - 1.0 > 0.03          # the trapezoid before the cut rule
+    assert band.photon_rate(one, E) == pytest.approx(true, rel=1e-3)
+    lo_band, hi_band = ("powerlaw", 1.0, 11.2, 1.0), ("powerlaw", 1.0, 54.42, 11.2)
+    whole = population._unit_field(("powerlaw", 1.0, 54.42, 1.0))
+    w = [whole.flux_at(np.array([e]))[0] / population._unit_field(s).flux_at(np.array([e]))[0]
+         for s, e in ((lo_band, 5.0), (hi_band, 20.0))]
+    summed = population._unit_field(("sum", ((lo_band, w[0]), (hi_band, w[1]))))
+    assert summed.photon_rate(one, E) == pytest.approx(whole.photon_rate(one, E), rel=1e-6)
+    star = fields.kurucz(40000, 1.0)                  # the Lyman cut has its node: the star's flux reaches 13.6 eV
+    assert star.energy_ev[-1] == fields.LYMAN_EV and star.photon_flux[-1] > 0.0
+    assert star.flux_on(np.array([13.575, 13.6]))[0] > 0.0
+
+
 def test_li_draine_radius_and_cross_section():
     assert photo.li_draine_radius_um(468) == pytest.approx(1e-3)
     for nc, Z in ((24, 0), (54, 1), (96, 0)):

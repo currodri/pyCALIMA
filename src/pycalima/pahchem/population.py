@@ -775,7 +775,7 @@ def kshell_rates(mol, z, params, field1):
     The electrons lose what they leave: E* and the extra charges' ionisation energies (the product's IP)."""
     E = K_GRID
     tw = _trapezoid_weights(E)
-    rate = sigma_kshell(mol.nc, params, E) * params.sigma_scale * field1.flux_at(E) * tw   # per K_GRID node [s^-1]
+    rate = sigma_kshell(mol.nc, params, E) * params.sigma_scale * field1.flux_on(E) * tw   # per K_GRID node [s^-1]
     pe, free, e_k, _ = _photoelectron(mol, z, params, E)
     ip = [_ladder_ip(mol, z + i) for i in range(3)]
     e_a1 = e_k - ip[0] - ip[1] - K_AUGER_EXCITATION_EV
@@ -1113,7 +1113,7 @@ def ionisation_deposits(mol, z, params, shape):
     out = []
     if z < max(mol.charges):
         field1 = _unit_field(shape)
-        rate = valence_sigma(mol, z, params, shape) * _yield(mol, z, params) * field1.flux_at(E_PH) * _trapezoid_weights(E_PH)
+        rate = valence_sigma(mol, z, params, shape) * _yield(mol, z, params) * field1.flux_on(E_PH) * _trapezoid_weights(E_PH)
         thr = float(state_threshold(mol, z))
         if z >= 0:
             e1 = photo.photoelectron_energy(E_PH, thr, reference_ev=photoelectron_reference(mol, params))[1]
@@ -1535,7 +1535,14 @@ def _unit_field(shape):
         parts = [(_unit_field(s), w) for s, w in shape[1]]
         E = np.unique(np.concatenate([np.concatenate([f.energy_ev, f.energy_ev[[0, -1]] * (1.0 + np.array([-1e-9, 1e-9]))])
                                       for f, _ in parts]))
-        return fields.RadiationField(E, sum(w * f.flux_at(E) for f, w in parts), "sum")
+        vals = [w * f.flux_at(E) for f, w in parts]
+        total = sum(vals)
+        for v in vals:          # where parts abut, each counts half at its edge node: the mean of the two sides
+            on = np.nonzero(v > 0.0)[0]
+            for i, beyond in ((on[0], on[0] - 1), (on[-1], on[-1] + 1)) if on.size else ():
+                if 0 <= beyond < E.size and total[beyond] - v[beyond] > 0.0:
+                    v[i] *= 0.5
+        return fields.RadiationField(E, sum(vals), "sum")
     if shape[0] == "kurucz":
         e_max = shape[2] if len(shape) > 2 else fields.LYMAN_EV
         e_min = shape[3] if len(shape) > 3 else E_PH_MIN_EV
@@ -1715,8 +1722,10 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 #: normalised over the whole 6-13.6 eV band (``fields.RadiationField.g0``, +0.15 %); 8 the emission of the
 #: dehydrogenated states N_H0-1 ... N_H0-3; 9 (2026-11-02) the loss ceiling of 45 eV at every size (tilted counts,
 #: ``dos.count_tilt``), each state's deposit grid and ceilings up to its hardest non-ionising deposit, and yields
-#: unity only above the threshold; 10 (2026-11-04) the loss channels of ``loss_extras`` (C2H2 loss, proton emission).
-BASIS_VERSION = 10
+#: unity only above the threshold; 10 (2026-11-04) the loss channels of ``loss_extras`` (C2H2 loss, proton emission);
+#: 11 (2026-11-29) band-cut fields counted once at their edges (``fields.RadiationField.flux_on``) and Kurucz fields to
+#: their e_max cut.
+BASIS_VERSION = 11
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key)
 TSHARES_VERSION = 1
 
@@ -1829,7 +1838,7 @@ def deposit_grid(field, sigma, yield_):
     """The deposit grid of one state: E_DEP, and above it, where the state absorbs without ionising (a threshold above
     E_DEP's top, highly charged states in EUV fields), the photon nodes of E_PH up to the first at which every
     absorption ionises again."""
-    non = np.asarray(sigma) * (1.0 - np.asarray(yield_, dtype=float)) * field.flux_at(E_PH)
+    non = np.asarray(sigma) * (1.0 - np.asarray(yield_, dtype=float)) * field.flux_on(E_PH)
     above = np.nonzero((E_PH > E_DEP[-1]) & (non > 0.0))[0]
     if not above.size:
         return E_DEP
@@ -1848,7 +1857,7 @@ def deposit_spectrum(field, sigma, yield_, threshold_ev, ionising_heat, electron
     state's grid (``deposit_grid``; E_DEP by default).
     """
     e_dep = E_DEP if e_dep is None else e_dep
-    F = field.flux_at(E_PH)
+    F = field.flux_on(E_PH)
     y = np.asarray(yield_, dtype=float)
     non = np.asarray(sigma) * (1.0 - y) * F
     if np.any(non[E_PH > e_dep[-1]] > 0.0):
@@ -1959,8 +1968,9 @@ BARE_IR_LAW = (54.66, -0.522)
 #: Berné, Montillaud & Joblin 2015 (A&A 577, A133) Table 2, from the MD of C96 by Lebedeva+12; for N_C >= BARE_FOLD_MIN_NC
 #: (C60, the smallest stable fullerene)
 BARE_FOLD, BARE_FOLD_MIN_NC = (1.0e15, 4.0), 60
-#: bump when ``bare_loss_table`` changes, so stored tables are rebuilt
-BARE_VERSION = 1
+#: bump when ``bare_loss_table`` changes, so stored tables are rebuilt. 2 (2026-11-29): band-cut fields counted once at
+#: their edges (``fields.RadiationField.flux_on``), as the bases (BASIS_VERSION 11)
+BARE_VERSION = 2
 
 
 def bare_species(mol, z):
@@ -2072,8 +2082,9 @@ def bare_event_yields(freqs, einstein_a, channels, e_max_ev):
 
 # -- super-hydrogenated states (Params.hydrogen_chain = "joint", 2026-11-08) ---------------------------------------------
 #: bump when ``superh_loss_table`` or its stored format changes, so stored tables are rebuilt. 2: the {"H", "C2H2"}
-#: outcome tables (stored as h, c) replaced the one-H k; older code sharing a cache_dir keeps reading its own v1 files
-SUPERH_VERSION = 2
+#: outcome tables (stored as h, c) replaced the one-H k; older code sharing a cache_dir keeps reading its own v1 files.
+#: 3 (2026-11-29): band-cut fields counted once at their edges (``fields.RadiationField.flux_on``), as the bases
+SUPERH_VERSION = 3
 
 #: Boschman+15 (arXiv 1504.08276) Table A.1: coronene's H-addition barriers [eV] above N_H0, on the neutral's step
 #: N_H0 + j -> N_H0 + j + 1 (from its closed-shell states, j even); the cation's are the same one H later (j odd), and

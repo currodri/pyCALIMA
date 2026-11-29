@@ -437,4 +437,4 @@ def photoelectron_power(field, sigma_cm2, yield_, energy_ev, threshold_ev, parti
 
 def heating_spectrum(field, sigma_cm2, yield_, energy_ev) -> np.ndarray:
     """h(E) = sigma (1 - Y) F [s^-1 eV^-1]: absorptions that heat, per photon energy."""
-    return np.asarray(sigma_cm2) * (1.0 - np.asarray(yield_)) * field.flux_at(energy_ev)
+    return np.asarray(sigma_cm2) * (1.0 - np.asarray(yield_)) * field.flux_on(energy_ev)
