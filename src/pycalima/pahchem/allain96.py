@@ -292,7 +292,7 @@ class AllainState:
 
     def rates(self, field):
         """Per-molecule photo-rates [s^-1] in ``field``: H, H2, C2H2 loss and ionisation."""
-        F = field.flux_at(self.energy_ev)
+        F = field.flux_on(self.energy_ev)
         out = {c: float(np.trapezoid(self.sigma * F * y, self.energy_ev)) for c, y in self.yields.items()}
         out["ion"] = float(np.trapezoid(self.sigma * F * self.y_ion, self.energy_ev))
         return out
