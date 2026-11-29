@@ -711,3 +711,44 @@ def test_the_co_rules_and_the_ice_through_the_cell():
     iced = replace(inp, gas={"C": inp.gas["C"], "O": 1e4 * 3.6e-4}, G0=1e-4)
     out = {ice: run(GrowthOptions(co="none", ice=ice), iced)[0] for ice in ("bare", "lebourlot12", "none")}
     assert abs(out["bare"]) < 1e-13 and 1e-6 < out["lebourlot12"] < out["none"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# export: the per-chain constants for RAMSES
+# ---------------------------------------------------------------------------------------------------------------------
+
+def test_the_exchange_constants_file_round_trips_under_1_kB(tmp_path):
+    """gsd_exchange_Chain_NN.dat per chain, in the given order: under 1 kB, with the pyCALIMA commit in its header,
+    and every constant read back equal to the law's."""
+    from pycalima._provenance import get_provenance
+    from pycalima.gsd.exchange import sublimation_gate
+    from pycalima.gsd.export_exchange import export
+    from pycalima.gsd.materials import ESMERIAN26, ELEMENT_AMU, get_material
+
+    paths = export(["themis_ac", "silicate"], tmp_path)
+    assert [p.name for p in paths] == ["gsd_exchange_Chain_01.dat", "gsd_exchange_Chain_02.dat"]
+    for p, name in zip(paths, ("themis_ac", "silicate")):
+        assert p.stat().st_size < 1024
+        text = p.read_text().splitlines()
+        assert any(line.startswith("# Code: pycalima") and get_provenance()["commit"] in line for line in text)
+        rows = [line.split("#")[0].split() for line in text if not line.startswith("#")]
+        mat = get_material(name)
+        g, vap, gd = mat.growth, mat.sublimation_model(mat.growth.vapour), mat.sublimation_model("GD89")
+        it = iter(rows)
+        assert next(it) == ["rho", repr(mat.rho)]
+        n_el = int(next(it)[1])
+        assert [(r[0], int(r[1]), float(r[2])) for r in (next(it) for _ in range(n_el))] == \
+            [(e, n, ELEMENT_AMU[e]) for e, n in g.formula]
+        assert float(next(it)[1]) == g.unit_mass_amu
+        assert [float(x) for x in next(it)[1:]] == [g.T_lo, g.T_hi]
+        next(it)
+        for e in g.elements:
+            r = next(it)
+            assert r[0] == e and tuple(map(float, r[1:])) == ESMERIAN26["Si" if e == "Mg" else e]
+        r = next(it)
+        assert r[1] == g.vapour and float(r[2]) == vap.unit_mass_amu and float(r[3]) == vap.theta
+        for c in vap.channels:
+            assert list(map(float, next(it))) == [c.A10, c.B10_K, c.mass_amu, c.units_per_molecule, c.alpha0,
+                                                  c.alpha_T_K]
+        assert list(map(float, next(it)[1:])) == [gd.P0_cm2s, gd.B_K, gd.alpha_gd89, gd.theta, gd.unit_mass_amu]
+        assert float(next(it)[1]) == sublimation_gate(vap)

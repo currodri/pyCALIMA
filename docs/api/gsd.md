@@ -284,6 +284,12 @@ Everything returned to the gas goes to every element of the formula, into
 the stages in their existing fractions (labelled). `UpdateResult.d_stages`
 gives the per-stage changes and `UpdateResult.keys` the key elements.
 
+`python -m pycalima.gsd.export_exchange --materials themis_ac silicate`
+writes each chain's constants for RAMSES, `gsd_exchange_Chain_NN.dat` (under
+1 kB each, with the pyCALIMA commit in the header): the formula, the sticking
+ramp and Esmerian+26 coefficients, the vapour channels and $\theta$, the GD89
+constants and the sublimation gate.
+
 (gsd-methods)=
 ## Methods
 
