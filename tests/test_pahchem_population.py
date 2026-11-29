@@ -1129,6 +1129,61 @@ def test_deposit_powers_split_the_deposits_by_the_charge_that_emits_them():
     assert flows, "the anion's photodetachment lands on the neutral"
 
 
+def test_joint_deposit_powers_put_each_deposit_on_the_state_that_emits_it():
+    """``joint_deposit_powers`` is ``deposit_powers`` per (Z, N_H) state of the joint chain: with unshifted thresholds
+    (the joint chain's flows are then the charge-averaged chain's) and charge and hydrogenation independent (the
+    product of the joint state's marginals, as ``deposit_powers`` takes them), each emitting charge's sum is its slot of
+    ``deposit_powers``; an anion's photodetachment heats the neutral."""
+    from pycalima.pahchem.baseline import Params
+
+    mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)
+    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint", threshold_shifts="none"))
+    env = Environment("df", 1e3, 3e4, 100.0, 660.0, 40000)          # an anion-rich front (gamma ~ 260)
+    D = pop.joint_deposit_powers(env)[0]
+    (charges, F), = pop.joint_fractions(env)
+    lo = charges[0] - pop.zmin
+    assert D.shape == (len(charges), *F.shape)
+    product = np.outer(F.sum(axis=1), F.sum(axis=0))
+    dE = pop.deposit_powers(env)[0]
+    got = np.array([(D[j] * product).sum() for j in range(len(charges))])
+    assert dE[lo:lo + len(charges)].any() and not np.delete(dE, np.arange(lo, lo + len(charges))).any()
+    assert np.allclose(got, dE[lo:lo + len(charges)], rtol=1e-10, atol=1e-12 * np.abs(dE).max())
+    assert got[list(charges).index(0)] > 0.0
+    with pytest.raises(ValueError, match="joint"):
+        population.Population([mol], WINDOWS).joint_deposit_powers(env)
+
+
+def test_the_joint_chain_builds_in_fields_reaching_the_c_k_edge():
+    """C 1s products lose an H with probability ~1, so their deposits move nearly all of each +2 and +3 step. The
+    check that the deposits stay within their step compared each with what the earlier ones had left, whose round-off
+    raised in every field reaching the edge (C22H12 at 2e-18 of the step, GSD P2 2026-11-28); it now allows the whole
+    step's round-off. The top RT group, 54.42-500 eV, at G0 1e-30 and 1: the deposits and the steps they ride on keep
+    the C 1s rate, and the steady state is a distribution."""
+    from pycalima import _paths
+    from pycalima._datasets import DatasetUnavailable
+    from pycalima.pahchem.baseline import Params
+
+    try:
+        lib = population.library_v400(min_nc=21, cache_dir=_paths.get_model_data_dir() / "pahchem_pahdb_index")
+    except DatasetUnavailable:
+        pytest.skip("PAHdb v4.00 not installed")
+    mol = next(m for m in lib if m.name == "C22H12 (2347)")
+    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint"))
+    for g0 in (1e-30, 1.0):
+        env = Environment("top group", g0, 1.0, 1.0, 100.0, None, ions=(), optical_isrf=0.0, field_powerlaw=1.0,
+                          field_e_min_ev=54.42, field_e_max_ev=500.0)
+        shape = population.field_shape(env)
+        assert pop._kshell_on(shape)
+        net = pop.joint_networks(env)[0]
+        F = net.steady_state_closed()
+        assert F.min() >= 0.0 and F.sum() == pytest.approx(1.0, abs=1e-12)
+        steps = pop._jump_rates(env, env.g0 * pop._k_up(shape))
+        lo = net.charges[0] - pop.zmin
+        for j in (2, 3):                    # out of the anion every +2 and +3 step lands inside the ladder
+            carried = sum(p.rate[0] for p in net.processes if f"dZ +{j}" in p.name)
+            assert np.allclose(carried, steps[j - 1][0, lo], rtol=1e-12, atol=0.0)
+
+
 def test_vectorised_charges_equal_the_scalar_chain():
     """The charge chain of a Population (every molecule's row at once) is the scalar chain ``charge_fractions`` of each,
     without proton emission, which the scalar chain lacks. The rows are independent, so a sample of the M20 library with
