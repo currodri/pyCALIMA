@@ -374,6 +374,23 @@ def test_sputtering_rate_is_smooth_in_T_where_the_old_tail_cut_jumped():
         assert miss.max() < np.log10(1 + 1e-3)
 
 
+def test_erosion_rate_default_velocity_sampling_is_converged():
+    """The default nbins_v agrees with 4x as many nodes to 1e-3, next to the
+    thresholds and far above them, from 1 nm to 10 um (the old grid, which
+    spent most nodes below the threshold, was 16 % off at 100)."""
+    import inspect
+
+    from pycalima.gsd.sputtering import erosion_rate
+
+    n = inspect.signature(erosion_rate).parameters["nbins_v"].default
+    a = np.geomspace(1e-7, 1e-3, 3)
+    for material in ("graphite", "silicate"):
+        for T in (3e4, 1e5, 1e9):
+            got = erosion_rate(material, T, 1.0, a_lo=1e-7, a_hi=1e-3, n_a=3)(a)
+            ref = erosion_rate(material, T, 1.0, a_lo=1e-7, a_hi=1e-3, n_a=3, nbins_v=4 * n)(a)
+            np.testing.assert_allclose(got, ref, rtol=1e-3)
+
+
 # ---------------------------------------------------------------------------
 # gas-grain exchange
 # ---------------------------------------------------------------------------
