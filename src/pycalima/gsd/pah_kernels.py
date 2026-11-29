@@ -19,8 +19,10 @@ re-implemented here.
   - A cell's group takes the kernel at its mean photon energy, linear between the slopes' mean energies
     (``e_mean``).
 - **Collision columns** on log10 T (``LT``): the rates and observables per unit n_e, per unit n(H I) and per unit
-  density of each ion (``coll_kinds``). Only the non-zero columns are stored (``coll_cols``); a cell takes them
-  linearly in log T.
+  density of each ion (``coll_kinds``). Only the non-zero columns are stored (``coll_cols``). A cell takes them
+  linearly in log rate against log T where both nodes are positive, else linearly (``_interp_t``). Linear in the
+  rate overstated H2 and H uptake by 28-120 % halfway between nodes in CNM and translucent gas: the super-H addition
+  barriers make those rates steep in T. In log rate the error there is 3-8 % (P2's V1, case d).
 - **Observables** (``OBSERVABLES``), per molecule in each state (Z, N_H), so that O = sum W F for any state F:
   - "heating" [erg s^-1]: the photoelectric heating of the gas;
   - "cooling" [erg s^-1]: the recombination cooling;
@@ -311,6 +313,15 @@ class AnchorKernels:
         j = int(np.clip(np.searchsorted(self.lt, lt) - 1, 0, self.lt.size - 2))
         return j, float(np.clip((lt - self.lt[j]) / (self.lt[j + 1] - self.lt[j]), 0.0, 1.0))
 
+    def _interp_t(self, p, j, u):
+        """Column p at weight u between the T nodes j and j + 1: log rate linear in log T where both nodes are > 0, else
+        linear (zeros, the signed electron columns)."""
+        a, b = self.coll[p, j], self.coll[p, j + 1]
+        pos = (a > 0.0) & (b > 0.0)
+        la = np.log(np.where(pos, a, 1.0))
+        lb = np.log(np.where(pos, b, 1.0))
+        return np.where(pos, np.exp((1.0 - u) * la + u * lb), (1.0 - u) * a + u * b)
+
     def _densities(self, n_e, n_h, ions):
         dens = {"e": float(n_e), "H": float(n_h)}
         for ion, n in ions:
@@ -341,7 +352,7 @@ class AnchorKernels:
 
     def collision_rates(self, T, n_e, n_h, ions=()):
         """(K[J, Z, N] [s^-1], W[O, Z, N]): the collision-driven jumps and observables at T [K], n_e, n(H I) and the
-        ions ((name, n [cm^-3]), ...), linear in log10 T between the columns' nodes (clamped to them)."""
+        ions ((name, n [cm^-3]), ...), between the columns' T nodes as ``_interp_t`` (clamped to them)."""
         j, u = self._t_weights(T)
         dens = self._densities(n_e, n_h, ions)
         K = np.zeros((len(self.jumps), *self.shape))
@@ -350,7 +361,7 @@ class AnchorKernels:
             n = dens.get(kind, 0.0)
             if n == 0.0:
                 continue
-            v = n * ((1.0 - u) * self.coll[p, j] + u * self.coll[p, j + 1])
+            v = n * self._interp_t(p, j, u)
             if block == "jump":
                 K[i] += v
             else:
@@ -365,7 +376,7 @@ class AnchorKernels:
             if kind in ("e", "H") or block != "jump":
                 continue
             K = out.setdefault(kind, np.zeros((len(self.jumps), *self.shape)))
-            K[i] += (1.0 - u) * self.coll[p, j] + u * self.coll[p, j + 1]
+            K[i] += self._interp_t(p, j, u)
         return out
 
     def rates(self, F, T, n_e, n_h, ions=(), egy=None):

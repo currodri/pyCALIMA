@@ -199,3 +199,19 @@ def test_flux_in_a_group_without_kernels_raises(anchor):
         k.photon_rates(F)
     with pytest.raises(ValueError, match="no collision columns"):
         k.collision_rates(100.0, 1.0, 1.0, ions=(("Fe+", 1.0),))
+
+def test_collision_columns_follow_a_power_law_in_t_between_nodes(anchor):
+    """A column with k ~ T^p is reproduced between its nodes (log rate linear in log T), and signed columns
+    (the electrons) linearly."""
+    _, k, _ = anchor
+    kk = replace(k, coll=k.coll.copy())
+    p_cap = next(p for p, (kind, block, i) in enumerate(k.coll_cols) if kind == "e" and block == "jump")
+    T = 10.0 ** np.asarray(k.lt)
+    kk.coll[p_cap] = np.where(k.coll[p_cap] > 0, 1.0, 0.0) * (T ** -0.7)[:, None, None]
+    j, u = kk._t_weights(10.0 ** 1.37)
+    v = kk._interp_t(p_cap, j, u)
+    on = k.coll[p_cap, j] > 0
+    assert np.allclose(v[on], (10.0 ** 1.37) ** -0.7, rtol=1e-12)
+    p_e = next(p for p, (kind, block, i) in enumerate(k.coll_cols) if kind == "e" and block == "obs"
+               and k.observables[i] == "e_source")
+    assert np.allclose(kk._interp_t(p_e, j, u), (1 - u) * k.coll[p_e, j] + u * k.coll[p_e, j + 1], rtol=1e-14)
