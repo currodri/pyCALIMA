@@ -752,3 +752,16 @@ def test_the_exchange_constants_file_round_trips_under_1_kB(tmp_path):
                                                   c.alpha_T_K]
         assert list(map(float, next(it)[1:])) == [gd.P0_cm2s, gd.B_K, gd.alpha_gd89, gd.theta, gd.unit_mass_amu]
         assert float(next(it)[1]) == sublimation_gate(vap)
+
+
+def test_an_iced_surface_grows_nothing_and_the_key_follows_the_flux_rule():
+    """With f_bare = 0 in every bin, G_k is exactly 0 at every radius (not the log floor), and the key, with nothing
+    sticking, is RAMSES's flux rule over the element totals (Fe at RTZ's gas fractions), not the formula's first
+    element."""
+    law, grid, N, M = _law(f_bare=np.zeros(9))
+    a = np.geomspace(1e-8, 1e-3, 300)
+    assert np.all(law.G(a) == 0.0) and np.all(law.rate(law.n[law.key], a) == 0.0)
+    assert law.key == "Fe"
+    half = np.where(np.arange(9) < 4, 0.0, 1.0)
+    law, *_ = _law(f_bare=half)
+    assert law.G(law.a_node[0]) == 0.0 and law.G(law.a_node[-1]) > 0.0

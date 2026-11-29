@@ -609,17 +609,22 @@ class CellLaw:
         return out
 
     def _key(self, masses):
+        r = None
         if self.opt.law == "reactants" and np.any(self.area > 0.0):
             r = [self.n[e] * float(np.sum(self.area * self.G_node[e])) for e in self.elements]
-        else:                       # RAMSES's limit_rate (and any rule, with no grains to grow)
+            if not any(v > 0.0 for v in r) and all(self.n[e] > 0.0 for e in self.elements):
+                r = None                # nothing can stick (an iced surface): the rule below names the key
+        if r is None:               # RAMSES's limit_rate (also with no grains to grow)
             r = [self.n[e] / (self.nu[e] * math.sqrt(masses[e])) for e in self.elements]
         return self.elements[int(np.argmin(r))]
 
     # -- the law ------------------------------------------------------------------------------------------------------
     def G(self, a):
-        """G_k(a) [cm s^-1 per cm^-3 of the key element]."""
+        """G_k(a) [cm s^-1 per cm^-3 of the key element]; exactly 0 next to a node where nothing sticks (G_k,b = 0,
+        e.g. an iced bin), where the log interpolation meets its 1e-300 floor."""
         la = np.log(np.maximum(np.asarray(a, float), 1e-30))
-        return np.exp(np.interp(la, self._la_node, self._lG))
+        G = np.exp(np.interp(la, self._la_node, self._lG))
+        return np.where(G > 1e-280, G, 0.0)
 
     def E(self, a):
         """The sublimation term E(a) >= 0 [cm s^-1]."""
