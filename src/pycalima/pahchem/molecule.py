@@ -64,7 +64,12 @@ class PAHSpecies:
 
         Removes, per missing H, one C-H stretch (2900-3200 cm^-1), in-plane
         bend (1050-1350) and out-of-plane bend (700-950), the least intense
-        first, and rescales the Einstein A of the modes left in each window to
+        first (among equally intense ones, such as a symmetric molecule's
+        IR-inactive modes, the first in mode order: a stable sort, the same
+        on every machine; until 2026-11-30 NumPy's default sort broke those
+        ties by its CPU's SIMD kernel, and the laptop and megatron dropped
+        different modes of 20 of 33 molecules, C24H12 and C54H18 among them),
+        and rescales the Einstein A of the modes left in each window to
         nh / N_H of the window's total. In PAHdb a few symmetric combinations
         carry nearly all of a window's intensity (95 % of the coronene C-H
         stretch in 2 of 12 modes), so removing the most intense modes, as
@@ -100,7 +105,7 @@ class PAHSpecies:
             if cand.size < n:
                 raise ValueError(f"{self.formula}: fewer than {n} modes in {lo}-{hi} cm^-1")
             total = A[cand].sum()
-            keep[cand[np.argsort(A[cand])[:n]]] = False
+            keep[cand[np.argsort(A[cand], kind="stable")[:n]]] = False
             left = keep & window
             if A[left].sum() > 0.0:
                 A[left] *= total * int(nh) / self.nh / A[left].sum()
