@@ -466,6 +466,20 @@ def _yield(mol, z, params=Params(), energy_ev=E_PH):
     return _coulomb_escape(mol, z, params, E, np.where(E >= max(Y_UNITY_EV, threshold), 1.0, np.where(E < threshold, 0.0, y)))
 
 
+def _shifted_yield(mol, z, params, shift, energy_ev=E_PH):
+    """``_yield`` of charge z >= 0 on ``energy_ev`` with its threshold raised by ``shift`` [eV] (the joint chain's N_H,
+    ``Population._threshold_shift``): the yield law moved rigidly, Y(E - shift), evaluated at E - shift itself, so that it
+    is zero below the shifted threshold exactly. For Jochims+96 it is the law at the shifted threshold; Wenzel+20's
+    breakpoints, Y_UNITY_EV and the Coulomb window move with it. The anion takes the molecule with that EA instead
+    (``_with_ea``).
+
+    Until 2026-11-30 the callers interpolated the intact yield tabulated on E_PH at E - shift. Across a coarse cell of
+    E_PH that spread the yield below the shifted threshold: from 13.514 eV instead of 13.645 for C196H38 (6418) at +5,
+    whose intact threshold lies in the 13.600001-13.91 eV cell, so a field cut at 13.6 eV ionised it
+    (CALIMA_GSD_dev studies/pah_lean_20261127, "P0 rebuild")."""
+    return _yield(mol, z, params, energy_ev=np.asarray(energy_ev, dtype=float) - shift)
+
+
 #: ionisation energy of atomic H [eV]: proton emission costs the H loss plus IE(H) less the ion's IP(z - 1 -> z)
 IE_H_EV = 13.598
 
@@ -573,8 +587,9 @@ ESCAPE_DE, ESCAPE_DZ_MAX = 0.5, 12
 #: the probability an outcome may leave the grids (E* above the top heat node, more charges than followed) before it is
 #: an error: none is dropped silently
 ESCAPE_BEYOND_TOL = 1e-4
-#: bump when ``escape_table`` or the electron collisions of ``impact`` change, so stored tables are rebuilt
-ESCAPE_VERSION = 1
+#: bump when ``escape_table`` or the electron collisions of ``impact`` change, so stored tables are rebuilt (2,
+#: 2026-11-30: the portable keys of ``_feed``; the tables are unchanged)
+ESCAPE_VERSION = 2
 
 #: ``escape_table`` and ``deposit_response`` results of this process, keyed by what they depend on, so that every
 #: Population shares them (populations differing only in other parameters, the tests, the checks' on/off pairs)
@@ -831,8 +846,8 @@ def kshell_rates(mol, z, params, field1):
 #: the charges a passage may add that are followed, and the E* grid of ``impact.passage_outcomes`` [eV]
 CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 512.0
 #: bump when ``cr_passages`` changes, so stored passages are rebuilt (4: an anion's collisions leave its photodetachment
-#: hole, pahchem audit m7)
-CR_VERSION = 4
+#: hole, pahchem audit m7; 5, 2026-11-30: the portable keys of ``_feed``, the passages unchanged)
+CR_VERSION = 5
 
 
 def cr_passages(mol, z, params, protons="L", n_h2=None):
@@ -900,8 +915,8 @@ def hot_ion_passages(mol, z, temperature_k, ion):
 
 
 #: bump when ``hot_passages``, ``hot_ion_passages`` or the collisions of ``impact`` they take change, so stored passages
-#: are rebuilt
-HOT_VERSION = 1
+#: are rebuilt (2, 2026-11-30: the portable keys of ``_feed``; the passages are unchanged)
+HOT_VERSION = 2
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
@@ -1111,8 +1126,8 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
     ``shift`` [eV] raises the state's threshold, at each photon energy, as the joint chain raises it at an N_H
     (``Population._threshold_shift``; ``Population._pe_state`` the same for the photoelectrons):
 
-    - Z >= 0: the yield moved rigidly, Y(E - shift), and the electron's share read on the neutral's IP raised by
-      ``ref_shift``;
+    - Z >= 0: the yield moved rigidly, Y(E - shift) (``_shifted_yield``: zero below the shifted threshold exactly), and
+      the electron's share read on the neutral's IP raised by ``ref_shift``;
     - the anion: the molecule with that EA (``_with_ea``).
 
     The internal energy is left over the shifted threshold, and the double ionisation keeps the intact thresholds."""
@@ -1127,7 +1142,7 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
         y = _yield(c, z, params)
         thr = float(state_threshold(c, z))
         if z >= 0 and shift != 0.0:
-            y = np.interp(E_PH - shift, E_PH, y, left=0.0, right=y[-1])
+            y = _shifted_yield(mol, z, params, shift)
             thr += shift
         rate = valence_sigma(c, z, params, shape) * y * field1.flux_on(E_PH) * _trapezoid_weights(E_PH)
         if z >= 0:
@@ -1745,8 +1760,8 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 #: ``dos.count_tilt``), each state's deposit grid and ceilings up to its hardest non-ionising deposit, and yields
 #: unity only above the threshold; 10 (2026-11-04) the loss channels of ``loss_extras`` (C2H2 loss, proton emission);
 #: 11 (2026-11-29) band-cut fields counted once at their edges (``fields.RadiationField.flux_on``) and Kurucz fields to
-#: their e_max cut.
-BASIS_VERSION = 11
+#: their e_max cut; 12 (2026-11-30) the portable keys of ``_feed``, which changed every key (the bases are unchanged).
+BASIS_VERSION = 12
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key)
 TSHARES_VERSION = 1
 #: bump when the summed fields (``_unit_field`` "sum") change, so that their stored bases, shares and bare and super-H
@@ -1761,36 +1776,55 @@ def _shape_salt(shape):
     return f"sum{SUM_FIELD_VERSION}".encode() if shape[0] == "sum" else b""
 
 
+#: the resolution of the floats the cache keys hash (``_feed``): each to 2^-KEY_BITS of itself (~2e-10, ~10 significant
+#: digits), and an array's to 2^-KEY_FLOOR_BITS of its largest magnitude (~1e-12), so that the near-zero values a
+#: difference leaves (an anion's internal energy E - EA - <E_k> ~ 1e-9 eV, known to the ulps of E) do not decide it. Far
+#: below any change of a grid or an input that matters, far above the last bits libm leaves different between machines
+KEY_BITS, KEY_FLOOR_BITS = 32, 40
+
+
+def _key_floats(v):
+    """``v`` (floats) rounded to KEY_BITS bits of each value and KEY_FLOOR_BITS of the largest, as little-endian float64:
+    exact on every IEEE machine (frexp, rint and ldexp by powers of two do not round); subnormals and -0.0 as 0.0."""
+    x = np.asarray(v, dtype=float)
+    x = np.where(np.abs(x) < np.finfo(float).tiny, 0.0, x)
+    top = int(np.frexp(np.max(np.abs(x), initial=0.0))[1])
+    step = np.maximum(np.frexp(x)[1] - KEY_BITS, top - KEY_FLOOR_BITS)
+    return np.ascontiguousarray(np.ldexp(np.rint(np.ldexp(x, -step)), step) + 0.0, dtype="<f8")
+
+
 def _feed(h, v):
-    """Arrays by their bytes, also inside tuples (the ladder): repr printed them, slowly and to 8 digits."""
-    if isinstance(v, np.ndarray):
-        h.update(np.ascontiguousarray(v).tobytes())
-    elif isinstance(v, tuple) and any(isinstance(u, (np.ndarray, tuple)) for u in v):
+    """Feed ``v`` to the hash ``h`` of a cache key, the same on every machine: floats (Python's, NumPy's, in arrays and
+    in tuples) rounded by ``_key_floats``; other arrays by their values and shape; tuples and lists element by element;
+    the rest by repr (NumPy scalars as Python's). Every disk key of pahchem goes through it.
+
+    Until 2026-11-30 arrays went in by their bytes and floats by repr, to the last bit, and the grids that np.geomspace
+    builds differ there between machines (5 of E_PH's 675 nodes and 65 of ``impact.w_grid``'s 1200 by 1 ulp between the
+    laptop and megatron), so a cache built on one machine was never found on the other."""
+    if isinstance(v, (float, np.floating)) or (isinstance(v, np.ndarray) and v.dtype.kind == "f"):
+        h.update(b"f" + repr(np.shape(v)).encode() + _key_floats(v).tobytes())
+    elif isinstance(v, np.ndarray) and v.dtype.kind in "biu":
+        h.update(b"a" + repr(v.shape).encode() + np.ascontiguousarray(v, dtype="<i8").tobytes())
+    elif isinstance(v, (tuple, list)):
+        h.update(b"(")
         for u in v:
-            h.update(b"(")
             _feed(h, u)
-            h.update(b")")
+            h.update(b",")
+        h.update(b")")
     else:
-        h.update(repr(v).encode())
+        h.update(repr(v.item() if isinstance(v, np.generic) else v).encode())
 
 
-def _basis_key(inp, legacy=False):
-    """Cache key of a basis; ``legacy``: the key before ``_feed`` (tuples through repr), to find old files."""
+def _basis_key(inp):
+    """Cache key of a basis: its inputs and every grid of build_state_basis (``_feed``)."""
     h = hashlib.sha1()
     h.update(f"v{BASIS_VERSION}".encode() + _shape_salt(inp["shape"]))
-    h.update(np.ascontiguousarray(E_PH).tobytes())
-    h.update(np.ascontiguousarray(g0_nodes(inp["shape"])).tobytes())
-    if not legacy:                     # every grid of build_state_basis, not only the photon grid
-        h.update(np.ascontiguousarray(E_DEP).tobytes())
-        h.update(repr((LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV, LOSS_E_CAP_EV,
-                       photo.PARTITION_NODES)).encode())
+    for v in (E_PH, g0_nodes(inp["shape"]), E_DEP, LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
+              LOSS_E_CAP_EV, photo.PARTITION_NODES):
+        _feed(h, v)
     for k in sorted(inp):
-        v = inp[k]
         h.update(k.encode())
-        if legacy:
-            h.update(np.ascontiguousarray(v).tobytes() if isinstance(v, np.ndarray) else repr(v).encode())
-        else:
-            _feed(h, v)
+        _feed(h, inp[k])
     return h.hexdigest()[:20]
 
 
@@ -2000,8 +2034,9 @@ BARE_IR_LAW = (54.66, -0.522)
 #: (C60, the smallest stable fullerene)
 BARE_FOLD, BARE_FOLD_MIN_NC = (1.0e15, 4.0), 60
 #: bump when ``bare_loss_table`` changes, so stored tables are rebuilt. 2 (2026-11-29): band-cut fields counted once at
-#: their edges (``fields.RadiationField.flux_on``), as the bases (BASIS_VERSION 11)
-BARE_VERSION = 2
+#: their edges (``fields.RadiationField.flux_on``), as the bases (BASIS_VERSION 11); 3 (2026-11-30): the portable keys of
+#: ``_feed`` (the tables are unchanged)
+BARE_VERSION = 3
 
 
 def bare_species(mol, z):
@@ -2080,11 +2115,9 @@ def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 def _bare_key(inp):
     h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + _shape_salt(inp["shape"]))
-    h.update(np.ascontiguousarray(E_PH).tobytes())
-    h.update(np.ascontiguousarray(E_DEP).tobytes())
-    h.update(np.ascontiguousarray(g0_nodes(inp["shape"])).tobytes())
-    h.update(repr((LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV, LOSS_E_CAP_EV, photo.PARTITION_NODES,
-                   photo.PHOTOELECTRON_PARTITION)).encode())
+    for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
+              LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
+        _feed(h, v)
     for k in sorted(inp):
         h.update(k.encode())
         _feed(h, inp[k])
@@ -2114,8 +2147,9 @@ def bare_event_yields(freqs, einstein_a, channels, e_max_ev):
 # -- super-hydrogenated states (Params.hydrogen_chain = "joint", 2026-11-08) ---------------------------------------------
 #: bump when ``superh_loss_table`` or its stored format changes, so stored tables are rebuilt. 2: the {"H", "C2H2"}
 #: outcome tables (stored as h, c) replaced the one-H k; older code sharing a cache_dir keeps reading its own v1 files.
-#: 3 (2026-11-29): band-cut fields counted once at their edges (``fields.RadiationField.flux_on``), as the bases
-SUPERH_VERSION = 3
+#: 3 (2026-11-29): band-cut fields counted once at their edges (``fields.RadiationField.flux_on``), as the bases; 4
+#: (2026-11-30): the portable keys of ``_feed`` (the tables are unchanged)
+SUPERH_VERSION = 4
 
 #: Boschman+15 (arXiv 1504.08276) Table A.1: coronene's H-addition barriers [eV] above N_H0, on the neutral's step
 #: N_H0 + j -> N_H0 + j + 1 (from its closed-shell states, j even); the cation's are the same one H later (j odd), and
@@ -2293,11 +2327,9 @@ def _superh_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 def _superh_key(inp):
     h = hashlib.sha1(f"superh{SUPERH_VERSION}".encode() + _shape_salt(inp["shape"]))
-    h.update(np.ascontiguousarray(E_PH).tobytes())
-    h.update(np.ascontiguousarray(E_DEP).tobytes())
-    h.update(np.ascontiguousarray(g0_nodes(inp["shape"])).tobytes())
-    h.update(repr((LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV, LOSS_E_CAP_EV, photo.PARTITION_NODES,
-                   photo.PHOTOELECTRON_PARTITION)).encode())
+    for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
+              LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
+        _feed(h, v)
     for k in sorted(inp):
         h.update(k.encode())
         _feed(h, inp[k])
@@ -2551,8 +2583,10 @@ def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(
     return _YIELD_MEMO[key]
 
 
-#: bump when deposit_response changes, so stored responses are rebuilt (4: the channels of ``loss_extras``)
-RESPONSE_VERSION = 5
+#: bump when deposit_response changes, so stored responses are rebuilt (4: the channels of ``loss_extras``; 6,
+#: 2026-11-30: the portable keys of ``_feed``; the shifted states' "ion" sets also hold the deposits of their exact
+#: shifted yield, ``_shifted_yield``)
+RESPONSE_VERSION = 6
 #: kinetic energies [eV] above IP at which a capture's deposit is held ("rec"): the captured electron brings its own
 #: (``capture_energy``, ~kT-2kT), split between the two nodes about it keeping its mean (pahchem audit M2; until
 #: 2026-11-05 a capture deposited the IP alone, while the recombination cooling took the kinetic energy from the gas)
@@ -2696,13 +2730,21 @@ class Population:
         costs only the states the field reaches (in a field cut at 13.6 eV, those whose threshold from below is under
         13.6 eV, as WD01 eq. 22). Where C 1s absorption has its own branching (``_kshell_on``), every state is live: its
         +2 and +3 steps reach past the states the valence photons reach, and were counted as Coulomb explosions before
-        2026-11-19 (an X-ray field's whole K-shell rate out of the live top)."""
+        2026-11-19 (an X-ray field's whole K-shell rate out of the live top).
+
+        With the joint chain the one below ionises if it does at any N_H, at the lowest of its shifted thresholds
+        (``_threshold_shift``, ``_shifted_yield``: a yield is non-zero from its threshold on, so the lowest decides).
+        Until 2026-11-30 only the intact threshold counted, and the joint chain booked the ionisations of the live top's
+        states of lower threshold (super-hydrogenated, or dehydrogenated with ``threshold_shifts = "andrews16"``) as
+        Coulomb explosions of the whole molecule, though they land on the next charge, inside the ladder: C34H16 (7203)
+        and C28H14 (2226) at +2 under Kurucz 20-40 kK stars, whose N_H0+2 states ionise from 13.51 and 13.60 eV."""
         key = ("live", shape)
         if key not in self._arrays and (self.p.cosmic_rays or self.p.hot_gas or self._kshell_on(shape)):
             self._arrays[key] = self.present.copy()        # passages and C 1s Auger steps (+1 ... +3) reach every charge
         if key not in self._arrays:
             field1 = _unit_field(shape)
             live = self.present.copy()
+            K = int(self.p.superh_levels)
             for s, mol in enumerate(self.library):
                 for z in mol.charges:
                     if z < 2:
@@ -2710,7 +2752,10 @@ class Population:
                     i = z - self.zmin
                     if live[s, i - 1]:
                         sigma = photo.sigma_uv(mol.nc, z - 1, E_PH, self.p.uv_cross_section) * self.p.sigma_scale
-                        live[s, i] = photo.ionisation_rate(field1, sigma, _yield(mol, z - 1, self.p), E_PH) > 0.0
+                        shifts = ([self._threshold_shift(mol, m, z - 1) for m in range(mol.nh + K + 1)]
+                                  if self._joint_on() else [])
+                        y = _shifted_yield(mol, z - 1, self.p, min([0.0, *shifts]))
+                        live[s, i] = photo.ionisation_rate(field1, sigma, y, E_PH) > 0.0
                     else:
                         live[s, i] = False
             self._arrays[key] = live
@@ -2741,21 +2786,13 @@ class Population:
                           d["ladder_c2h2"] if "ladder_c2h2" in d else None, d["ladder_hp"] if "ladder_hp" in d else None)
 
     def _stored(self, inp):
-        """(key, stored basis or None) of ``inp``: on disk, or without ``cache_dir`` this process's (``_BASIS_MEMO``); a
-        basis stored under its legacy key gets a link to the new."""
+        """(key, stored basis or None) of ``inp``: on disk, or without ``cache_dir`` this process's (``_BASIS_MEMO``).
+        Until 2026-11-30 a basis stored under the key before ``_feed`` (2026-10-20) was linked to the new one; that key
+        held BASIS_VERSION too, so it found nothing after version 4."""
         key = _basis_key(inp)
         if self.cache_dir is None:
             return key, _BASIS_MEMO.get(key)
-        b = self._load(key)
-        if b is None and self.cache_dir is not None:
-            old = self.cache_dir / f"{_basis_key(inp, legacy=True)}.npz"
-            if old.exists():
-                b = self._load(old.stem)
-                try:
-                    os.link(old, self.cache_dir / f"{key}.npz")
-                except FileExistsError:          # another process linked it first
-                    pass
-        return key, b
+        return key, self._load(key)
 
     def _save(self, key, b):
         if self.cache_dir is None:
@@ -3808,17 +3845,18 @@ class Population:
     def _pe_state(self, mol, z, shape, partition, shift=0.0, ref_shift=0.0):
         """(G, A) [eV s^-1 at G0 = 1] of charge z of ``mol``: ``_pe_stack``'s photoelectron power of the valence electrons
         and absorbed power on E_PH (the C 1s part is ``_kshell_stack``'s), its threshold z raised by ``shift`` [eV] (the
-        joint chain's N_H, ``_threshold_shift``). Z >= 0: the yield moved rigidly, as ``_threshold_factors`` moves it,
-        and the electron the excess over the shifted threshold, the measured shares read against the neutral's IP
-        raised by ``ref_shift`` (``Params.photoelectron_reference`` "neutral"); the double ionisation keeps the intact
-        thresholds, as the joint chain keeps its rate. The anion: the molecule with that EA (``_with_ea``)."""
+        joint chain's N_H, ``_threshold_shift``). Z >= 0: the yield moved rigidly (``_shifted_yield``), as
+        ``_threshold_factors`` moves it, and the electron the excess over the shifted threshold, the measured shares read
+        against the neutral's IP raised by ``ref_shift`` (``Params.photoelectron_reference`` "neutral"); the double
+        ionisation keeps the intact thresholds, as the joint chain keeps its rate. The anion: the molecule with that EA
+        (``_with_ea``)."""
         field1 = _unit_field(shape)
         c = _with_ea(mol, shift) if z == -1 and shift != 0.0 else mol
         A = field1.photon_rate(state_sigma(c, z, self.p) * E_PH, E_PH)
         sigma = self._valence_sigma(c, z, shape)                 # the C 1s electrons are added by _pe_stack
         y = _yield(c, z, self.p)
         if z >= 0 and (shift != 0.0 or ref_shift != 0.0):
-            y = np.interp(E_PH - shift, E_PH, y, left=0.0, right=y[-1])
+            y = _shifted_yield(mol, z, self.p, shift)
             ref = photoelectron_reference(mol, self.p)
             ek = photo.photoelectron_energy(E_PH, state_threshold(mol, z) + shift, partition,
                                             reference_ev=None if ref is None else ref + ref_shift)[0]
@@ -4443,8 +4481,10 @@ class Population:
           2026-11-25 those states took r = 1 times the intact state's zero (GSD restart note: "an absolute accessor is
           needed").
 
-        - Z >= 0: the intact state's yield on E_PH moved rigidly (its yield at E - shift), with the same sigma and field
-          (exact for the threshold laws, Jochims and Wenzel).
+        - Z >= 0: the intact state's yield moved rigidly (``_shifted_yield``, its yield law at E - shift: zero below the
+          shifted threshold exactly), with the same sigma and field. Until 2026-11-30 the intact yield on E_PH was
+          interpolated at E - shift, which across E_PH's 13.6-13.91 eV cell ionised states whose shifted threshold lies
+          above a 13.6 eV cut (C196H38 at +5 from 13.514 eV, not 13.645).
         - The anion: ``_yield`` (the statistical detachment) and sigma (WD01's photodetachment part) of the molecule with
           that EA (``_with_ea``). Its valence-detachment threshold follows the shifted EA only where the EA is the higher
           (``anion_valence_threshold``); the IPs it is otherwise drawn from keep the intact molecule's."""
@@ -4464,8 +4504,11 @@ class Population:
                     y = _yield(mol, z, self.p)
                     base = photo.ionisation_rate(field1, sigma, y, E_PH)
                     if z >= 0:
-                        k = np.array([photo.ionisation_rate(field1, sigma, np.interp(E_PH - dd, E_PH, y, left=0.0,
-                                                                                     right=y[-1]), E_PH) for dd in d])
+                        memo = {}
+                        for dd in d:
+                            if dd not in memo:
+                                memo[dd] = photo.ionisation_rate(field1, sigma, _shifted_yield(mol, z, self.p, dd), E_PH)
+                        k = np.array([memo[dd] for dd in d])
                     else:
                         memo = {0.0: base}
                         for dd in d:
