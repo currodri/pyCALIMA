@@ -1029,6 +1029,96 @@ def test_a_summed_field_is_its_parts_with_nothing_between_them():
     assert env.field().photon_flux == pytest.approx(F, rel=1e-12)
 
 
+#: summed fields of band-cut power laws that abut where E_PH's cells either side differ: at 15.2 eV (0.32 / 0.02 eV)
+#: and 24.59 eV (0.16 / 0.40 eV) with slopes -3, 1 and 12; and at 13.6 eV (0.025 eV / 1e-6 eV)
+ABUTTING_SUMS = (((("powerlaw", -3.0, 15.2, 13.6), 1.0), (("powerlaw", 1.0, 24.59, 15.2), 0.7),
+                  (("powerlaw", 12.0, 54.42, 24.59), 0.3)),
+                 ((("powerlaw", 1.0, 13.6, 11.2), 1.0), (("powerlaw", 12.0, 15.2, 13.6), 2.0)))
+
+
+@pytest.mark.parametrize("parts", ABUTTING_SUMS)
+def test_a_summed_field_of_abutting_bands_has_the_rates_of_its_parts(parts):
+    """A summed field's single-photon rates are the sums of its parts' (w x each part's) to round-off: its photons,
+    the absorbed power, the ionisation rate and the photoelectrons' power, the heating spectrum and the deposits; and so
+    at any G0 (``env_field``) and through ``scaled``. Each part counts its own half cell at an edge it shares
+    (``fields.RadiationField.parts``).
+
+    From PR #41 until 2026-11-29 the summed field held the mean of the two sides at a shared node, under the node's
+    whole weight: -1.8 % of the photons of two nu^-1 groups that meet at 15.2 eV. That field (the summed spectrum
+    without its parts) is kept here to show that the test sees the difference."""
+    from pycalima.pahchem import fields, photo
+
+    E = population.E_PH
+    summed = population._unit_field(("sum", parts))
+    units = [(population._unit_field(s), w) for s, w in parts]
+    spectrum_only = fields.RadiationField(summed.energy_ev, summed.photon_flux)
+    ip = 7.1
+    sigma, y = photo.sigma_li_draine(24, 0, E), photo.yield_jochims1996(E, ip)
+    e_dep = population.deposit_grid(summed, sigma, y)
+
+    def rates(f):
+        """Photons, absorbed power, ionisation rate, photoelectric power, heating spectrum and deposits of ``f``."""
+        return [f.photon_rate(np.ones(E.size), E), f.photon_rate(sigma * E, E), photo.ionisation_rate(f, sigma, y, E),
+                photo.photoelectron_power(f, sigma, y, E, ip), photo.heating_spectrum(f, sigma, y, E),
+                population.deposit_spectrum(f, sigma, y, ip, True, e_dep=e_dep)]
+
+    def check(got, want, k=1.0):
+        for g, v in zip(got, want, strict=True):       # the spectra's round-off on the scale of each
+            assert g == pytest.approx(k * v, rel=1e-12, abs=1e-14 * k * np.abs(v).max())
+
+    per_part = [rates(f) for f, _ in units]
+    total = [sum(w * r[i] for (_, w), r in zip(units, per_part, strict=True)) for i in range(len(per_part[0]))]
+    assert all(np.any(np.asarray(v) > 0.0) for v in total)
+    check(rates(summed), total)
+    env = Environment("sum", 30.0, 1.0, 1.0, 100.0, None, optical_isrf=0.0, field_sum=parts)
+    check(rates(population.env_field(env)), total, 30.0)
+    check(rates(env.field()), total, 30.0)
+    check(rates(summed.scaled(5.0)), total, 5.0 / summed.intensity())
+    assert abs(rates(spectrum_only)[0] / total[0] - 1.0) > 1e-3          # the photons before the fix
+
+
+@pytest.mark.parametrize("parts", ABUTTING_SUMS)
+def test_a_summed_fields_photoionisation_deposits_are_its_parts(parts):
+    """``ionisation_deposits`` (the joint chain's ``_photo_deposits``, on E_PH's trapezoid weights) of a summed field is
+    the sum of its parts': for every charge step, the rate and the internal energy it deposits, also at a shifted
+    threshold."""
+    from pycalima.pahchem.baseline import Params
+
+    mol, = _v400_parents(("C24H12 (18)",))
+    p = Params()
+
+    def deposits(shape, shift):
+        out = {}
+        for z in mol.charges[:-1]:
+            for dz, k, e_int, w in population.ionisation_deposits(mol, z, p, shape, shift, shift):
+                out[(z, dz)] = out.get((z, dz), 0.0) + k * np.array([1.0, float(w @ e_int)])
+        return out
+
+    for shift in (0.0, 0.4):
+        got = deposits(("sum", parts), shift)
+        want = {}
+        for s, w in parts:
+            for key, v in deposits(s, shift).items():
+                want[key] = want.get(key, 0.0) + w * v
+        assert got.keys() == want.keys() and got
+        for key, v in want.items():
+            assert got[key] == pytest.approx(v, rel=1e-12), key
+
+
+def test_a_summed_field_of_parts_apart_is_unchanged_by_its_parts():
+    """Where no two parts abut (an AGN's far UV to 13.6 eV and its X-rays above 1.4 keV), the summed field's own
+    spectrum already counts its photons as its parts do: its rates on E_PH and on the C 1s grid are the same with and
+    without the parts (``fields.RadiationField.parts``, 2026-11-29), to round-off."""
+    from pycalima.pahchem import fields
+
+    uv, xr = ("powerlaw", 0.5, 13.6, 1.0), ("powerlaw", 0.9, 1e4, 1400.0)
+    summed = population._unit_field(("sum", ((uv, 1.0), (xr, 0.3))))
+    spectrum_only = fields.RadiationField(summed.energy_ev, summed.photon_flux)
+    for E in (population.E_PH, population.K_GRID):
+        assert summed.flux_on(E) == pytest.approx(spectrum_only.flux_on(E), rel=1e-13, abs=0.0)
+    assert summed.g0() == pytest.approx(spectrum_only.g0(), rel=1e-13)
+
+
 def test_kshell_steps_keep_every_charge_live_so_x_rays_explode_only_past_the_ladder_top():
     """In a field that reaches the C K edge every charge is live: the Auger steps (+2, +3) reach past the states the
     valence photons reach. Before 2026-11-19 an X-ray-only field's live ladder stopped at +1, and every C 1s absorption

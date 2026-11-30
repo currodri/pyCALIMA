@@ -701,6 +701,25 @@ def test_shattering_conserves_mass_into_the_collector_and_sink():
             assert r["sink_M"] > 0.0
 
 
+@pytest.mark.parametrize("entries", [{1: 0.1, 2: 0.2, 4: -0.3}, {1: 0.3, 3: -0.1, 4: -0.2}])
+def test_full_bin_fragment_deposits_stop_at_the_fragments_last_bin(entries):
+    """``_finish``: a donor's difference-array sum is exactly zero past its last entry, so the bins above its
+    fragments receive nothing. Its round-off residual there (+5.6e-17 and -2.8e-17 for these entries) must not
+    leak into them: a positive one makes ghost grains in empty bins, a negative one a negative flow."""
+    from pycalima.gsd.collisions import _finish
+
+    nb = 8
+    D = np.zeros((nb + 1, nb))
+    for j, v in entries.items():
+        D[j, 0] = v
+    assert np.cumsum(D[:, 0])[4] != 0.0          # the residual the test is about
+    GM, GN = np.geomspace(1.0, 1e6, nb + 1), np.geomspace(1.0, 1e2, nb + 1)
+    F, H = np.zeros((nb + 2, nb + 2)), np.zeros((nb + 1, nb))
+    _finish(F, H, D, GM, GN, 2.0, 1.0, 1.0)
+    assert np.all(F[4:, 0] == 0.0) and np.all(H[4:, 0] == 0.0)
+    assert np.all(F[1:4, 0] > 0.0) and np.all(H[1:4, 0] > 0.0)
+
+
 # ---------------------------------------------------------------------------
 # shattering
 # ---------------------------------------------------------------------------

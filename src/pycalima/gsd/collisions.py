@@ -316,13 +316,20 @@ def _fragments(F, H, D, i, j, fp, fq, r, mf, lo, hi, m_edges, a_edges, GM, GN, e
 
 @njit(cache=True, nogil=True)
 def _finish(F, H, D, GM, GN, eM, eN, mfac):
-    """Full-bin deposits from the difference array; zero the diagonal."""
+    """Full-bin deposits from the difference array; zero the diagonal. Each donor's running sum stops at its last
+    entry, where the exact sum returns to zero, and only positive sums deposit (the exact sum is never negative): the
+    round-off residual of the sum would otherwise flow, with either sign, into every bin past the fragments' range."""
     nb = D.shape[1]
     for i in range(nb):
+        jl = -1
+        for jj in range(nb - 1, -1, -1):
+            if D[jj, i] != 0.0:
+                jl = jj
+                break
         acc = 0.0
-        for jj in range(nb):
+        for jj in range(jl):
             acc += D[jj, i]
-            if acc != 0.0:
+            if acc > 0.0:
                 F[jj, i] += acc * (GM[jj + 1] - GM[jj]) / eM
                 H[jj, i] += acc / mfac * (GN[jj + 1] - GN[jj]) / eN
     for k in range(F.shape[0]):
