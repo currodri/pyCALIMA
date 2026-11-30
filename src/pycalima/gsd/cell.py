@@ -45,6 +45,8 @@ import numpy as np
 from .exchange import GrowthOptions, StepRejected
 from .grid import MassGrid
 
+C_CGS = 2.99792458e10                # [cm/s], the photon rates' default speed of light (``CellInputs.c_red``)
+
 #: the processes ``update`` knows; ``Options.processes`` switches them
 PROCESSES = frozenset({"shattering", "coagulation", "explosion", "sputtering", "accretion"})
 
@@ -156,7 +158,9 @@ class CellInputs:
     - ``G0``: the local FUV field [Habing] of the ice coverage (RAMSES's local_G0); None: ``G0_bg``.
     - ``rho_gas`` [g cm^-3], ``mu_gas`` (mean mass per particle [m_H]) and ``x_ion`` (n_e/n_H): the local gas of the
       collision velocities (``velocities.RelativeVelocity``: the stopping time, the thermal speed and the viscosity
-      with the ions; RAMSES's local_rho, local_mu and n_e/n_H). None: 1.4 n_H m_H, 1.4 and the neutral viscosity."""
+      with the ions; RAMSES's local_rho, local_mu and n_e/n_H). None: 1.4 n_H m_H, 1.4 and the neutral viscosity.
+    - ``c_red`` [cm/s]: the speed of light of the photon rates, flux = c_red N_g (the charging's photoemission and the
+      optics' absorption; RAMSES-RT's reduced c, its local_c). None: c."""
 
     T: float
     n_H: float
@@ -176,6 +180,12 @@ class CellInputs:
     rho_gas: float | None = None
     mu_gas: float | None = None
     x_ion: float | None = None
+    c_red: float | None = None
+
+    @property
+    def c_photons(self) -> float:
+        """The speed of light of the photon rates: ``c_red``, else c."""
+        return C_CGS if self.c_red is None else float(self.c_red)
 
     def stage_fractions(self, element) -> np.ndarray:
         """The fractions of ``element``'s free gas per ion stage: ``stages`` (normalised), else (x_n, 1 - x_n) from
@@ -219,7 +229,9 @@ class Precool:
       group and, with covalent bins, their band gaps [eV] (None otherwise);
     - for the exchange: the Coulomb factors (a*, D) with D[i, z] that of ion charge z at bin i's area node a*_i, for
       every charge present in the gas of the composition's elements (column 0: the neutrals' 1), or None for neutral
-      grains or neutral gas; and the ice-free fraction of the surface per bin (``bare_fraction``)."""
+      grains or neutral gas; and the ice-free fraction of the surface per bin (``bare_fraction``);
+    - with ``precool(..., recombination=True)``: the grain-assisted recombination per bin, w_i alpha_i(a*_i)
+      [cm^-3 s^-1 per ion of the gas: bins x ``rt_group_charging.RECOMB_IONS``], or None for neutral grains."""
 
     heating: list
     cooling: list
@@ -232,6 +244,7 @@ class Precool:
     e_gap: list = field(default_factory=list)
     focus: list = field(default_factory=list)
     f_bare: list = field(default_factory=list)
+    recombination: list = field(default_factory=list)
 
     @property
     def total_heating(self):
@@ -261,7 +274,7 @@ class UpdateResult:
     keys: list = field(default_factory=list)
 
 
-def precool(compositions, inputs: CellInputs) -> Precool:
+def precool(compositions, inputs: CellInputs, recombination: bool = False) -> Precool:
     """The dust at the substep's start, for the gas and the update (module doc).
 
     For a composition with a charging model, there is one charge solve per bin at its area node
@@ -270,14 +283,16 @@ def precool(compositions, inputs: CellInputs) -> Precool:
     cooling. The grain area pi int a^2 dN per bin is always given. The explosion rate is computed at each area node
     with the composition's tensile strength (``Composition.s_max``), and with ``Composition.explosion_refine`` also
     at the table radii of the bins near the threshold (``_explosion_samples``). For the exchange it gives the Coulomb
-    factors of the ion charges in the gas at the area nodes and the bare fraction per bin."""
+    factors of the ion charges in the gas at the area nodes and the bare fraction per bin. With ``recombination``, the
+    grain-assisted recombination w_i alpha_i per bin (``AreaNodeCharging.solve(recomb="cell")``: RAMSES's
+    dust_ion_recombination)."""
     from .charging import PhotonGroups
     from .closures import area_node
 
     out = Precool([], [], [], [], [], [])
     for c in compositions:
         a_star, w = area_node(c.grid, c.N, c.M, c.method)
-        st, expl, focus = None, None, None
+        st, expl, focus, rec = None, None, None, None
         t_d, kap, gap = _optics(c, inputs) if c.optics is not None else (None, None, None)
         heat, cool = np.zeros(c.grid.n_bins), np.zeros(c.grid.n_bins)
         if c.charging is not None:
@@ -290,15 +305,19 @@ def precool(compositions, inputs: CellInputs) -> Precool:
                 if not np.array_equal(c.charging.gap_bins, c.optics.gap_bins):
                     raise ValueError("the charging's covalent bins differ from the optics'")
                 gaps = gap
-            st, w = c.charging.solve(c.N, c.M, ph, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg, gaps=gaps)
+            st, w = c.charging.solve(c.N, c.M, ph, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg,
+                                     c_red=inputs.c_photons, gaps=gaps, recomb="cell" if recombination else None)
             heat = w * st.Gamma
+            if recombination:
+                rec = w[:, None] * st.alpha
             cool = w * np.array([r["Lambda"] + r["Lambda_auto"] for r in st.results])
             expl = _explosion_samples(c, st, ph, inputs, gaps)
             focus = _coulomb_factors(c, st, inputs)
         f_bare = bare_fraction(c, inputs, np.full(c.grid.n_bins, float(inputs.T_d)) if t_d is None else t_d)
         for lst, v in ((out.heating, heat), (out.cooling, cool), (out.states, st), (out.weights, w),
                        (out.area, np.pi * w * a_star ** 2), (out.explosion, expl), (out.t_dust, t_d),
-                       (out.absorption, kap), (out.e_gap, gap), (out.focus, focus), (out.f_bare, f_bare)):
+                       (out.absorption, kap), (out.e_gap, gap), (out.focus, focus), (out.f_bare, f_bare),
+                       (out.recombination, rec)):
             lst.append(v)
     return out
 
@@ -353,13 +372,13 @@ def _explosion_samples(c, st, photons, inputs, gaps=None):
     if i0 < c.grid.n_bins and filled[i0] and not refine[i0]:
         a_lo = np.array([float(c.grid.a_edges[i0])])
         edge = c.charging.solve_radii(i0, a_lo, photons, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg,
-                                      gap=gap_of.get(i0))
+                                      c_red=inputs.c_photons, gap=gap_of.get(i0))
         k_lo = np.asarray(edge.explosion_rate(S_max=c.s_max), float)
         a_s.append(a_lo); k_s.append(k_lo)
         refine[i0] = bool(k_lo[0] > K_EXPLODE_MIN)
     for i in np.flatnonzero(refine & grain & filled):
         sub = c.charging.solve_radii(i, c.charging.node_radii[i], photons, inputs.T, inputs.n_e, inputs.ions,
-                                     inputs.G0_bg, gap=gap_of.get(int(i)))
+                                     inputs.G0_bg, c_red=inputs.c_photons, gap=gap_of.get(int(i)))
         a_s.append(np.asarray(sub.a, float))
         k_s.append(np.asarray(sub.explosion_rate(S_max=c.s_max), float))
     a, k = np.concatenate(a_s), np.concatenate(k_s)
@@ -563,11 +582,11 @@ def _optics(c, inputs):
     if po.gap is not None:
         if c.hydrogen is None or len(c.hydrogen) != po.gap_bins.size:
             raise ValueError("a composition with covalent bins needs their BinHydrogen (Composition.hydrogen)")
-        uv = po.uv_photons(s, inputs.photons, inputs.G0_bg) * _M_CARBON          # photons per C atom per s
+        uv = po.uv_photons(s, inputs.photons, inputs.G0_bg, inputs.c_photons) * _M_CARBON   # photons per C per s
         kh = k_h(inputs.n_H if inputs.n_HI is None else inputs.n_HI, inputs.T)
         gap = np.array([equilibrium_gap(bh, Y_CH * np.interp(bh.e_grid, po.gap_nodes, uv[j]), kh)[1]
                         for j, bh in enumerate(c.hydrogen)])
-    kg, power, _ = po.absorption(s, inputs.photons, inputs.G0_bg, gap)
+    kg, power, _ = po.absorption(s, inputs.photons, inputs.G0_bg, gap, inputs.c_photons)
     return po.dust_temperature(s, power, gap), c.M @ kg, gap
 
 

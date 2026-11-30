@@ -145,6 +145,9 @@ def _cache_dir():
 # grain potentials of the tables [V]: AGN illumination charges grains to a
 # few kV (the RAMSES tables stop at 1 kV), asinh-spaced
 U_GRID = dict(n=801, u_min=-1000.0, u_max=3.0e4)
+#: the potentials of RAMSES's calima_data charging tables (``rt_group_charging``'s defaults: 401 nodes, -1 to +1 kV):
+#: enough for groups that stop below 1 keV (the 8 RTZ groups end at 500 eV), at half the memory of ``U_GRID``
+RAMSES_U_GRID = dict(n=rg.N_U, u_min=rg.U_MIN, u_max=rg.U_MAX)
 
 
 # the code and bundled data a table comes from (``rt_group_charging.build_bin_table``): their bytes enter the cache key,
@@ -170,15 +173,17 @@ def physics_hash():
     return h.hexdigest()[:10]
 
 
-def _table_path(material, a, L0, L1):
-    key = hashlib.sha1(np.asarray([*L0, *L1, *U_GRID.values()], float).tobytes()).hexdigest()[:10]
+def _table_path(material, a, L0, L1, u_grid=None):
+    u = U_GRID if u_grid is None else u_grid
+    key = hashlib.sha1(np.asarray([*L0, *L1, u["n"], u["u_min"], u["u_max"]], float).tobytes()).hexdigest()[:10]
     return _cache_dir() / f"{material}_{a:.6e}_{key}_{physics_hash()}_v{rg.FORMAT_VERSION}.npz"
 
 
-def bin_table(material, a, L0=AGN_GROUP_L0, L1=AGN_GROUP_L1, cache=True):
-    """rt_group_charging table of one radius (potentials ``U_GRID``), from the
-    disk cache if present."""
-    path = _table_path(material, a, L0, L1)
+def bin_table(material, a, L0=AGN_GROUP_L0, L1=AGN_GROUP_L1, cache=True, u_grid=None):
+    """rt_group_charging table of one radius, from the disk cache if present. ``u_grid``: its potentials, a dict
+    (n, u_min, u_max) of ``rt_group_charging.u_grid``; default ``U_GRID`` (``RAMSES_U_GRID``: RAMSES's)."""
+    u = U_GRID if u_grid is None else u_grid
+    path = _table_path(material, a, L0, L1, u)
     if cache and path.exists():
         with np.load(path, allow_pickle=False) as z:
             tab = {k: z[k] for k in z.files}
@@ -187,7 +192,7 @@ def bin_table(material, a, L0=AGN_GROUP_L0, L1=AGN_GROUP_L1, cache=True):
         tab["material"] = str(tab["material"])
         tab["label"] = str(tab["label"])
         return tab
-    tab = rg.build_bin_table(material, a, L0, L1, U=rg.u_grid(**U_GRID))
+    tab = rg.build_bin_table(material, a, L0, L1, U=rg.u_grid(n=u["n"], u_min=u["u_min"], u_max=u["u_max"]))
     if cache:
         np.savez(path, **{k: np.asarray(v) for k, v in tab.items()})
     return tab
@@ -202,14 +207,14 @@ class ChargingModel:
     0.11 charges in diffuse gas, against the full solve's 0.03). False: the full WDB06rt solve (root, width, a window grown
     to its tails), RAMSES's default."""
 
-    def __init__(self, material, a_grid, groups=AGN_GROUPS, cache=True, lattice=True):
+    def __init__(self, material, a_grid, groups=AGN_GROUPS, cache=True, lattice=True, u_grid=None):
         self.material = material
         self.lattice = bool(lattice)
         self.wdb06_material = charging_material(material)
         self.a = np.asarray(a_grid, float)
         self.L0, self.L1 = (np.asarray(g, float) for g in groups)
         self.tables = [rg.GroupChargingTable(bin_table(self.wdb06_material, float(ai),
-                                                       self.L0, self.L1, cache))
+                                                       self.L0, self.L1, cache, u_grid))
                        for ai in self.a]
         self._egy = None
         self._warm = [None] * self.a.size
@@ -286,10 +291,16 @@ class AreaNodeCharging:
     are also built for the intermediate materials ``acx<E_g>`` (``wdb06_yields``, labelled) at ``gap_nodes``; 5 nodes
     keep the heating and cooling within 1 % (decided 2026-10-30). A solve with ``gaps`` blends each such bin's table in
     radius at the two bracketing band-gap nodes, then linearly in the H/C between them
-    (``rt_group_charging.interpolate_bin_tables``); the analytic parts are the acx material's at the cell's gap."""
+    (``rt_group_charging.interpolate_bin_tables``); the analytic parts are the acx material's at the cell's gap.
+
+    ``u_grid``: the tables' potentials (``bin_table``; default ``U_GRID``, ``RAMSES_U_GRID`` for RAMSES's).
+    ``solve(..., recomb="cell")`` also gives each bin's grain-assisted recombination at its area node
+    (``ChargeState.alpha``, per grain), as RAMSES with dust_ion_recombination: the Gaussian estimate of a wide P(Z),
+    refined by the fit for the wide bins that carry more than ``rt_group_charging.RECOMB_IMPORTANT`` of the cell's
+    rate of some ion (``rt_group_charging.solve_cell``'s gate, the bins weighted by w)."""
 
     def __init__(self, material, grid, radii_per_bin=5, groups=AGN_GROUPS, cache=True, lattice=True, method=None,
-                 gap_bins=(), gap_nodes=ACX_GAP_NODES):
+                 gap_bins=(), gap_nodes=ACX_GAP_NODES, u_grid=None):
         counts = np.broadcast_to(np.asarray(radii_per_bin, int), (grid.n_bins,))
         if np.any(counts < 2):
             raise ValueError("radii_per_bin must be at least 2 (the bin's edges)")
@@ -299,13 +310,14 @@ class AreaNodeCharging:
         self.L0, self.L1 = (np.asarray(g, float) for g in groups)
         a_e = grid.a_edges
         self.node_radii = [np.geomspace(a_e[i], a_e[i + 1], int(counts[i])) for i in range(grid.n_bins)]
-        self.node_tables = [[bin_table(self.wdb06_material, float(r), self.L0, self.L1, cache) for r in radii]
-                            for radii in self.node_radii]
+        self.u_grid = U_GRID if u_grid is None else dict(u_grid)
+        self.node_tables = [[bin_table(self.wdb06_material, float(r), self.L0, self.L1, cache, self.u_grid)
+                             for r in radii] for radii in self.node_radii]
         from pycalima.models.dust_charge import wdb06_yields as wy
 
         self.gap_bins = np.asarray(gap_bins, int)
         self.gap_nodes = np.asarray(gap_nodes, float)
-        self.gap_tables = {int(i): [[bin_table(wy.acx_label(e), float(r), self.L0, self.L1, cache)
+        self.gap_tables = {int(i): [[bin_table(wy.acx_label(e), float(r), self.L0, self.L1, cache, self.u_grid)
                                      for r in self.node_radii[i]] for e in self.gap_nodes] for i in self.gap_bins}
 
     def table_at(self, i, a, gap=None):
@@ -327,10 +339,11 @@ class AreaNodeCharging:
         return rg.interpolate_bin_tables(lo, hi, w, wy.acx_label(e))
 
     def solve(self, N, M, photons: PhotonGroups, T, n_e, ions: Sequence | None = None, G0_bg=0.0, c_red=C_CGS,
-              gaps=None):
+              gaps=None, recomb=None):
         """The charge state at every bin's area node, and the bins' weights: (``ChargeState`` on the area nodes,
         w [cm^-3]). A bin's photoelectric heating is w_i Gamma_i, and likewise for the other area-like rates.
-        ``gaps`` [eV]: the band gaps of the ``gap_bins``, in order (None: their base material).
+        ``gaps`` [eV]: the band gaps of the ``gap_bins``, in order (None: their base material). ``recomb``: None (no
+        recombination), or "cell" (the class doc: ``ChargeState.alpha``).
 
         Each solve gets its own tables, so an earlier state keeps its own cell when the model solves another one."""
         if not (np.allclose(photons.L0, self.L0) and np.allclose(photons.L1, self.L1)):
@@ -343,9 +356,13 @@ class AreaNodeCharging:
         gap_of = {} if gaps is None else dict(zip(self.gap_bins.tolist(), np.asarray(gaps, float), strict=True))
         tables = [rg.GroupChargingTable(self.table_at(i, a, gap_of.get(i)), egy=photons.egy)
                   for i, a in enumerate(a_star)]
+        if recomb not in (None, "cell"):
+            raise ValueError("recomb must be None or 'cell'")
         ions = [(n_e, 1.0, M_H)] if ions is None else list(ions)
-        res = [gt.solve(photons.N, c_red, T, n_e, ions, G0_bg=G0_bg, recomb=None, lattice=self.lattice)
-               for gt in tables]
+        res = [gt.solve(photons.N, c_red, T, n_e, ions, G0_bg=G0_bg, recomb=None if recomb is None else "gauss",
+                        lattice=self.lattice) for gt in tables]
+        if recomb == "cell":
+            _refine_important(tables, res, w)
         env = dict(T=float(T), n_e=float(n_e), ions=ions, G0_bg=float(G0_bg), N=np.array(photons.N, float),
                    c_red=float(c_red))
         return ChargeState(SimpleNamespace(a=a_star, tables=tables, lattice=self.lattice), res, env), w
@@ -369,8 +386,22 @@ class AreaNodeCharging:
         return ChargeState(SimpleNamespace(a=radii, tables=tables, lattice=self.lattice), res, env)
 
 
+def _refine_important(tables, res, w):
+    """RAMSES's importance gate (``rt_group_charging.solve_cell``) on area-node solves made with recomb="gauss": the
+    wide bins that carry more than RECOMB_IMPORTANT of the cell's rate w_i alpha_i of some ion get the fit."""
+    rate = np.array([wi * r["alpha_rec"] for wi, r in zip(w, res)])
+    tot = rate.sum(axis=0)
+    share = np.divide(rate, tot, out=np.zeros_like(rate), where=tot > 0)
+    for gt, r, sh in zip(tables, res, share):
+        r["refined"] = bool((not r["discrete"]) and sh.max() > rg.RECOMB_IMPORTANT)
+        if r["refined"]:
+            gt.refine_recombination(r, None)
+
+
 class ChargeState:
-    """Charge distributions on a ``ChargingModel``'s radius grid."""
+    """Charge distributions on a ``ChargingModel``'s radius grid. ``alpha`` [bins, ions] (cm^3 s^-1 per grain, the
+    ions of ``rt_group_charging.RECOMB_IONS``): the grain-assisted recombination, where the solve computed it
+    (``AreaNodeCharging.solve(recomb="cell")``), else None."""
 
     def __init__(self, model, results, env):
         self.model = model
@@ -381,6 +412,8 @@ class ChargeState:
         self.Zsigma = np.array([r["Zsigma"] for r in results])
         self.discrete = np.array([r["discrete"] for r in results])
         self.Gamma = np.array([r["Gamma"] for r in results])        # photoelectric heating [erg/s]
+        al = [r.get("alpha_rec") for r in results]
+        self.alpha = None if not al or any(x is None for x in al) else np.array(al, float)
 
     def _interp(self, y, a):
         return np.interp(np.log(np.asarray(a, float)), np.log(self.a), y)

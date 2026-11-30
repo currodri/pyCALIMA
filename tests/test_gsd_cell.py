@@ -447,3 +447,71 @@ def test_molecular_bins_skip_the_grain_explosion_and_accretion(carbon):
     res = update([c], _accreting_inputs(), None, 3e7 * YR, _accreting())
     assert np.array_equal(c.N[:4], N[:4]) and np.array_equal(c.M[:4], M[:4])
     assert c.M[4:].sum() > M[4:].sum() * (1 + 1e-3) and abs(res.conservation["C"]) < 1e-14
+
+
+def test_the_default_u_grid_keeps_the_cache_names_and_ramses_grid_has_its_own():
+    from pycalima.gsd import charging as ch
+
+    L0, L1 = ch.AGN_GROUP_L0, ch.AGN_GROUP_L1
+    assert ch._table_path("silicate", 1e-6, L0, L1) == ch._table_path("silicate", 1e-6, L0, L1, ch.U_GRID)
+    assert ch._table_path("silicate", 1e-6, L0, L1, ch.RAMSES_U_GRID) != ch._table_path("silicate", 1e-6, L0, L1)
+
+
+def test_area_node_tables_on_the_ramses_u_grid():
+    """RAMSES's 401 potentials to 1 kV (``RAMSES_U_GRID``): every node table on that grid, the blend at a node the
+    node's table, and the charge in a diffuse cell within 1e-3 charges of the default grid's."""
+    from pycalima.gsd.charging import RAMSES_U_GRID, AreaNodeCharging
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    grid = MassGrid.from_radii(3e-7, 3e-5, 1.0, 3.3)
+    groups = (rg.DEFAULT_GROUP_L0, rg.DEFAULT_GROUP_L1)
+    a = AreaNodeCharging("silicate", grid, radii_per_bin=2, groups=groups)
+    b = AreaNodeCharging("silicate", grid, radii_per_bin=2, groups=groups, u_grid=RAMSES_U_GRID)
+    for radii, tabs in zip(b.node_radii, b.node_tables):
+        for t in tabs:
+            assert np.asarray(t["U"]).size == RAMSES_U_GRID["n"]
+            assert np.isclose(np.max(t["U"]), RAMSES_U_GRID["u_max"])
+    N, M = _carbon_state(grid, 1.0)
+    ph = _isrf_photons(a.L0, a.L1)
+    sa, _ = a.solve(N, M, ph, 100.0, 1e-2)
+    sb, _ = b.solve(N, M, ph, 100.0, 1e-2)
+    np.testing.assert_allclose(sb.Zmean, sa.Zmean, atol=1e-3, rtol=0.0)
+
+
+def test_precool_depends_on_the_photons_only_through_c_red_n(silicate_charging):
+    """The photon rates are fluxes c_red N_g: c_red 1e-3 c with 1e3 the photons gives the same charge and heating."""
+    import dataclasses
+
+    from pycalima.gsd.cell import CellInputs, Composition, precool
+
+    grid, ch = silicate_charging
+    N, M = _carbon_state(grid, 1.0)
+    ph = _isrf_photons(ch.L0, ch.L1)
+    ph3 = dataclasses.replace(ph, N=ph.N * 1e3)
+    inp = CellInputs(T=100.0, n_H=1.0, n_e=1e-2, gas={"Si": 0.0}, photons=ph)
+    inp3 = CellInputs(T=100.0, n_H=1.0, n_e=1e-2, gas={"Si": 0.0}, photons=ph3, c_red=2.99792458e7)
+    p1 = precool([Composition(grid, N, M, "Si", 1.0, None, charging=ch)], inp)
+    p3 = precool([Composition(grid, N, M, "Si", 1.0, None, charging=ch)], inp3)
+    np.testing.assert_allclose(p3.states[0].Zmean, p1.states[0].Zmean, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(p3.heating[0], p1.heating[0], rtol=1e-12)
+    np.testing.assert_allclose(p3.cooling[0], p1.cooling[0], rtol=1e-12)
+
+
+def test_precool_recombination_is_area_weighted_and_leaves_the_rest_unchanged(silicate_charging):
+    from pycalima.gsd.cell import CellInputs, Composition, precool
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    grid, ch = silicate_charging
+    N, M = _carbon_state(grid, 1.0)
+    inp = CellInputs(T=100.0, n_H=1.0, n_e=1e-2, gas={"Si": 0.0}, photons=_isrf_photons(ch.L0, ch.L1))
+    p0 = precool([Composition(grid, N, M, "Si", 1.0, None, charging=ch)], inp)
+    p1 = precool([Composition(grid, N, M, "Si", 1.0, None, charging=ch)], inp, recombination=True)
+    p3 = precool([Composition(grid, 3 * N, 3 * M, "Si", 1.0, None, charging=ch)], inp, recombination=True)
+    assert p0.recombination == [None] and p0.states[0].alpha is None
+    for k in ("heating", "cooling", "weights"):
+        np.testing.assert_array_equal(getattr(p1, k)[0], getattr(p0, k)[0])
+    rec = p1.recombination[0]
+    assert rec.shape == (grid.n_bins, len(rg.RECOMB_IONS)) and np.all(rec >= 0.0) and np.any(rec > 0.0)
+    np.testing.assert_allclose(rec, p1.weights[0][:, None] * p1.states[0].alpha, rtol=0.0, atol=0.0)
+    np.testing.assert_allclose(p3.recombination[0], 3 * rec, rtol=1e-12)
