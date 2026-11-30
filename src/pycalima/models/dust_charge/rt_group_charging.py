@@ -22,12 +22,13 @@ electron pass-through, Draine & Salpeter 1979) are tabulated in (T, U).
 ``read_bin_table`` store it in the text format RAMSES reads, and
 ``GroupChargingTable.solve`` is the per-cell algorithm RAMSES implements:
 the same file, formulas and iteration, so the two agree to round-off. It
-mirrors calima/dust_charging.f90 at RAMSES staging + PR #86 + calima/charge-lg5
-7f842bb4 (rtgroups_solve_bin, rtgroups_solve_lg), except RAMSES's predictions
-across cooling substeps (rtgroups_predict), a cost shortcut pyCALIMA does not
-replay. On the 22-bin bench (858,000 cell-bin states, studies
-pycalima_port_20261118) every output agrees with the Fortran's to 1e-10 or
-better and every branch flag state by state.
+mirrors calima/dust_charging.f90 at RAMSES staging c53df693 (PR #86's lattice solve,
+PR #89, PR #90's tail sums, LG5 and wide moments with their review fixes;
+rtgroups_solve_bin, rtgroups_solve_lg), except RAMSES's predictions across
+cooling substeps (rtgroups_predict), a cost shortcut pyCALIMA does not replay.
+PR #89 needs nothing here: P(Z) is the exponential of the cumulative g, which does
+not overflow. Parity on the 22-bin bench: tests/test_rt_group_charging_parity.py
+(its fixture's notes give the full comparison).
 
 Per-cell algorithm (``GroupChargingTable.solve``)
 -------------------------------------------------
@@ -71,15 +72,17 @@ g(Z) = ln Up(Z) - ln Down(Z+1) decreases with Z. Kernels in U by PCHIP (default)
    P(Z), their exact-P(Z) correction from the window (``_coulomb_ratio``).
 8. A wide positive P(Z) whose tail toward Z = 0 carries alpha or D (where the
    kink of the Coulomb factors bends g): both from that tail (``_tail_sums``: g
-   modelled at the kink charges, summed from Z = -6 up), reported by
-   ``alpha_tail`` and ``D_abs``.
+   modelled at the kink charges and, where they were made, ``_wide_moments``' outer
+   nodes, normalised over its bulk m -+ (8 sigma + 5), summed from Z = -6 up),
+   reported by ``alpha_tail`` and ``D_abs``.
 
 ``lattice=True`` (RAMSES rtg_lattice) replaces 1-3 and 7 by the lattice closure LG5
 (``_solve_lattice``): the rates at the 5 integer charges around the mode (7 where
 the central width is 0.6-3), P(Z) exact on that window with geometric tails, or the
 central pair's Gaussian (with ``_wide_moments``) for a wide P(Z); D over that P(Z);
 the tail as in 8. 2-4x cheaper than the default solve, within the documented
-charging uncertainties of the exact P(Z).
+charging uncertainties of the exact P(Z). Only on bins with at least 5 integer
+charges (``lattice_fits``; RAMSES rtgroups_lg_fits): the others take the full solve.
 
 The UV background (RAMSES rtz_UV_background_G0, carried outside the RT
 groups) enters through two more per-bin kernels, the photoemission and heating
@@ -1454,13 +1457,15 @@ class GroupChargingTable:
                     dGamma_dlnT=P @ (c * gam), dLambda_dlnT=dlam)
 
     # -- alpha and D of a positive grain from its P(Z) toward Z = 0 (RAMSES tail_sums, calima/charge-lg5 commits 2, 4)
-    def _tail_sums(self, m, sl, kw, gw, lnPm, zmean, want_a, want_d):
+    def _tail_sums(self, m, sl, kw, gw, zmean, want_a, want_d, kx=(), gx=()):
         """The grain-assisted recombination alpha_i and the Coulomb factors D_j of a positive grain's P(Z) whose
         tail toward Z = 0 carries them. alpha and D(+j) come from P(Z) near and below Z = 0, where g bends at the
         kink of the Coulomb factors, and a closure that continues g from the window puts far too much P there
         (D(+1) too large by up to e^6, alpha too small by up to e^80).
           m: the mode of P(Z); sl: its central width; kw, gw: g on the window charges (consecutive);
-          lnPm, zmean: ln P(m) (normalised) and <Z> of the closure.
+          zmean: <Z> of the closure; kx, gx: more nodes of g (``_wide_moments``' m -+ h: its shape over the bulk).
+          P(Z) is this model's, normalised over m -+ (8 sl + 5): a closure's own P(m) would not match its shape
+          (RAMSES PR #90, review fix E).
         The tail is used if, with g continued linearly from the window's lower edge, the alpha or D(+1)
         integrand at Z = 1, 0, -2 comes within e^-TAIL_CUT of its value on the window (at its lowest charges and
         the mode). Then g is also taken at the kink charges -2 .. 1 and at two charges between them and the
@@ -1515,6 +1520,10 @@ class GroupChargingTable:
             if kw[0] <= kq <= kw[-1] or kq < klo or kq + 1 > khi:
                 continue
             nodes[kq] = self._gi(kq)
+        for kq, g in zip(kx, gx):
+            if int(kq) < klo or int(kq) + 1 > khi or int(kq) in nodes:
+                continue
+            nodes[int(kq)] = float(g)
         a0, b0 = 1, int(kw[0])
         for q in (1, 2):
             kq = _nint(a0 + (b0 - a0) * q / 3.0)
@@ -1586,6 +1595,18 @@ class GroupChargingTable:
 
         lo = min(max(klo, -6), int(kw[0]))
         hi = max(min(khi, m + int(np.ceil(8.0 * sl + 5.0))), int(kw[-1]) + 1)
+        # the normalisation of this model of P(Z) over its bulk, m -+ (8 sl + 5) (log-sum-exp; below, < e^-32)
+        nlo = max(lo, m - int(np.ceil(8.0 * sl + 5.0)))
+        lps = -gsum(nlo, m - 1)
+        mxl, sn = lps, 1.0
+        for k in range(nlo + 1, hi + 1):
+            lps += gmod(k - 1)
+            if lps > mxl:
+                sn = 1.0 + sn * np.exp(max(mxl - lps, -745.0))
+                mxl = lps
+            elif lps - mxl > -745.0:
+                sn += np.exp(lps - mxl)
+        lnPm = -(mxl + np.log(sn))
         lp = -gsum(lo, m - 1)
         zth = t["recomb_Zth"]
         order = sorted(range(len(zth)), key=lambda j: zth[j])     # stable, as the insertion sort
@@ -1647,15 +1668,18 @@ class GroupChargingTable:
         return True, alpha, D
 
     def _wide_moments(self, m, gm1, g0, sl):
-        """<Z>, sigma and ln P(m) of a wide P(Z) from a model of g (RAMSES wide_moments, calima/charge-lg5 commit
-        6). The Gaussian of the central pair g(m-1), g(m) puts <Z> ~0.5 charges low in diffuse gas and is off in
+        """<Z> and sigma of a wide P(Z) from a model of g (RAMSES wide_moments, calima/charge-lg5 commit
+        6, with PR #90's review fixes D and E). The Gaussian of the central pair g(m-1), g(m) puts <Z> ~0.5 charges low in diffuse gas and is off in
         sigma by up to 4 %: g bends over the width. g is also taken at m -+ h, h = max(2, round(1.5 sl)), PCHIP
         through the four nodes (a single cubic is thrown off by the kinks of g), linear beyond; ln P is its lattice
         sum, ln P(m + z) - ln P(m) ~ int_{-1/2}^{z-1/2} g (Euler-Maclaurin); the moments by 8-point Gauss-Hermite
         quadrature around its peak (the root of g(z - 1/2), by Newton), with importance weights. Returns (used,
-        <Z>, sigma, ln P(m)); not used where m -+ h does not fit the bin's charges or there is no peak."""
+        <Z>, sigma, the outer nodes ((m - h, m + h), (g there)) for ``_tail_sums``' model of the same P(Z)); not
+        used where the central pair does not decrease, m -+ h does not fit the bin's charges, or there is no peak."""
         t = self.t
         klo, khi = _nint(t["Zmin"]), _nint(t["Zmax"])
+        if not (sl > 0.0 and g0 < gm1):            # the Gaussian's peak below (no division by zero)
+            return False, None, None, None
         h = max(2, _nint(1.5 * sl))
         if m - h < klo or m + h + 1 > khi:
             return False, None, None, None
@@ -1735,8 +1759,7 @@ class GroupChargingTable:
         for i in range(GH_X.size):
             var += rw[i] * (zi[i] - mu) ** 2
         var /= rs
-        lnpm = Gint(-0.5) - (Lz + lmax + np.log(np.sqrt(2.0) * swd * rs))
-        return True, float(m + mu), float(np.sqrt(max(var, 0.0))), float(lnpm)
+        return True, float(m + mu), float(np.sqrt(max(var, 0.0))), ((m - h, m + h), (float(yn[0]), float(yn[3])))
 
     # -- LG5: the lattice closure (RAMSES rtgroups_solve_lg, calima/charge-lg5 commits 3, 5)
     def _irates(self, k):
@@ -1760,20 +1783,23 @@ class GroupChargingTable:
     def _lg_mode(self, Z_guess):
         """The mode m of P(Z), the smallest charge with g(m) <= 0, bracketed on the integers from the guess (by
         steps 1, 2, 4, ... and bisection, after a secant jump; from the continuous root if the guess is outside
-        (Zmin, Zmax - 1) or the bracket leaves RAMSES's buffers)."""
+        [Zmin, Zmax - 1] or the bracket leaves RAMSES's buffers)."""
         t = self.t
         klo, khi = _nint(t["Zmin"]), _nint(t["Zmax"])
         nw, half = 7, NBUF // 2
         zg = -HUGE if Z_guess is None else float(Z_guess)
         m = None
         for att in (1, 2):
-            if not t["Zmin"] < zg < t["Zmax"] - 1.0:
+            if not t["Zmin"] <= zg <= t["Zmax"] - 1.0:
                 zg = self._root(None if zg == -HUGE else zg, None)[0]
             kg = min(max(int(np.floor(zg)), klo), khi - 1)
             base = kg - half
             m = kg
-            if self._lg_pos(kg) and not self._lg_pos(kg + 1):
-                return kg + 1
+            if self._lg_pos(kg):
+                if kg + 1 >= khi:
+                    return khi                     # g > 0 up to the last charge: the mode at Zmax (PR #90, fix A)
+                if not self._lg_pos(kg + 1):
+                    return kg + 1
             if kg + 1 < khi:
                 g0, g1 = self._gi(kg), self._gi(kg + 1)
                 if g1 < g0:
@@ -1854,7 +1880,7 @@ class GroupChargingTable:
             if not sc < 0.0:
                 sc = -1e-6
             sl = np.sqrt(-1.0 / sc)
-            if hw == 2 and LG_SIGMA7 <= sl < SIGMA_DISCRETE:
+            if hw == 2 and LG_SIGMA7 <= sl < SIGMA_DISCRETE and khi - klo + 1 >= 7:
                 hw = 3
                 continue
             break
@@ -1867,14 +1893,14 @@ class GroupChargingTable:
             out["Zmean"] = mz + mu
             out["Zsigma"] = float(np.sqrt(var))
             out["Zstar"] = out["Zmean"] - 0.5
-            # the closure's P at the mode: the lattice distribution j g(m) + s j (j - 1)/2, summed as its Gaussian
-            jst = 0.5 - gb / sc
-            lmx = jst * gb + 0.5 * sc * jst * (jst - 1.0)
-            lnpm = -lmx - 0.5 * np.log(2.0 * np.pi / (-sc))
-            if wide_moments:          # <Z>, sigma and P(m) of a model of g over the width; Z* stays the Gaussian's
-                used, zm, zs, lnpm_w = self._wide_moments(k0 + tm, gg[tm - 1], gb, sl)
+            outer = ((), ())
+            if wide_moments:          # <Z> and sigma of a model of g over the width; Z* stays the Gaussian's
+                used, zm, zs, outer_w = self._wide_moments(k0 + tm, gg[tm - 1], gb, sl)
                 if used:
-                    out["Zmean"], out["Zsigma"], lnpm = zm, zs, lnpm_w
+                    out["Zmean"], out["Zsigma"], outer = zm, zs, outer_w
+            # within the bin's charges (the mode at Zmin or Zmax: the Gaussian's mean is not bounded; PR #90, fix F)
+            out["Zmean"] = min(max(out["Zmean"], t["Zmin"]), t["Zmax"])
+            out["Zstar"] = min(max(out["Zstar"], t["Zmin"]), t["Zmax"] - 1.0)
             jt = min(max(int(np.floor(out["Zmean"])) - k0, 0), nw - 2)
             fr = out["Zmean"] - float(k0 + jt)
             r0, r1 = R(k0 + jt), R(k0 + jt + 1)
@@ -1883,10 +1909,10 @@ class GroupChargingTable:
             if want_d:
                 dgb, dsc = dg[tm], dg[tm] - dg[tm - 1]
                 dmu = -dgb / sc + gb * dsc / (sc * sc)
-                out.update(dZmean_dlnT=dmu, dZsigma_dlnT=0.5 * (dsc / (sc * sc)) / out["Zsigma"],
+                out.update(dZmean_dlnT=dmu, dZsigma_dlnT=0.5 * (dsc / (sc * sc)) / np.sqrt(var),
                            dGamma_dlnT=(r1["gam"] - r0["gam"]) * dmu,
                            dLambda_dlnT=(r1["lam"] - r0["lam"]) * dmu + (1.0 - fr) * r0["dlam"] + fr * r1["dlam"])
-            used, at, Dt = self._tail_sums(m, sl, kw, gg, lnpm, out["Zmean"], want_tail_a, wD)
+            used, at, Dt = self._tail_sums(m, sl, kw, gg, out["Zmean"], want_tail_a, wD, *outer)
             out["D_abs"] = bool(used and wD)
             if out["D_abs"]:
                 out["D"] = Dt
@@ -1962,8 +1988,9 @@ class GroupChargingTable:
             rat[j] = rates_at(j)
             gam += pr[j] * rat[j][0]
             lam += pr[j] * rat[j][1]
+        zst = float(k0 + tm) + gg[tm - 1] / (gg[tm - 1] - gg[tm]) - 1.0
         out.update(Zmean=mu, Zsigma=float(np.sqrt(max(m2 - mu * mu, 0.0))), Gamma=gam, Lambda=lam,
-                   Zstar=float(k0 + tm) + gg[tm - 1] / (gg[tm - 1] - gg[tm]) - 1.0)
+                   Zstar=min(max(zst, t["Zmin"]), t["Zmax"] - 1.0))      # as WDB06rt's root (PR #90)
         dje = 0.0
         if k0 + jlo == klo and self.material != "cm20":      # cm20: no autoionisation, as _averages
             EA = self._electron_affinity(t["Zmin"])
@@ -2009,7 +2036,7 @@ class GroupChargingTable:
                     if x <= zth:
                         al[jj] += pr[j] * qa
             out["alpha_rec"] = al / np.sqrt(np.array([mm for _, mm, _ in RECOMB_IONS]))
-        used, at, Dt = self._tail_sums(m, sl, kw, gg, np.log(max(pr[m - k0], 1e-300)), out["Zmean"], want_a, wD)
+        used, at, Dt = self._tail_sums(m, sl, kw, gg, out["Zmean"], want_a, wD)
         if used:
             if want_a:
                 out["alpha_rec"] = at
@@ -2037,6 +2064,12 @@ class GroupChargingTable:
         out["nodes"] = np.arange(k0 + jlo, k0 + jhi + 1, dtype=float)
         out["weights"] = np.array([pr[j] for j in range(jlo, jhi + 1)])
         return out
+
+    def lattice_fits(self):
+        """Whether LG5's 5-charge window fits in the bin's charges (RAMSES rtgroups_lg_fits, PR #90 fix A): small
+        grains under a low top group edge have fewer, and solve(lattice=True) takes the full solve for them, as
+        RAMSES's dust_interface does."""
+        return _nint(self.t["Zmax"]) - _nint(self.t["Zmin"]) + 1 >= 5
 
     def _solve_lg(self, Z_guess, warm, recomb, dlnT, coulomb, wide_moments=True):
         """solve(lattice=True): LG5 (_solve_lattice), started from the warm Z* if given (as dust_interface), else
@@ -2101,7 +2134,7 @@ class GroupChargingTable:
         """
         self._set_cell(N_g, c_red, T, ne, ions, G0_bg)
         self._b_base = None
-        if lattice:
+        if lattice and self.lattice_fits():
             return self._solve_lg(Z_guess, warm, recomb, dlnT, coulomb, wide_moments)
         d = self._distribution(Z_guess, warm)
         Zs, discrete, nodes, weights = d["Zstar"], d["discrete"], d["nodes"], d["weights"]
@@ -2117,13 +2150,13 @@ class GroupChargingTable:
                 mq = min(max(int(np.ceil(Zs)), _nint(self.t["Zmin"]) + 2), _nint(self.t["Zmax"]) - 3)
                 kw = [mq - 2, mq - 1, mq, mq + 1]
                 gw = [self._gi(k) for k in kw]
-                lnpm = -0.5 * ((float(mq) - Zs - 0.5) / sigma) ** 2 - np.log(np.sqrt(2.0 * np.pi) * sigma)
+                outer = ((), ())
                 if wide_moments:
-                    used, zm, zs, lnpm_w = self._wide_moments(mq, gw[1], gw[2], sigma)
+                    used, zm, zs, outer_w = self._wide_moments(mq, gw[1], gw[2], sigma)
                     if used:
-                        shift, zmean, zsig, lnpm = zm - zmean, zm, zs, lnpm_w
+                        shift, zmean, zsig, outer = zm - zmean, zm, zs, outer_w
                 if (recomb == "gauss" or coulomb) and mq >= 1:
-                    tail = self._tail_sums(mq, sigma, kw, gw, lnpm, zmean, recomb == "gauss", coulomb)
+                    tail = self._tail_sums(mq, sigma, kw, gw, zmean, recomb == "gauss", coulomb, *outer)
             nodes, weights = np.array([zmean]), np.array([1.0])
         gam, lam, auto = self._averages(nodes, weights, discrete)
         out = dict(Zstar=Zs, discrete=discrete, Zmean=zmean, Zsigma=zsig, Gamma=gam, Lambda=lam,

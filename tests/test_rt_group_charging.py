@@ -200,7 +200,8 @@ def test_a_wide_positive_grains_tail_carries_its_coulomb_factors_and_recombinati
     """A 38 nm graphite grain in diffuse gas (G0 0.3, T 300 K, n_e 0.03): its P(Z) is wide and positive, and
     alpha and D(+j) come from its tail toward Z = 0 (_tail_sums, RAMSES calima/charge-lg5). There the Gaussian of
     <Z>, sigma puts D(+1) 20 times too high and its recombination estimate 300 times too low; the tail's are
-    within a few per cent of the exact P(Z)'s (D within 5 %: the tail is normalised by _wide_moments' P(m))."""
+    within a few per cent of the exact P(Z)'s (D within 5 %: the tail's model of P(Z) is normalised over its own bulk,
+    RAMSES PR #90's review fix E)."""
     from pycalima.models.dust_charge import coulomb_focusing as cf
     from pycalima.models.dust_charge import rt_group_charging as rg
 
@@ -220,6 +221,54 @@ def test_a_wide_positive_grains_tail_carries_its_coulomb_factors_and_recombinati
     a_exact = gt.solve(N, C, T, ne, ions, recomb="exact")["alpha_rec"]
     np.testing.assert_allclose(r["alpha_rec"], a_exact, rtol=0.02)
     assert np.all(np.exp(gt._recombination_gauss(r["Zstar"], r["Zsigma"])) < 0.01 * a_exact)
+
+
+def _small_graphite(a):
+    """A sub-nm graphite grain's table under the 4 groups below 13.6 eV (few allowed charges)."""
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    L0, L1 = (0.1, 1.0, 5.6, 11.2), (1.0, 5.6, 11.2, 13.6)
+    return rg.build_bin_table("graphite", a, L0, L1, U=rg.u_grid(n=241), Ts=np.geomspace(3e3, 3e6, 13),
+                              T_hot=np.geomspace(1e3, 1e9, 13), label=f"graphite_{a:g}")
+
+
+def test_lattice_takes_the_full_solve_on_bins_with_fewer_than_five_charges():
+    """LG5's window is 5 charges: a 3.5 A grain under a 13.6 eV field has 4 (-1 .. 2), and solve(lattice=True) takes
+    the full solve for it, as RAMSES's dust_interface does (rtgroups_lg_fits, PR #90 review fix A)."""
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    tab = _small_graphite(3.5e-8)
+    gt = rg.GroupChargingTable(tab)
+    assert tab["Zmax"] - tab["Zmin"] + 1 == 4 and not gt.lattice_fits()
+    N, egy, _ = _bb_cell(3e4, 1e3, tab["L0"], tab["L1"])
+    gt.set_group_energies(egy)
+    full = gt.solve(N, C, 100.0, 1e-2, [(1e-2, 1.0, M_P)], recomb="gauss", coulomb=True)
+    lat = gt.solve(N, C, 100.0, 1e-2, [(1e-2, 1.0, M_P)], recomb="gauss", coulomb=True, lattice=True)
+    assert "lg_window" not in lat
+    for k in ("Zmean", "Zsigma", "Gamma", "Lambda", "Zstar"):
+        assert lat[k] == full[k], k
+
+
+def test_lattice_mode_at_the_top_charge_stays_in_the_bins_charges():
+    """A 4.5 A grain (charges -1 .. 3) in an intense field with few electrons: g > 0 up to the last charge, so the
+    mode of P(Z) is Zmax. LG5's bracket stops there (it read a charge beyond the bin before PR #90's review fix A),
+    and with all five charges in its window it is the full solve's P(Z)."""
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    tab = _small_graphite(4.5e-8)
+    gt = rg.GroupChargingTable(tab)
+    assert gt.lattice_fits()
+    N, egy, _ = _bb_cell(3e4, 1e5, tab["L0"], tab["L1"])
+    gt.set_group_energies(egy)
+    ne = 1e-4
+    gt._set_cell(N, C, 100.0, ne, [(ne, 1.0, M_P)], 0.0)
+    assert gt._lg_mode(2.5) == tab["Zmax"]
+    full = gt.solve(N, C, 100.0, ne, [(ne, 1.0, M_P)], recomb="gauss", Z_guess=2.5)
+    lat = gt.solve(N, C, 100.0, ne, [(ne, 1.0, M_P)], recomb="gauss", Z_guess=2.5, lattice=True)
+    assert lat["discrete"] and tab["Zmin"] <= lat["Zmean"] <= tab["Zmax"]
+    assert tab["Zmin"] <= lat["Zstar"] <= tab["Zmax"] - 1.0
+    for k in ("Zmean", "Zsigma", "Gamma"):
+        assert lat[k] == pytest.approx(full[k], rel=1e-10, abs=1e-12), k
 
 
 @pytest.mark.parametrize("scale, ne, T, window, discrete, tol_Z, tol", [
