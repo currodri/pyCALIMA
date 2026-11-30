@@ -40,11 +40,15 @@ MMP83_BREAK_EV = 5.04
 
 @dataclass(frozen=True, eq=False)
 class RadiationField:
-    """Photon flux F(E) [photons cm^-2 s^-1 eV^-1] on ``energy_ev``."""
+    """Photon flux F(E) [photons cm^-2 s^-1 eV^-1] on ``energy_ev``.
+
+    ``parts``: ((RadiationField, w), ...) when the field is the sum of w x each of them (``population._unit_field``,
+    "sum"). Its ``flux_on``, and so every rate in it, is then the sum of the parts' (``flux_on``)."""
 
     energy_ev: np.ndarray = field(repr=False)
     photon_flux: np.ndarray = field(repr=False)
     name: str = ""
+    parts: tuple = field(default=(), repr=False)
 
     def __post_init__(self):
         E = np.asarray(self.energy_ev, dtype=float)
@@ -69,8 +73,9 @@ class RadiationField:
 
     def scaled(self, g0: float) -> "RadiationField":
         """The same spectral shape with Habing G0 = ``g0`` (``intensity`` = g0 for a field with no far UV)."""
-        return RadiationField(self.energy_ev, self.photon_flux * (g0 / self.intensity()),
-                              f"{self.name} (G0={g0:g})")
+        k = g0 / self.intensity()
+        return RadiationField(self.energy_ev, self.photon_flux * k, f"{self.name} (G0={g0:g})",
+                              tuple((f, w * k) for f, w in self.parts))
 
     def flux_at(self, energy_ev) -> np.ndarray:
         """F at arbitrary energies: log-linear interpolation, zero outside."""
@@ -92,7 +97,15 @@ class RadiationField:
         Before 2026-11-29 the trapezoid took the field to fall linearly to zero across the cell beyond. That counted
         half a cell too many photons at each band edge: +0.06-1.2 % of an RT group's photons in the far UV, +4-6 % at
         15.2-24.59 eV, whose 15.2 eV node has a 0.32 eV cell below it. Exact for a flat field; a field's interior is
-        unchanged."""
+        unchanged.
+
+        A summed field (``parts``) takes the sum of its parts' w x ``flux_on``: two parts that abut each keep their own
+        half cell at the node they share, so its rates (linear in F) are the sums of its parts'. From PR #41 to the
+        summed-field fix (both 2026-11-29) it took the rule above on its own spectrum, which holds the mean of the two
+        sides there, under the whole node's weight: wrong where the two cells differ, -1.8 % of the photons of two
+        nu^-1 groups that meet at 15.2 eV (cells of 0.32 and 0.02 eV), +1.6 % for nu^-12 ones."""
+        if self.parts:
+            return sum(w * f.flux_on(energy_ev) for f, w in self.parts)
         E = np.asarray(energy_ev, dtype=float)
         F = self.flux_at(E)
         if E.ndim != 1 or E.size < 2:
