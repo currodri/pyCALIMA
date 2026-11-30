@@ -2404,6 +2404,38 @@ def test_a_band_below_the_intact_threshold_still_ionises_the_super_h_neutral():
     assert not np.any(a[0]) and np.all(pop.valence_ionisation_rates(("draine",))[0][i] > 0.0)
 
 
+def test_a_shifted_yield_is_zero_below_its_threshold_and_the_law_above():
+    """``_shifted_yield``: a state's yield with its threshold shifted by d (the joint chain's N_H) is exactly zero below
+    thr + d and Jochims+96 at thr + d above it, for d of either sign, on E_PH and on a fine grid. Where the intact
+    threshold lies in a coarse cell of E_PH (13.600001-13.91 eV) and d < 0, the intact yield interpolated at E - d (the
+    callers' until 2026-11-30) is non-zero below thr + d, so a field cut at 13.6 eV ionised the state (C196H38 at +5);
+    the shifted yield is zero there, and so is its rate."""
+    from pycalima.pahchem import photo
+
+    mol, = _v400_parents(("C24H12 (18)",))
+    pop = _joint([mol])
+    own, p = pop.library[0], pop.p
+    for z in (0, 1):                                     # N_C 24: Jochims for both (no Wenzel, no Coulomb window)
+        thr = float(population.state_threshold(own, z))
+        for d in (0.3, -0.312):
+            for E in (population.E_PH, np.linspace(thr - 1.0, thr + 3.0, 40001)):
+                y = population._shifted_yield(own, z, p, d, E)
+                lab = E < population.Y_UNITY_EV - 1.0
+                assert np.all(y[E < thr + d] == 0.0) and np.all(y[E > thr + d + 1e-9] > 0.0)
+                np.testing.assert_allclose(y[lab], photo.yield_jochims1996(E[lab], thr + d), rtol=0.0, atol=1e-14)
+    # the C196H38 case: a +2 whose intact threshold is 13.731 eV, shifted by -0.086 eV, under Draine's field (to 13.6 eV)
+    z, d = 2, -0.086
+    cell = population.shift_thresholds([own], {z: 13.731 - float(population.state_threshold(own, z))})[0]
+    E = population.E_PH
+    assert not np.any((E > 13.600001) & (E < 13.731))                       # inside E_PH's 13.600001-13.91 eV cell
+    y = population._shifted_yield(cell, z, p, d)
+    interp = np.interp(E - d, E, population._yield(cell, z, p), left=0.0, right=1.0)
+    assert np.all(y[E < 13.731 + d] == 0.0) and interp[E == 13.6][0] > 0.0
+    sigma = photo.sigma_uv(cell.nc, z, E, p.uv_cross_section)
+    field1 = population._unit_field(("draine",))
+    assert photo.ionisation_rate(field1, sigma, y, E) == 0.0 < photo.ionisation_rate(field1, sigma, interp, E)
+
+
 def test_population_calibrates_the_pahdb_v400_thresholds_by_default():
     """``Params.threshold_calibration``: "measured" (the default) adds CALIBRATED_SHIFTS to the PAHdb v4.00 molecules
     the caller has not shifted, on copies; "none" keeps the DFT thresholds. A molecule the caller shifted (a scan) and

@@ -466,6 +466,20 @@ def _yield(mol, z, params=Params(), energy_ev=E_PH):
     return _coulomb_escape(mol, z, params, E, np.where(E >= max(Y_UNITY_EV, threshold), 1.0, np.where(E < threshold, 0.0, y)))
 
 
+def _shifted_yield(mol, z, params, shift, energy_ev=E_PH):
+    """``_yield`` of charge z >= 0 on ``energy_ev`` with its threshold raised by ``shift`` [eV] (the joint chain's N_H,
+    ``Population._threshold_shift``): the yield law moved rigidly, Y(E - shift), evaluated at E - shift itself, so that it
+    is zero below the shifted threshold exactly. For Jochims+96 it is the law at the shifted threshold; Wenzel+20's
+    breakpoints, Y_UNITY_EV and the Coulomb window move with it. The anion takes the molecule with that EA instead
+    (``_with_ea``).
+
+    Until 2026-11-30 the callers interpolated the intact yield tabulated on E_PH at E - shift. Across a coarse cell of
+    E_PH that spread the yield below the shifted threshold: from 13.514 eV instead of 13.645 for C196H38 (6418) at +5,
+    whose intact threshold lies in the 13.600001-13.91 eV cell, so a field cut at 13.6 eV ionised it
+    (CALIMA_GSD_dev studies/pah_lean_20261127, "P0 rebuild")."""
+    return _yield(mol, z, params, energy_ev=np.asarray(energy_ev, dtype=float) - shift)
+
+
 #: ionisation energy of atomic H [eV]: proton emission costs the H loss plus IE(H) less the ion's IP(z - 1 -> z)
 IE_H_EV = 13.598
 
@@ -1111,8 +1125,8 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
     ``shift`` [eV] raises the state's threshold, at each photon energy, as the joint chain raises it at an N_H
     (``Population._threshold_shift``; ``Population._pe_state`` the same for the photoelectrons):
 
-    - Z >= 0: the yield moved rigidly, Y(E - shift), and the electron's share read on the neutral's IP raised by
-      ``ref_shift``;
+    - Z >= 0: the yield moved rigidly, Y(E - shift) (``_shifted_yield``: zero below the shifted threshold exactly), and
+      the electron's share read on the neutral's IP raised by ``ref_shift``;
     - the anion: the molecule with that EA (``_with_ea``).
 
     The internal energy is left over the shifted threshold, and the double ionisation keeps the intact thresholds."""
@@ -1127,7 +1141,7 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
         y = _yield(c, z, params)
         thr = float(state_threshold(c, z))
         if z >= 0 and shift != 0.0:
-            y = np.interp(E_PH - shift, E_PH, y, left=0.0, right=y[-1])
+            y = _shifted_yield(mol, z, params, shift)
             thr += shift
         rate = valence_sigma(c, z, params, shape) * y * field1.flux_on(E_PH) * _trapezoid_weights(E_PH)
         if z >= 0:
@@ -3808,17 +3822,18 @@ class Population:
     def _pe_state(self, mol, z, shape, partition, shift=0.0, ref_shift=0.0):
         """(G, A) [eV s^-1 at G0 = 1] of charge z of ``mol``: ``_pe_stack``'s photoelectron power of the valence electrons
         and absorbed power on E_PH (the C 1s part is ``_kshell_stack``'s), its threshold z raised by ``shift`` [eV] (the
-        joint chain's N_H, ``_threshold_shift``). Z >= 0: the yield moved rigidly, as ``_threshold_factors`` moves it,
-        and the electron the excess over the shifted threshold, the measured shares read against the neutral's IP
-        raised by ``ref_shift`` (``Params.photoelectron_reference`` "neutral"); the double ionisation keeps the intact
-        thresholds, as the joint chain keeps its rate. The anion: the molecule with that EA (``_with_ea``)."""
+        joint chain's N_H, ``_threshold_shift``). Z >= 0: the yield moved rigidly (``_shifted_yield``), as
+        ``_threshold_factors`` moves it, and the electron the excess over the shifted threshold, the measured shares read
+        against the neutral's IP raised by ``ref_shift`` (``Params.photoelectron_reference`` "neutral"); the double
+        ionisation keeps the intact thresholds, as the joint chain keeps its rate. The anion: the molecule with that EA
+        (``_with_ea``)."""
         field1 = _unit_field(shape)
         c = _with_ea(mol, shift) if z == -1 and shift != 0.0 else mol
         A = field1.photon_rate(state_sigma(c, z, self.p) * E_PH, E_PH)
         sigma = self._valence_sigma(c, z, shape)                 # the C 1s electrons are added by _pe_stack
         y = _yield(c, z, self.p)
         if z >= 0 and (shift != 0.0 or ref_shift != 0.0):
-            y = np.interp(E_PH - shift, E_PH, y, left=0.0, right=y[-1])
+            y = _shifted_yield(mol, z, self.p, shift)
             ref = photoelectron_reference(mol, self.p)
             ek = photo.photoelectron_energy(E_PH, state_threshold(mol, z) + shift, partition,
                                             reference_ev=None if ref is None else ref + ref_shift)[0]
@@ -4443,8 +4458,10 @@ class Population:
           2026-11-25 those states took r = 1 times the intact state's zero (GSD restart note: "an absolute accessor is
           needed").
 
-        - Z >= 0: the intact state's yield on E_PH moved rigidly (its yield at E - shift), with the same sigma and field
-          (exact for the threshold laws, Jochims and Wenzel).
+        - Z >= 0: the intact state's yield moved rigidly (``_shifted_yield``, its yield law at E - shift: zero below the
+          shifted threshold exactly), with the same sigma and field. Until 2026-11-30 the intact yield on E_PH was
+          interpolated at E - shift, which across E_PH's 13.6-13.91 eV cell ionised states whose shifted threshold lies
+          above a 13.6 eV cut (C196H38 at +5 from 13.514 eV, not 13.645).
         - The anion: ``_yield`` (the statistical detachment) and sigma (WD01's photodetachment part) of the molecule with
           that EA (``_with_ea``). Its valence-detachment threshold follows the shifted EA only where the EA is the higher
           (``anion_valence_threshold``); the IPs it is otherwise drawn from keep the intact molecule's."""
@@ -4464,8 +4481,11 @@ class Population:
                     y = _yield(mol, z, self.p)
                     base = photo.ionisation_rate(field1, sigma, y, E_PH)
                     if z >= 0:
-                        k = np.array([photo.ionisation_rate(field1, sigma, np.interp(E_PH - dd, E_PH, y, left=0.0,
-                                                                                     right=y[-1]), E_PH) for dd in d])
+                        memo = {}
+                        for dd in d:
+                            if dd not in memo:
+                                memo[dd] = photo.ionisation_rate(field1, sigma, _shifted_yield(mol, z, self.p, dd), E_PH)
+                        k = np.array([memo[dd] for dd in d])
                     else:
                         memo = {0.0: base}
                         for dd in d:
