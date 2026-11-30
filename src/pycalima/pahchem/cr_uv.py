@@ -88,12 +88,15 @@ def dust_absorption_per_h(energy_ev) -> np.ndarray:
 @lru_cache(maxsize=None)
 def signature(source: str = "heays17") -> str:
     """A key of everything ``field`` reads for ``source``: FIELD_VERSION, the source's spectrum and the dust table, so
-    that the population's cached bases of the "cr_uv" shape change with them."""
+    that the population's cached bases of the "cr_uv" shape change with them. Hashed as every pahchem key is
+    (``population._feed``), the same on every machine."""
     import hashlib
+
+    from pycalima.pahchem.population import _feed
 
     h = hashlib.sha1(f"cr_uv{FIELD_VERSION}:{source}".encode())
     for a in (*SOURCES[source](), *_dust_table()):
-        h.update(np.ascontiguousarray(a, dtype=float).tobytes())
+        _feed(h, np.asarray(a, dtype=float))
     return h.hexdigest()[:16]
 
 

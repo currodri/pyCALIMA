@@ -1084,6 +1084,22 @@ def test_stripped_species_keeps_3n_minus_6_and_removes_ch_modes(pah_states):
     assert sp.stripped(10).n_modes == 3 * 64 - 6
 
 
+def test_stripped_species_breaks_ties_by_mode_order(pah_states):
+    """Among equally intense modes (a symmetric molecule's IR-inactive ones) ``stripped`` drops the first in mode order,
+    so the choice is the same on every machine. NumPy's default sort is not stable and broke such ties by its CPU's SIMD
+    kernel: the laptop and megatron dropped different modes of coronene and circumcoronene."""
+    for name in ("C24H12_0", "C54H18_0"):
+        sp = PAHSpecies.from_states_file(pah_states / f"{name}.dat")
+        f, a = np.asarray(sp.freqs_cm, float), np.asarray(sp.einstein_a, float)
+        for n in (1, 2, 3):
+            keep = np.ones(f.size, bool)
+            for lo, hi in ((2900.0, 3200.0), (1050.0, 1350.0), (700.0, 950.0)):
+                cand = np.nonzero(keep & (f >= lo) & (f < hi))[0]
+                assert np.unique(a[cand]).size < cand.size                      # ties to break
+                keep[cand[np.lexsort((cand, a[cand]))[:n]]] = False             # by intensity, then mode order
+            np.testing.assert_array_equal(sp.stripped(sp.nh - n).freqs_cm, f[keep])
+
+
 @pytest.mark.parametrize("parent, dehydrogenated", [("C96H24_0", "C96H23_0"), ("C96H24_0", "C96H22_0"),
                                                     ("C54H18_1", "C54H17_1")])
 def test_stripped_modes_cool_as_pahdb_dehydrogenated_species(pah_states, parent, dehydrogenated):

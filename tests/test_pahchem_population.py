@@ -1370,21 +1370,62 @@ def test_basis_disk_cache_round_trips(tmp_path):
     assert second.intact_fraction(mol2, env) == first.intact_fraction(mol, env)
 
 
-def test_basis_stored_under_its_legacy_key_is_found_not_rebuilt(tmp_path, monkeypatch):
-    mol = next(m for m in population.library_m20(_ascii()) if m.name == "C54H18 (37)")
-    env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
-    first = population.Population([mol], WINDOWS, cache_dir=tmp_path)
-    F1, _ = first.band_fluxes(env)
-    own = first.library[0]                      # its ladder, to the cold limit
-    live = first._live_charges(own, population.field_shape(env))
-    for z in live:                              # move each file to the key the previous version gave it
-        inp = population._basis_inputs(own, z, population.field_shape(env), first.de_cm, first.e_max_cm, first.p)
-        (tmp_path / f"{population._basis_key(inp)}.npz").rename(tmp_path / f"{population._basis_key(inp, legacy=True)}.npz")
-    monkeypatch.setattr(population, "_build", lambda inp: pytest.fail("rebuilt a stored basis"))
-    mol2 = next(m for m in population.library_m20(_ascii()) if m.name == "C54H18 (37)")
-    F2, _ = population.Population([mol2], WINDOWS, cache_dir=tmp_path).band_fluxes(env)
-    assert np.array_equal(F1, F2)
-    assert len(list(tmp_path.glob("*.npz"))) == 2 * len(live)           # new keys linked to the old files
+def _ulp(v, direction):
+    """``v`` with every float (arrays, scalars, inside tuples and dicts) moved by one ulp towards ``direction``."""
+    if isinstance(v, np.ndarray) and v.dtype.kind == "f":
+        return np.nextafter(v, direction)
+    if isinstance(v, (float, np.floating)):
+        return float(np.nextafter(v, direction))
+    if isinstance(v, tuple):
+        return tuple(_ulp(u, direction) for u in v)
+    if isinstance(v, dict):
+        return {k: _ulp(u, direction) for k, u in v.items()}
+    return v
+
+
+def test_cache_keys_hold_under_one_ulp_changes_of_their_grids_and_inputs(monkeypatch):
+    """Every disk key (bases, bare and super-H tables, deposit responses, escape tables, cosmic-ray and hot-gas passages)
+    is the same when each float of its grids (E_PH, E_DEP, the G0 nodes, HEAT_NODES_EV, ESCAPE_T_GRID, REC_KE_NODES_EV,
+    ``impact.w_grid``) and of its inputs moves by one ulp, as np.geomspace's grids do between machines (``_feed``), and
+    changes when a grid or a threshold moves by 1e-6 of itself."""
+    from dataclasses import replace
+
+    from pycalima.pahchem import impact
+
+    mol, = _v400_parents(("C24H12 (18)",))
+    pop = _joint([mol])
+    own, p, shape = pop.library[0], pop.p, ("kurucz", 40000)
+    d = (pop._threshold_shift(own, own.nh + 2, 1), pop._threshold_shift(own, own.nh + 2, 0))
+    grids = ("E_PH", "E_DEP", "K_H_G0_GRID", "HEAT_NODES_EV", "ESCAPE_T_GRID", "REC_KE_NODES_EV")
+    w_grid = impact.w_grid
+
+    def inputs(m):
+        a = (pop.de_cm, pop.e_max_cm, p)
+        return ([population._basis_inputs(m, 1, shape, *a), population._bare_inputs(m, 1, shape, *a),
+                 population._superh_inputs(m, 1, shape, *a)],
+                [population._response_inputs(m, 2, *a, w) for w in ("rec", ("ion", shape), ("ion", shape, *d))])
+
+    def keys(tables, responses, m):
+        return ([f(t) for f, t in zip((population._basis_key, population._bare_key, population._superh_key), tables,
+                                      strict=True)]
+                + [population._response_key(r) for r in responses]
+                + [population._escape_key(m, 2, p), population._cr_key(m, 1, p, "L"), population._hot_key(m, 1, p, 1e6, None)])
+
+    tables, responses = inputs(own)
+    ref = keys(tables, responses, own)
+    assert len(set(ref)) == len(ref)
+    for direction in (np.inf, -np.inf):
+        with monkeypatch.context() as mp:
+            for g in grids:
+                mp.setattr(population, g, np.nextafter(getattr(population, g), direction))
+            mp.setattr(impact, "w_grid", lambda *a, to=direction, **k: np.nextafter(w_grid(*a, **k), to))
+            moved = replace(own, ionisation_ev=_ulp(own.ionisation_ev, direction), _cache={})
+            assert keys(_ulp(tables, direction), _ulp(responses, direction), moved) == ref
+    with monkeypatch.context() as mp:
+        mp.setattr(population, "E_PH", population.E_PH * (1.0 + 1e-6))
+        assert population._basis_key(tables[0]) != ref[0]
+    moved = replace(own, ionisation_ev={z: v * (1.0 + 1e-6) for z, v in own.ionisation_ev.items()}, _cache={})
+    assert population._escape_key(moved, 2, p) != ref[-3]
 
 
 def test_populations_without_a_cache_share_their_bases():
@@ -2402,6 +2443,71 @@ def test_a_band_below_the_intact_threshold_still_ionises_the_super_h_neutral():
     assert ion[zi, nh0] == 0.0 < ion[zi, nh0 + 1] == pytest.approx(env.g0 * k[i, nh0 + 1], rel=1e-12)
     r, a = pop._threshold_factors(("draine",))
     assert not np.any(a[0]) and np.all(pop.valence_ionisation_rates(("draine",))[0][i] > 0.0)
+
+
+def test_a_shifted_yield_is_zero_below_its_threshold_and_the_law_above():
+    """``_shifted_yield``: a state's yield with its threshold shifted by d (the joint chain's N_H) is exactly zero below
+    thr + d and Jochims+96 at thr + d above it, for d of either sign, on E_PH and on a fine grid. Where the intact
+    threshold lies in a coarse cell of E_PH (13.600001-13.91 eV) and d < 0, the intact yield interpolated at E - d (the
+    callers' until 2026-11-30) is non-zero below thr + d, so a field cut at 13.6 eV ionised the state (C196H38 at +5);
+    the shifted yield is zero there, and so is its rate."""
+    from pycalima.pahchem import photo
+
+    mol, = _v400_parents(("C24H12 (18)",))
+    pop = _joint([mol])
+    own, p = pop.library[0], pop.p
+    for z in (0, 1):                                     # N_C 24: Jochims for both (no Wenzel, no Coulomb window)
+        thr = float(population.state_threshold(own, z))
+        for d in (0.3, -0.312):
+            for E in (population.E_PH, np.linspace(thr - 1.0, thr + 3.0, 40001)):
+                y = population._shifted_yield(own, z, p, d, E)
+                lab = E < population.Y_UNITY_EV - 1.0
+                assert np.all(y[E < thr + d] == 0.0) and np.all(y[E > thr + d + 1e-9] > 0.0)
+                np.testing.assert_allclose(y[lab], photo.yield_jochims1996(E[lab], thr + d), rtol=0.0, atol=1e-14)
+    # the C196H38 case: a +2 whose intact threshold is 13.731 eV, shifted by -0.086 eV, under Draine's field (to 13.6 eV)
+    z, d = 2, -0.086
+    cell = population.shift_thresholds([own], {z: 13.731 - float(population.state_threshold(own, z))})[0]
+    E = population.E_PH
+    assert not np.any((E > 13.600001) & (E < 13.731))                       # inside E_PH's 13.600001-13.91 eV cell
+    y = population._shifted_yield(cell, z, p, d)
+    interp = np.interp(E - d, E, population._yield(cell, z, p), left=0.0, right=1.0)
+    assert np.all(y[E < 13.731 + d] == 0.0) and interp[E == 13.6][0] > 0.0
+    sigma = photo.sigma_uv(cell.nc, z, E, p.uv_cross_section)
+    field1 = population._unit_field(("draine",))
+    assert photo.ionisation_rate(field1, sigma, y, E) == 0.0 < photo.ionisation_rate(field1, sigma, interp, E)
+
+
+def test_a_step_out_of_the_live_top_extends_the_live_set_and_books_no_explosion():
+    """In a field band below the intact cation's IP(+1) but above the lowest of its shifted ones (C24H12 at N_H0+2, 0.31
+    eV lower), the joint chain's +1 ionises at those N_H, so +2 is live (``_live``) and their ionisations land on it;
+    +2 ionises at no N_H there (IP(+2) ~ 15 eV), so nothing leaves the chain: no Coulomb explosion. Until 2026-11-30 +2
+    was not live (the intact thresholds alone decided) and each of those steps was booked as an explosion of the whole
+    molecule. The charge-averaged chain, which has no shifts, keeps its live set."""
+    from pycalima.pahchem.baseline import Environment
+
+    mol, = _v400_parents(("C24H12 (18)",))
+    pop = _joint([mol])
+    own, i1 = pop.library[0], 1 - pop.zmin
+    nn = own.nh + pop.p.superh_levels + 1
+    d = np.array([pop._threshold_shift(own, m, 1) for m in range(nn)])
+    ip1 = float(population.state_threshold(own, 1))
+    e_cut = ip1 + 0.5 * d.min()                                                  # between the two IP(+1)s
+    assert d.min() < -0.3
+    env = Environment("band", 10.0, 1e2, 1.4e-2, 100.0, None, field_powerlaw=1.0, field_e_min_ev=1.0,
+                      field_e_max_ev=e_cut)
+    shape = population.field_shape(env)
+    assert pop._live_charges(own, shape) == (-1, 0, 1, 2)
+    averaged = population.Population([mol], WINDOWS)
+    assert averaged._live_charges(averaged.library[0], shape) == (-1, 0, 1)
+    k = pop.valence_ionisation_rates(shape)[0]
+    reach = ip1 + d < e_cut
+    assert np.all(k[i1, ~reach] == 0.0) and np.all(k[i1, reach] > 0.0) and not np.any(k[i1 + 1])
+    net, = pop.joint_networks(env)
+    up = sum(q.rate for q in net.processes if q.name.startswith(("ionisation (dZ +1)", "deposit dZ +1")))
+    assert up[list(net.charges).index(1), reach] == pytest.approx(env.g0 * k[i1, reach], rel=1e-12)
+    assert pop.chain_overflow(env)[0] == 0.0
+    (zs, F), = pop.joint_fractions(env)
+    assert zs[-1] == 2 and F[-1].sum() > 0.0 and F.sum() == pytest.approx(1.0, abs=1e-12)
 
 
 def test_population_calibrates_the_pahdb_v400_thresholds_by_default():
