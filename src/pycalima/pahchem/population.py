@@ -1776,18 +1776,21 @@ def _shape_salt(shape):
     return f"sum{SUM_FIELD_VERSION}".encode() if shape[0] == "sum" else b""
 
 
-#: mantissa bits of the floats the cache keys hash (``_feed``): rounded to 2^-KEY_BITS ~ 2e-10 relative (~10 significant
-#: digits), far below any change of a grid or an input that matters, far above the last bits libm leaves different
-#: between machines
-KEY_BITS = 32
+#: the resolution of the floats the cache keys hash (``_feed``): each to 2^-KEY_BITS of itself (~2e-10, ~10 significant
+#: digits), and an array's to 2^-KEY_FLOOR_BITS of its largest magnitude (~1e-12), so that the near-zero values a
+#: difference leaves (an anion's internal energy E - EA - <E_k> ~ 1e-9 eV, known to the ulps of E) do not decide it. Far
+#: below any change of a grid or an input that matters, far above the last bits libm leaves different between machines
+KEY_BITS, KEY_FLOOR_BITS = 32, 40
 
 
 def _key_floats(v):
-    """``v`` (floats) rounded to KEY_BITS mantissa bits, as little-endian float64: exact on every IEEE machine (frexp,
-    rint and ldexp do not round); subnormals and -0.0 as 0.0."""
+    """``v`` (floats) rounded to KEY_BITS bits of each value and KEY_FLOOR_BITS of the largest, as little-endian float64:
+    exact on every IEEE machine (frexp, rint and ldexp by powers of two do not round); subnormals and -0.0 as 0.0."""
     x = np.asarray(v, dtype=float)
-    m, e = np.frexp(np.where(np.abs(x) < np.finfo(float).tiny, 0.0, x))
-    return np.ascontiguousarray(np.ldexp(np.rint(np.ldexp(m, KEY_BITS)), e - KEY_BITS), dtype="<f8")
+    x = np.where(np.abs(x) < np.finfo(float).tiny, 0.0, x)
+    top = int(np.frexp(np.max(np.abs(x), initial=0.0))[1])
+    step = np.maximum(np.frexp(x)[1] - KEY_BITS, top - KEY_FLOOR_BITS)
+    return np.ascontiguousarray(np.ldexp(np.rint(np.ldexp(x, -step)), step) + 0.0, dtype="<f8")
 
 
 def _feed(h, v):
