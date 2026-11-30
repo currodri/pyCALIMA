@@ -1370,21 +1370,62 @@ def test_basis_disk_cache_round_trips(tmp_path):
     assert second.intact_fraction(mol2, env) == first.intact_fraction(mol, env)
 
 
-def test_basis_stored_under_its_legacy_key_is_found_not_rebuilt(tmp_path, monkeypatch):
-    mol = next(m for m in population.library_m20(_ascii()) if m.name == "C54H18 (37)")
-    env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
-    first = population.Population([mol], WINDOWS, cache_dir=tmp_path)
-    F1, _ = first.band_fluxes(env)
-    own = first.library[0]                      # its ladder, to the cold limit
-    live = first._live_charges(own, population.field_shape(env))
-    for z in live:                              # move each file to the key the previous version gave it
-        inp = population._basis_inputs(own, z, population.field_shape(env), first.de_cm, first.e_max_cm, first.p)
-        (tmp_path / f"{population._basis_key(inp)}.npz").rename(tmp_path / f"{population._basis_key(inp, legacy=True)}.npz")
-    monkeypatch.setattr(population, "_build", lambda inp: pytest.fail("rebuilt a stored basis"))
-    mol2 = next(m for m in population.library_m20(_ascii()) if m.name == "C54H18 (37)")
-    F2, _ = population.Population([mol2], WINDOWS, cache_dir=tmp_path).band_fluxes(env)
-    assert np.array_equal(F1, F2)
-    assert len(list(tmp_path.glob("*.npz"))) == 2 * len(live)           # new keys linked to the old files
+def _ulp(v, direction):
+    """``v`` with every float (arrays, scalars, inside tuples and dicts) moved by one ulp towards ``direction``."""
+    if isinstance(v, np.ndarray) and v.dtype.kind == "f":
+        return np.nextafter(v, direction)
+    if isinstance(v, (float, np.floating)):
+        return float(np.nextafter(v, direction))
+    if isinstance(v, tuple):
+        return tuple(_ulp(u, direction) for u in v)
+    if isinstance(v, dict):
+        return {k: _ulp(u, direction) for k, u in v.items()}
+    return v
+
+
+def test_cache_keys_hold_under_one_ulp_changes_of_their_grids_and_inputs(monkeypatch):
+    """Every disk key (bases, bare and super-H tables, deposit responses, escape tables, cosmic-ray and hot-gas passages)
+    is the same when each float of its grids (E_PH, E_DEP, the G0 nodes, HEAT_NODES_EV, ESCAPE_T_GRID, REC_KE_NODES_EV,
+    ``impact.w_grid``) and of its inputs moves by one ulp, as np.geomspace's grids do between machines (``_feed``), and
+    changes when a grid or a threshold moves by 1e-6 of itself."""
+    from dataclasses import replace
+
+    from pycalima.pahchem import impact
+
+    mol, = _v400_parents(("C24H12 (18)",))
+    pop = _joint([mol])
+    own, p, shape = pop.library[0], pop.p, ("kurucz", 40000)
+    d = (pop._threshold_shift(own, own.nh + 2, 1), pop._threshold_shift(own, own.nh + 2, 0))
+    grids = ("E_PH", "E_DEP", "K_H_G0_GRID", "HEAT_NODES_EV", "ESCAPE_T_GRID", "REC_KE_NODES_EV")
+    w_grid = impact.w_grid
+
+    def inputs(m):
+        a = (pop.de_cm, pop.e_max_cm, p)
+        return ([population._basis_inputs(m, 1, shape, *a), population._bare_inputs(m, 1, shape, *a),
+                 population._superh_inputs(m, 1, shape, *a)],
+                [population._response_inputs(m, 2, *a, w) for w in ("rec", ("ion", shape), ("ion", shape, *d))])
+
+    def keys(tables, responses, m):
+        return ([f(t) for f, t in zip((population._basis_key, population._bare_key, population._superh_key), tables,
+                                      strict=True)]
+                + [population._response_key(r) for r in responses]
+                + [population._escape_key(m, 2, p), population._cr_key(m, 1, p, "L"), population._hot_key(m, 1, p, 1e6, None)])
+
+    tables, responses = inputs(own)
+    ref = keys(tables, responses, own)
+    assert len(set(ref)) == len(ref)
+    for direction in (np.inf, -np.inf):
+        with monkeypatch.context() as mp:
+            for g in grids:
+                mp.setattr(population, g, np.nextafter(getattr(population, g), direction))
+            mp.setattr(impact, "w_grid", lambda *a, to=direction, **k: np.nextafter(w_grid(*a, **k), to))
+            moved = replace(own, ionisation_ev=_ulp(own.ionisation_ev, direction), _cache={})
+            assert keys(_ulp(tables, direction), _ulp(responses, direction), moved) == ref
+    with monkeypatch.context() as mp:
+        mp.setattr(population, "E_PH", population.E_PH * (1.0 + 1e-6))
+        assert population._basis_key(tables[0]) != ref[0]
+    moved = replace(own, ionisation_ev={z: v * (1.0 + 1e-6) for z, v in own.ionisation_ev.items()}, _cache={})
+    assert population._escape_key(moved, 2, p) != ref[-3]
 
 
 def test_populations_without_a_cache_share_their_bases():

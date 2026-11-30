@@ -587,8 +587,9 @@ ESCAPE_DE, ESCAPE_DZ_MAX = 0.5, 12
 #: the probability an outcome may leave the grids (E* above the top heat node, more charges than followed) before it is
 #: an error: none is dropped silently
 ESCAPE_BEYOND_TOL = 1e-4
-#: bump when ``escape_table`` or the electron collisions of ``impact`` change, so stored tables are rebuilt
-ESCAPE_VERSION = 1
+#: bump when ``escape_table`` or the electron collisions of ``impact`` change, so stored tables are rebuilt (2,
+#: 2026-11-30: the portable keys of ``_feed``; the tables are unchanged)
+ESCAPE_VERSION = 2
 
 #: ``escape_table`` and ``deposit_response`` results of this process, keyed by what they depend on, so that every
 #: Population shares them (populations differing only in other parameters, the tests, the checks' on/off pairs)
@@ -845,8 +846,8 @@ def kshell_rates(mol, z, params, field1):
 #: the charges a passage may add that are followed, and the E* grid of ``impact.passage_outcomes`` [eV]
 CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 512.0
 #: bump when ``cr_passages`` changes, so stored passages are rebuilt (4: an anion's collisions leave its photodetachment
-#: hole, pahchem audit m7)
-CR_VERSION = 4
+#: hole, pahchem audit m7; 5, 2026-11-30: the portable keys of ``_feed``, the passages unchanged)
+CR_VERSION = 5
 
 
 def cr_passages(mol, z, params, protons="L", n_h2=None):
@@ -914,8 +915,8 @@ def hot_ion_passages(mol, z, temperature_k, ion):
 
 
 #: bump when ``hot_passages``, ``hot_ion_passages`` or the collisions of ``impact`` they take change, so stored passages
-#: are rebuilt
-HOT_VERSION = 1
+#: are rebuilt (2, 2026-11-30: the portable keys of ``_feed``; the passages are unchanged)
+HOT_VERSION = 2
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
@@ -1759,8 +1760,8 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 #: ``dos.count_tilt``), each state's deposit grid and ceilings up to its hardest non-ionising deposit, and yields
 #: unity only above the threshold; 10 (2026-11-04) the loss channels of ``loss_extras`` (C2H2 loss, proton emission);
 #: 11 (2026-11-29) band-cut fields counted once at their edges (``fields.RadiationField.flux_on``) and Kurucz fields to
-#: their e_max cut.
-BASIS_VERSION = 11
+#: their e_max cut; 12 (2026-11-30) the portable keys of ``_feed``, which changed every key (the bases are unchanged).
+BASIS_VERSION = 12
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key)
 TSHARES_VERSION = 1
 #: bump when the summed fields (``_unit_field`` "sum") change, so that their stored bases, shares and bare and super-H
@@ -1775,36 +1776,52 @@ def _shape_salt(shape):
     return f"sum{SUM_FIELD_VERSION}".encode() if shape[0] == "sum" else b""
 
 
+#: mantissa bits of the floats the cache keys hash (``_feed``): rounded to 2^-KEY_BITS ~ 2e-10 relative (~10 significant
+#: digits), far below any change of a grid or an input that matters, far above the last bits libm leaves different
+#: between machines
+KEY_BITS = 32
+
+
+def _key_floats(v):
+    """``v`` (floats) rounded to KEY_BITS mantissa bits, as little-endian float64: exact on every IEEE machine (frexp,
+    rint and ldexp do not round); subnormals and -0.0 as 0.0."""
+    x = np.asarray(v, dtype=float)
+    m, e = np.frexp(np.where(np.abs(x) < np.finfo(float).tiny, 0.0, x))
+    return np.ascontiguousarray(np.ldexp(np.rint(np.ldexp(m, KEY_BITS)), e - KEY_BITS), dtype="<f8")
+
+
 def _feed(h, v):
-    """Arrays by their bytes, also inside tuples (the ladder): repr printed them, slowly and to 8 digits."""
-    if isinstance(v, np.ndarray):
-        h.update(np.ascontiguousarray(v).tobytes())
-    elif isinstance(v, tuple) and any(isinstance(u, (np.ndarray, tuple)) for u in v):
+    """Feed ``v`` to the hash ``h`` of a cache key, the same on every machine: floats (Python's, NumPy's, in arrays and
+    in tuples) rounded by ``_key_floats``; other arrays by their values and shape; tuples and lists element by element;
+    the rest by repr (NumPy scalars as Python's). Every disk key of pahchem goes through it.
+
+    Until 2026-11-30 arrays went in by their bytes and floats by repr, to the last bit, and the grids that np.geomspace
+    builds differ there between machines (5 of E_PH's 675 nodes and 65 of ``impact.w_grid``'s 1200 by 1 ulp between the
+    laptop and megatron), so a cache built on one machine was never found on the other."""
+    if isinstance(v, (float, np.floating)) or (isinstance(v, np.ndarray) and v.dtype.kind == "f"):
+        h.update(b"f" + repr(np.shape(v)).encode() + _key_floats(v).tobytes())
+    elif isinstance(v, np.ndarray) and v.dtype.kind in "biu":
+        h.update(b"a" + repr(v.shape).encode() + np.ascontiguousarray(v, dtype="<i8").tobytes())
+    elif isinstance(v, (tuple, list)):
+        h.update(b"(")
         for u in v:
-            h.update(b"(")
             _feed(h, u)
-            h.update(b")")
+            h.update(b",")
+        h.update(b")")
     else:
-        h.update(repr(v).encode())
+        h.update(repr(v.item() if isinstance(v, np.generic) else v).encode())
 
 
-def _basis_key(inp, legacy=False):
-    """Cache key of a basis; ``legacy``: the key before ``_feed`` (tuples through repr), to find old files."""
+def _basis_key(inp):
+    """Cache key of a basis: its inputs and every grid of build_state_basis (``_feed``)."""
     h = hashlib.sha1()
     h.update(f"v{BASIS_VERSION}".encode() + _shape_salt(inp["shape"]))
-    h.update(np.ascontiguousarray(E_PH).tobytes())
-    h.update(np.ascontiguousarray(g0_nodes(inp["shape"])).tobytes())
-    if not legacy:                     # every grid of build_state_basis, not only the photon grid
-        h.update(np.ascontiguousarray(E_DEP).tobytes())
-        h.update(repr((LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV, LOSS_E_CAP_EV,
-                       photo.PARTITION_NODES)).encode())
+    for v in (E_PH, g0_nodes(inp["shape"]), E_DEP, LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
+              LOSS_E_CAP_EV, photo.PARTITION_NODES):
+        _feed(h, v)
     for k in sorted(inp):
-        v = inp[k]
         h.update(k.encode())
-        if legacy:
-            h.update(np.ascontiguousarray(v).tobytes() if isinstance(v, np.ndarray) else repr(v).encode())
-        else:
-            _feed(h, v)
+        _feed(h, inp[k])
     return h.hexdigest()[:20]
 
 
@@ -2014,8 +2031,9 @@ BARE_IR_LAW = (54.66, -0.522)
 #: (C60, the smallest stable fullerene)
 BARE_FOLD, BARE_FOLD_MIN_NC = (1.0e15, 4.0), 60
 #: bump when ``bare_loss_table`` changes, so stored tables are rebuilt. 2 (2026-11-29): band-cut fields counted once at
-#: their edges (``fields.RadiationField.flux_on``), as the bases (BASIS_VERSION 11)
-BARE_VERSION = 2
+#: their edges (``fields.RadiationField.flux_on``), as the bases (BASIS_VERSION 11); 3 (2026-11-30): the portable keys of
+#: ``_feed`` (the tables are unchanged)
+BARE_VERSION = 3
 
 
 def bare_species(mol, z):
@@ -2094,11 +2112,9 @@ def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 def _bare_key(inp):
     h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + _shape_salt(inp["shape"]))
-    h.update(np.ascontiguousarray(E_PH).tobytes())
-    h.update(np.ascontiguousarray(E_DEP).tobytes())
-    h.update(np.ascontiguousarray(g0_nodes(inp["shape"])).tobytes())
-    h.update(repr((LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV, LOSS_E_CAP_EV, photo.PARTITION_NODES,
-                   photo.PHOTOELECTRON_PARTITION)).encode())
+    for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
+              LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
+        _feed(h, v)
     for k in sorted(inp):
         h.update(k.encode())
         _feed(h, inp[k])
@@ -2128,8 +2144,9 @@ def bare_event_yields(freqs, einstein_a, channels, e_max_ev):
 # -- super-hydrogenated states (Params.hydrogen_chain = "joint", 2026-11-08) ---------------------------------------------
 #: bump when ``superh_loss_table`` or its stored format changes, so stored tables are rebuilt. 2: the {"H", "C2H2"}
 #: outcome tables (stored as h, c) replaced the one-H k; older code sharing a cache_dir keeps reading its own v1 files.
-#: 3 (2026-11-29): band-cut fields counted once at their edges (``fields.RadiationField.flux_on``), as the bases
-SUPERH_VERSION = 3
+#: 3 (2026-11-29): band-cut fields counted once at their edges (``fields.RadiationField.flux_on``), as the bases; 4
+#: (2026-11-30): the portable keys of ``_feed`` (the tables are unchanged)
+SUPERH_VERSION = 4
 
 #: Boschman+15 (arXiv 1504.08276) Table A.1: coronene's H-addition barriers [eV] above N_H0, on the neutral's step
 #: N_H0 + j -> N_H0 + j + 1 (from its closed-shell states, j even); the cation's are the same one H later (j odd), and
@@ -2307,11 +2324,9 @@ def _superh_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 def _superh_key(inp):
     h = hashlib.sha1(f"superh{SUPERH_VERSION}".encode() + _shape_salt(inp["shape"]))
-    h.update(np.ascontiguousarray(E_PH).tobytes())
-    h.update(np.ascontiguousarray(E_DEP).tobytes())
-    h.update(np.ascontiguousarray(g0_nodes(inp["shape"])).tobytes())
-    h.update(repr((LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV, LOSS_E_CAP_EV, photo.PARTITION_NODES,
-                   photo.PHOTOELECTRON_PARTITION)).encode())
+    for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
+              LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
+        _feed(h, v)
     for k in sorted(inp):
         h.update(k.encode())
         _feed(h, inp[k])
@@ -2565,8 +2580,10 @@ def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(
     return _YIELD_MEMO[key]
 
 
-#: bump when deposit_response changes, so stored responses are rebuilt (4: the channels of ``loss_extras``)
-RESPONSE_VERSION = 5
+#: bump when deposit_response changes, so stored responses are rebuilt (4: the channels of ``loss_extras``; 6,
+#: 2026-11-30: the portable keys of ``_feed``; the shifted states' "ion" sets also hold the deposits of their exact
+#: shifted yield, ``_shifted_yield``)
+RESPONSE_VERSION = 6
 #: kinetic energies [eV] above IP at which a capture's deposit is held ("rec"): the captured electron brings its own
 #: (``capture_energy``, ~kT-2kT), split between the two nodes about it keeping its mean (pahchem audit M2; until
 #: 2026-11-05 a capture deposited the IP alone, while the recombination cooling took the kinetic energy from the gas)
@@ -2766,21 +2783,13 @@ class Population:
                           d["ladder_c2h2"] if "ladder_c2h2" in d else None, d["ladder_hp"] if "ladder_hp" in d else None)
 
     def _stored(self, inp):
-        """(key, stored basis or None) of ``inp``: on disk, or without ``cache_dir`` this process's (``_BASIS_MEMO``); a
-        basis stored under its legacy key gets a link to the new."""
+        """(key, stored basis or None) of ``inp``: on disk, or without ``cache_dir`` this process's (``_BASIS_MEMO``).
+        Until 2026-11-30 a basis stored under the key before ``_feed`` (2026-10-20) was linked to the new one; that key
+        held BASIS_VERSION too, so it found nothing after version 4."""
         key = _basis_key(inp)
         if self.cache_dir is None:
             return key, _BASIS_MEMO.get(key)
-        b = self._load(key)
-        if b is None and self.cache_dir is not None:
-            old = self.cache_dir / f"{_basis_key(inp, legacy=True)}.npz"
-            if old.exists():
-                b = self._load(old.stem)
-                try:
-                    os.link(old, self.cache_dir / f"{key}.npz")
-                except FileExistsError:          # another process linked it first
-                    pass
-        return key, b
+        return key, self._load(key)
 
     def _save(self, key, b):
         if self.cache_dir is None:
