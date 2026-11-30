@@ -1472,7 +1472,8 @@ def env_field(env):
     """The radiation field of a ``baseline.Environment`` as the population sees it: G0 times ``_unit_field`` of its
     ``field_shape`` (with the 1 eV start and the unscaled old stars of a Draine cell)."""
     f1 = _unit_field(field_shape(env))
-    return fields.RadiationField(f1.energy_ev, env.g0 * f1.photon_flux, f1.name)
+    return fields.RadiationField(f1.energy_ev, env.g0 * f1.photon_flux, f1.name,
+                                 tuple((f, env.g0 * w) for f, w in f1.parts))
 
 
 #: PAH- + H -> PAH(0, N_H+1) + e- [cm^3 s^-1] (Demarais+12, measured on dehydrogenated anions)
@@ -1541,7 +1542,11 @@ def _unit_field(shape):
     - ("cr_uv", source, x_h2, signature): the cosmic-ray-induced field at zeta(H2) = ``cr_uv.ZETA_REF`` (``cr_uv.field``
       on E_PH), so that "G0" is zeta(H2) / 1e-16, RTZ's scale factor; ``cr_uv.signature`` keys the cached bases;
     - ("sum", ((shape, w), ...)): sum_i w_i x the unit field of shape i (``Environment.field_sum``), zero between the
-      parts (an AGN's far UV, cut at 13.6 eV, and its X-rays above a column's cut leave the EUV out).
+      parts (an AGN's far UV, cut at 13.6 eV, and its X-rays above a column's cut leave the EUV out). Its rates are its
+      parts': its ``flux_on`` is sum_i w_i x part i's (``fields.RadiationField.parts``), so two parts that abut each
+      count their own half cell at the node they share. Its spectrum (``photon_flux`` on its grid, ``flux_at``) holds
+      the mean of the two sides there; with the nodes 1e-9 either side of each edge its trapezoid counts the parts'
+      photons node by node, to a few 1e-9.
     """
     if shape[0] == "cr_uv":
         from pycalima.pahchem import cr_uv
@@ -1553,12 +1558,12 @@ def _unit_field(shape):
                                       for f, _ in parts]))
         vals = [w * f.flux_at(E) for f, w in parts]
         total = sum(vals)
-        for v in vals:          # where parts abut, each counts half at its edge node: the mean of the two sides
+        for v in vals:          # the spectrum, where parts abut: the mean of the two sides at their shared node
             on = np.nonzero(v > 0.0)[0]
             for i, beyond in ((on[0], on[0] - 1), (on[-1], on[-1] + 1)) if on.size else ():
                 if 0 <= beyond < E.size and total[beyond] - v[beyond] > 0.0:
                     v[i] *= 0.5
-        return fields.RadiationField(E, sum(vals), "sum")
+        return fields.RadiationField(E, sum(vals), "sum", tuple(parts))     # the rates: the parts' own flux_on
     if shape[0] == "kurucz":
         e_max = shape[2] if len(shape) > 2 else fields.LYMAN_EV
         e_min = shape[3] if len(shape) > 3 else E_PH_MIN_EV
@@ -1744,6 +1749,16 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 BASIS_VERSION = 11
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key)
 TSHARES_VERSION = 1
+#: bump when the summed fields (``_unit_field`` "sum") change, so that their stored bases, shares and bare and super-H
+#: tables are rebuilt and no other shape's (``_shape_salt``; ``cr_uv.FIELD_VERSION`` does the same for "cr_uv"). 2
+#: (2026-11-29): each part counts its own edges (``fields.RadiationField.parts``); from PR #41 two abutting parts held
+#: the mean of the two sides at their shared node, -2.8 ... +1.6 % of a pair of groups' photons at 15.2 eV
+SUM_FIELD_VERSION = 2
+
+
+def _shape_salt(shape):
+    """What the stored bases and tables of ``shape`` key on besides its name: SUM_FIELD_VERSION for a summed field."""
+    return f"sum{SUM_FIELD_VERSION}".encode() if shape[0] == "sum" else b""
 
 
 def _feed(h, v):
@@ -1762,7 +1777,7 @@ def _feed(h, v):
 def _basis_key(inp, legacy=False):
     """Cache key of a basis; ``legacy``: the key before ``_feed`` (tuples through repr), to find old files."""
     h = hashlib.sha1()
-    h.update(f"v{BASIS_VERSION}".encode())
+    h.update(f"v{BASIS_VERSION}".encode() + _shape_salt(inp["shape"]))
     h.update(np.ascontiguousarray(E_PH).tobytes())
     h.update(np.ascontiguousarray(g0_nodes(inp["shape"])).tobytes())
     if not legacy:                     # every grid of build_state_basis, not only the photon grid
@@ -2064,7 +2079,7 @@ def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 
 def _bare_key(inp):
-    h = hashlib.sha1(f"bare{BARE_VERSION}".encode())
+    h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + _shape_salt(inp["shape"]))
     h.update(np.ascontiguousarray(E_PH).tobytes())
     h.update(np.ascontiguousarray(E_DEP).tobytes())
     h.update(np.ascontiguousarray(g0_nodes(inp["shape"])).tobytes())
@@ -2277,7 +2292,7 @@ def _superh_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 
 def _superh_key(inp):
-    h = hashlib.sha1(f"superh{SUPERH_VERSION}".encode())
+    h = hashlib.sha1(f"superh{SUPERH_VERSION}".encode() + _shape_salt(inp["shape"]))
     h.update(np.ascontiguousarray(E_PH).tobytes())
     h.update(np.ascontiguousarray(E_DEP).tobytes())
     h.update(np.ascontiguousarray(g0_nodes(inp["shape"])).tobytes())
