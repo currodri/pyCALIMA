@@ -1,7 +1,7 @@
 # PAHchem: briefing figures (2026-10-20)
 
 ```{important}
-A dated snapshot: the text is of 2026-10-20 to 2026-10-26. The figures were rebuilt on 2026-11-25/26 from main 839612d, and the 10-26 set is archived; {doc}`pahchem-status` §8 says which are current and where the numbers that moved are corrected (C12 and C13 here). The current state is in {doc}`pahchem-status`.
+A dated snapshot: the text is of 2026-10-20 to 2026-10-26. The figures were rebuilt on 2026-11-25/26 from main 839612d, and the 10-26 set is archived; they were rebuilt again on 2026-11-29 from main aa767db, with B1–B7 refitted (§B); {doc}`pahchem-status` §8 says which are current and where the numbers that moved are corrected (C12 and C13 here). The current state is in {doc}`pahchem-status`.
 ```
 
 ```{note}
@@ -154,23 +154,34 @@ Each figure has three parts:
 - **Header:** the best cell of the stated conditions and the fitted band
   shape.
 
-The refit of 2026-11-26 (key `dc805a9e65a5`, the 11-02 fit's arguments; the fronts' n$_{\rm H}$ from the
-pressure across the front, n$_{\rm H}$ = P/T, and n$_e$ = x$_e$ n$_{\rm H}$, as the Atomic PDR; the charge shares
-count the deposits on the state that emits them):
+The refit of 2026-11-29 on main aa767db (key `affebd7a2442`, with the arguments of the 2026-11-26 refit
+`dc805a9e65a5`, i.e. the 11-02 fit's; the fronts' n$_{\rm H}$ from the pressure across the front, n$_{\rm H}$ = P/T,
+and n$_e$ = x$_e$ n$_{\rm H}$, as the Atomic PDR; the charge shares count the deposits on the state that emits them):
 
 | | H II | Atomic | DF1 | DF2 | DF3 |
 |---|---|---|---|---|---|
-| rms residual (% of mean I$_\nu$) | 4.6 | 9.5 | 8.8 | 6.2 | 5.4 |
+| rms residual (% of mean I$_\nu$) | 4.6 | 9.5 | 8.8 | 6.2 | 5.5 |
 | best γ = G$_0$T$^{1/2}$/n$_e$ | 1.1e4 | 1.1e4 | 1.3e4 | 1.2e4 | 1.3e4 |
 | cation share of the PAH emission (Z ≥ +1) | 0.49 | 0.51 | 0.55 | 0.52 | 0.54 |
-| of which dications and higher | 0.07 | 0.07 | 0.09 | 0.08 | 0.09 |
+| of which dications and higher | 0.07 | 0.08 | 0.09 | 0.08 | 0.09 |
 | anion share | 0.01 | 0.01 | 0.01 | 0.01 | 0.01 |
 | deposits' share (in the classes above) | 0.11 | 0.11 | 0.11 | 0.11 | 0.10 |
 | ⟨N$_{\rm C}$⟩, carbon-weighted | 82 | 85 | 85 | 86 | 83 |
 | continuum / (continuum + PAH), 5–15 µm | 0.70 | 0.37 | 0.41 | 0.53 | 0.61 |
-| molecules with w > 0 | 87 | 90 | 93 | 65 | 59 |
+| molecules with w > 0 | 85 | 89 | 91 | 65 | 59 |
 | CH stretch shift / FWHM (cm$^{-1}$) | −29 / 42 | −29 / 36 | −29 / 33 | −29 / 30 | −29 / 31 |
 | CC shift, CH oop shift, other FWHM (cm$^{-1}$) | +17, +1, 6 | +18, +1, 6 | +18, 0, 7 | +20, +4, 10 | +19, +3, 11 |
+
+**What moved since the refit of 2026-11-26** (`dc805a9e65a5`): almost nothing. The same best cells in all five
+templates; the cation shares +0.002 (0.489 → 0.491, 0.512 → 0.515, 0.550 → 0.551, 0.522 → 0.524, 0.540 → 0.542), the
+dications +0.001 (Atomic 0.074 → 0.075, which rounds to 0.08), the deposits' share +0.0003; the rms by ≤ 5 × 10⁻⁵
+(DF3 5.449 → 5.454 %, which rounds to 5.5); the band shape by ≤ 0.2 cm$^{-1}$; ⟨N$_{\rm C}$⟩ by ≤ 0.13; 1–2 molecules
+fewer with w > 0 in H II, the Atomic PDR and DF1. The cause is pahchem PR #41: the fits' 40 000 K Kurucz star now
+reaches its 13.6 eV cut (a node there; before, it stopped at the table's 13.55 eV) and its photons are counted once at
+the band edges, so the bases' absorbed power and photoionisation at 40 kK rise by a few 0.1 % ({doc}`pahchem-status`
+§2: ⟨Z⟩ +0.005 and heating +0.5 % for a 40 kK star), and the H II and Atomic PDR cells' G$_0$ (given in the card as
+F$_\nu$ at 1030 Å) move by +0.1 %. PRs #40 and #42 change the opt-in joint chain only; the fits use the
+charge-averaged chain.
 
 The deposits are mostly the product-state ionisation heat (a photoionised neutral's E − IP − ⟨E$_k$⟩ emitted by
 the cation; a photodetached anion's by the neutral), with captures at their actual rate and the C 1s Auger
@@ -194,7 +205,7 @@ charge shares left them out.
   weight the illuminated gas. The rule is the Atomic PDR's.
 - **The result.** The fronts' best γ is 1.2–1.3 × 10⁴, inside their scans (5.4 × 10² – 2.4 × 10⁴), with G$_0$ ≈
   3 × 10³ inside its range and n$_e$ ≈ 6 cm$^{-3}$ at the low end of its (the HD pressure). The cation branch fits
-  DF2 and DF3 better than the anion branch did (rms 6.2 vs 6.3 %, 5.4 vs 5.7 %) and DF1 slightly worse (8.8 vs
+  DF2 and DF3 better than the anion branch did (rms 6.2 vs 6.3 %, 5.5 vs 5.7 %) and DF1 slightly worse (8.8 vs
   8.6 %). PDRs4All's own PAH ionisation analysis (Maragkoudakis+, PDRs4All XVIII, arXiv:2601.23282) finds the
   cation-to-neutral ratio only ~1.5× lower at the fronts than in the Atomic PDR, as here.
 - **The dense-layer scenario** (the card's `n_e_crrl`, fit `7f9370a188c6`): γ = 2.6–3.3 × 10² at the edge,
@@ -229,8 +240,8 @@ The panels show, per template:
 Results:
 - **One band shape and one physics fit all five templates** to 5–10 %.
 - **The best γ is 1.1–1.3 × 10⁴ in all five.** In H II and the Atomic PDR it is at the low edge of their scans (≈
-  10⁴ to 2.6–2.8 × 10⁵); at the fronts it is inside theirs (5.4 × 10² – 2.4 × 10⁴). The Δχ² < 9 cells are one or
-  two cells.
+  10⁴ to 2.6–2.8 × 10⁵); at the fronts it is inside theirs (5.4 × 10² – 2.4 × 10⁴). The Δχ² < 9 cells are two to
+  four cells.
 - **Cations carry 0.49–0.55 of the emission in every template**, anions 0.01. ⟨N$_{\rm C}$⟩ ≈ 82–86 in every
   template. The share counts all the emitted power: photon
   heating, recombination heating and the deposits, each on the state that emits it. In the 10-20 fit, counted
