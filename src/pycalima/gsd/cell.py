@@ -83,6 +83,10 @@ class Composition:
       profile from more than the area nodes (``precool``). Off: the area nodes only (before 2026-11-28; a bin then
       explodes or not by where its node falls, and the result changed by 3-5 % from 64 to 128 bins).
     - ``overflow_M``: collects the mass that leaves the top of the grid.
+    - ``collisional_heating``: the gas-grain collisional heating of the grains, a callable (inputs, area, T_d) ->
+      [erg s^-1 cm^-3] for a grain area per volume ``area`` [cm^2 cm^-3] (``Precool.area``) at dust temperature T_d,
+      in the dust temperature's balance (``precool(..., grain_energy=True)``; RAMSES's BH80 law, labelled: the mirror
+      has no gas-grain law of its own). None: no collisional heating.
     - ``grain``: the material record (``materials.get_material``) whose growth data the exchange reads: the formula
       (every element of it is exchanged with the gas and returned to it), the sticking ramp and the vapour. The growth
       laws 'reactants' and 'lebourlot12' need it. None: the key element alone, with the 'gd89' law of
@@ -107,6 +111,7 @@ class Composition:
     explosion_refine: bool = True
     overflow_M: float = 0.0
     grain: object = None
+    collisional_heating: Callable | None = None
     _erosion: dict = field(default_factory=dict, repr=False)
     _collision_model: object = field(default=None, repr=False)
     _collision_key: tuple = field(default=None, repr=False)
@@ -274,7 +279,7 @@ class UpdateResult:
     keys: list = field(default_factory=list)
 
 
-def precool(compositions, inputs: CellInputs, recombination: bool = False) -> Precool:
+def precool(compositions, inputs: CellInputs, recombination: bool = False, grain_energy: bool = False) -> Precool:
     """The dust at the substep's start, for the gas and the update (module doc).
 
     For a composition with a charging model, there is one charge solve per bin at its area node
@@ -285,7 +290,10 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False) -> Pr
     at the table radii of the bins near the threshold (``_explosion_samples``). For the exchange it gives the Coulomb
     factors of the ion charges in the gas at the area nodes and the bare fraction per bin. With ``recombination``, the
     grain-assisted recombination w_i alpha_i per bin (``AreaNodeCharging.solve(recomb="cell")``: RAMSES's
-    dust_ion_recombination)."""
+    dust_ion_recombination). With ``grain_energy``, the dust temperature of a composition with optics balances, per
+    gram, the absorbed power plus the energy the captured electrons bring and the photo-electrons take, (Lambda -
+    Gamma)_i at its area node, plus ``Composition.collisional_heating`` (RAMSES's update_T_dust, per gram of the bin:
+    ``optics.PseudoBinOptics.dust_temperature(heating=...)``); without it the temperature is radiative."""
     from .charging import PhotonGroups
     from .closures import area_node
 
@@ -293,7 +301,8 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False) -> Pr
     for c in compositions:
         a_star, w = area_node(c.grid, c.N, c.M, c.method)
         st, expl, focus, rec = None, None, None, None
-        t_d, kap, gap = _optics(c, inputs) if c.optics is not None else (None, None, None)
+        parts = _optics_parts(c, inputs) if c.optics is not None else None
+        t_d, kap, gap = (None, None, None) if parts is None else (parts["t_d"], parts["kappa"], parts["gap"])
         heat, cool = np.zeros(c.grid.n_bins), np.zeros(c.grid.n_bins)
         if c.charging is not None:
             ph = inputs.photons
@@ -313,6 +322,8 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False) -> Pr
             cool = w * np.array([r["Lambda"] + r["Lambda_auto"] for r in st.results])
             expl = _explosion_samples(c, st, ph, inputs, gaps)
             focus = _coulomb_factors(c, st, inputs)
+        if grain_energy and parts is not None:
+            t_d = _balanced_temperature(c, inputs, parts, w, a_star, heat, cool)
         f_bare = bare_fraction(c, inputs, np.full(c.grid.n_bins, float(inputs.T_d)) if t_d is None else t_d)
         for lst, v in ((out.heating, heat), (out.cooling, cool), (out.states, st), (out.weights, w),
                        (out.area, np.pi * w * a_star ** 2), (out.explosion, expl), (out.t_dust, t_d),
@@ -566,9 +577,32 @@ def _collisions(c, inputs, opt, state):
     return c._collision_model
 
 
+def _balanced_temperature(c, inputs, parts, w, a_star, heat, cool):
+    """T_d per bin with the grains' energy terms (``precool(grain_energy=True)``): per gram of bin i, (Lambda_i -
+    Gamma_i)/M_i and the collisional heating of its area pi w_i a*_i^2, besides the absorbed power."""
+    M = np.asarray(c.M, float)
+    area = np.pi * w * a_star ** 2
+    extra = np.where(M > 0, (np.asarray(cool) - np.asarray(heat)) / np.where(M > 0, M, 1.0), 0.0)
+
+    def heating(i, T):
+        h = extra[i]
+        if c.collisional_heating is not None and M[i] > 0:
+            h += float(c.collisional_heating(inputs, float(area[i]), float(T))) / M[i]
+        return h
+
+    return c.optics.dust_temperature(parts["s"], parts["power"], parts["gap"], heating=heating)
+
+
 def _optics(c, inputs):
     """(T_d per bin [K], the group absorption kappa_g [cm^-1] per group, the covalent bins' band gaps [eV] or None)
-    of a composition with optics.
+    of a composition with optics (``_optics_parts``)."""
+    p = _optics_parts(c, inputs)
+    return p["t_d"], p["kappa"], p["gap"]
+
+
+def _optics_parts(c, inputs):
+    """A composition's optics in the cell: the in-bin states s, the absorbed power per gram, T_d per bin [K], the group
+    absorption kappa_g [cm^-1] per group, the covalent bins' band gaps [eV] or None.
 
     Each covalent bin's band gap is the equilibrium of its hydrogen (``hydrogen.equilibrium_gap``): k_UV is Y_CH
     times the 6.8-13.6 eV photons it absorbs per C atom at each band-gap node, and k_H comes from n(H I) and T. Then
@@ -587,7 +621,7 @@ def _optics(c, inputs):
         gap = np.array([equilibrium_gap(bh, Y_CH * np.interp(bh.e_grid, po.gap_nodes, uv[j]), kh)[1]
                         for j, bh in enumerate(c.hydrogen)])
     kg, power, _ = po.absorption(s, inputs.photons, inputs.G0_bg, gap, inputs.c_photons)
-    return po.dust_temperature(s, power, gap), c.M @ kg, gap
+    return dict(s=s, power=power, gap=gap, t_d=po.dust_temperature(s, power, gap), kappa=c.M @ kg)
 
 
 _M_CARBON = 12.011 * 1.66053906660e-24

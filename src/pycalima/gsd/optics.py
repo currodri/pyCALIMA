@@ -688,16 +688,88 @@ class PseudoBinOptics:
             kp[self.gap_bins] = self._blend(self.gap, s, gap)["planck"]
         return kp
 
-    def dust_temperature(self, s, power, gap=None):
+    def dust_temperature(self, s, power, gap=None, heating=None):
         """T_d [K] per bin with 4 sigma T^4 kappa_P(T) = the absorbed power per gram (log-linear between the
-        ``planck_t`` nodes, clamped to them)."""
+        ``planck_t`` nodes, clamped to them).
+
+        ``heating(i, T)``: more power into bin i's grains per gram [erg s^-1 g^-1] at dust temperature T (RAMSES's
+        collisional heating and the energy of the captured and photo-emitted electrons, ``cell.precool``). Then T_d
+        is the root of P_emit(T) - heating(i, T) = power, with P_emit log-linear in T between the same nodes (the
+        same relation the radiative inversion uses): bracketed on the nodes, then Illinois in ln T to 1e-13 (at most
+        ``TD_MAXIT`` steps); clamped to the nodes as without it. The balance is monotone where heating does not grow
+        with T (collisional heating falls as T_d nears T_gas)."""
         kp = self.planck_mean(s, gap)
         lt = np.log(self.planck_t)
         out = np.empty(kp.shape[0])
         for i in range(kp.shape[0]):
             lg = np.log(4.0 * SIGMA_SB * self.planck_t ** 4 * np.maximum(kp[i], 1e-300))
-            out[i] = np.exp(np.interp(np.log(max(float(power[i]), 1e-300)), lg, lt))
+            if heating is None:
+                out[i] = np.exp(np.interp(np.log(max(float(power[i]), 1e-300)), lg, lt))
+            else:
+                out[i] = _balance_temperature(lt, lg, float(power[i]), lambda T, i=i: float(heating(i, T)))
         return out
+
+
+def extinction(grid, N, M, tables, n=None):
+    """The extinction coefficient kappa_ext(lambda) = sum_i M_i C_ext,i(lambda; s_i) [cm^-1] of a GSD state (N, M) per
+    bin of ``grid``, from the pseudo-bin tables ``tables`` [bin, n, lam, 2+]: per gram C_abs (index 0) and C_sca (1)
+    (``export_ramses.pseudo_bin_optics``, the very tables RAMSES's RT optics read), blended linearly in each bin's in-bin
+    state s as RAMSES blends them (``pseudo_lookup``). Nothing is applied after the blend: this is the extinction of the
+    optics the GSD state hands to the radiative transfer. Returns [lam]."""
+    tab = np.asarray(tables, float)
+    c_ext = tab[..., 0] + tab[..., 1]                       # [bin, n, lam]
+    per_gram = pseudo_lookup(c_ext, state_s(grid, N, M))    # [bin, lam]
+    return np.asarray(M, float) @ per_gram
+
+
+def extinction_curve(kappa_ext, lam_um, lam_v=0.55, lam_b=0.44):
+    """(A_lambda / A_V on ``lam_um``, R_V = A_V / (A_B - A_V)) of an extinction coefficient on ``lam_um`` [um] (ascending),
+    interpolated log-log at the V (0.55 um) and B (0.44 um) bands."""
+    lk, ll = np.log(np.asarray(kappa_ext, float)), np.log(np.asarray(lam_um, float))
+    a_v = float(np.exp(np.interp(np.log(lam_v), ll, lk)))
+    a_b = float(np.exp(np.interp(np.log(lam_b), ll, lk)))
+    return np.asarray(kappa_ext, float) / a_v, a_v / (a_b - a_v)
+
+
+TD_MAXIT = 100
+
+
+def _balance_temperature(lt, lg, power, heating):
+    """The root T of exp(interp(ln T; lt, lg)) - heating(T) = power (``PseudoBinOptics.dust_temperature``): the node
+    interval of the sign change, then Illinois in u = ln T to |du| <= 1e-13; clamped to the end nodes."""
+    def f(u):
+        return float(np.exp(np.interp(u, lt, lg))) - heating(float(np.exp(u))) - power
+
+    flo, fhi = f(lt[0]), f(lt[-1])
+    if flo >= 0.0:
+        return float(np.exp(lt[0]))
+    if fhi <= 0.0:
+        return float(np.exp(lt[-1]))
+    j = 0
+    for k in range(1, lt.size):
+        fk = f(lt[k])
+        if fk >= 0.0:
+            j = k
+            break
+        flo = fk
+    a, b, fa, fb = lt[j - 1], lt[j], flo, fk
+    side = 0
+    for _ in range(TD_MAXIT):
+        u = (a * fb - b * fa) / (fb - fa)
+        fu = f(u)
+        if fu == 0.0 or abs(b - a) <= 1e-13:
+            break
+        if fu < 0.0:
+            a, fa = u, fu
+            if side == -1:
+                fb *= 0.5
+            side = -1
+        else:
+            b, fb = u, fu
+            if side == 1:
+                fa *= 0.5
+            side = 1
+    return float(np.exp(u))
 
 
 #: the code and bundled data the cell tables come from: their bytes enter the cache key, so a physics change builds new
@@ -759,9 +831,52 @@ def _disk_cached(tag, key, build, cache=True):
     return obj
 
 
+_MIE = {}
+
+
+def mie_per_gram(material, rho):
+    """per_gram(a_cm, lam_um) -> [n_a, n_lam, 3]: the single-grain C_abs, C_sca, C_rp per gram [cm^2 g^-1] of
+    'graphite' or 'silicate' at density rho [g cm^-3], with the optical constants and Mie of RAMSES's per-bin tables
+    (Draine graphite in the 1/3-2/3 approximation, suvSil; X-rays extended)."""
+    from pathlib import Path
+
+    from pycalima._paths import get_optical_props_path
+    from pycalima.models.tools.mie_theory import MieTheory
+
+    if material not in ("graphite", "silicate"):
+        raise ValueError(f"no RAMSES optics for {material!r}: 'graphite' or 'silicate'")
+    if "mie" not in _MIE:
+        import contextlib
+        import io
+
+        mie = MieTheory()
+        d = Path(get_optical_props_path()) / "draine_lee_1984"
+        with contextlib.redirect_stdout(io.StringIO()):
+            mie.load_dielectric_constants(str(d / "eps_suvSil"), "suvSil")
+            mie.load_dielectric_constants(str(d / "callindex.out_CpaD03_0.01"), "graphite_pa")
+            mie.load_dielectric_constants(str(d / "callindex.out_CpeD03_0.01"), "graphite_pe")
+        _MIE["mie"] = mie
+    mie = _MIE["mie"]
+    species = "suvSil" if material == "silicate" else {"parallel": "graphite_pa", "perpendicular": "graphite_pe"}
+
+    def per_gram(a_cm, lam_um):
+        a_cm = np.atleast_1d(np.asarray(a_cm, float))
+        lam = np.atleast_1d(np.asarray(lam_um, float))
+        out = np.empty((a_cm.size, lam.size, 3))
+        for i, a in enumerate(a_cm):
+            for j, w in enumerate(lam):
+                qa, qs, g = mie.compute_grain_properties(a * 1e4, w, species, extend_xrays=True)
+                out[i, j] = (qa, qs, qa + (1.0 - g) * qs)
+        return out * (np.pi * a_cm ** 2 / (4.0 / 3.0 * np.pi * rho * a_cm ** 3))[:, None, None]
+
+    return per_gram
+
+
 #: the per-gram optics of the cell tables, by GSD material
 CELL_OPTICS = {"themis_ac": "THEMIS CM20 (themis_optics, Henke below 40 nm); covalent bins Jones (2012) a-C(:H) at E_g",
-               "silicate": "astrosilicate (Draine & Lee 1984 suvSil, Mie; extrapolated below 1e-3 um, labelled)"}
+               "silicate": "astrosilicate (Draine & Lee 1984 suvSil, Mie; extrapolated below 1e-3 um, labelled)",
+               "graphite": "graphite (Draine 2003, 1/3-2/3, Mie; X-rays extended): RAMSES's per-bin tables' optics "
+                           "(``mie_per_gram``)"}
 CELL_OPTICS_VERSION = 1
 
 
@@ -784,6 +899,9 @@ def material_optics(material, grid, groups, gap_bins=(), n_nodes=32, cache=True)
                 per_gram_gap=lambda a, lam, e: hyd.per_gram_carbon_at_gap(grid.mass(np.asarray(a, float)), lam, e)[..., 0])
         if gap_bins:
             raise ValueError("only carbon has covalent bins")
+        if material == "graphite":
+            f = mie_per_gram("graphite", grid.rho)
+            return PseudoBinOptics(grid, lambda a, lam: f(a, lam)[..., 0], groups, n_nodes=n_nodes)
         return PseudoBinOptics(grid, _silicate_per_gram, groups, n_nodes=n_nodes)
 
     return _disk_cached(f"optics-{material}", key, build, cache)

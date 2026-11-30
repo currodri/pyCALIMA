@@ -1,0 +1,193 @@
+"""gsd.export_ramses: the RAMSES tables of a GSD chain for the dust precool (RAMSES process 5)."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.gsd_quick
+
+
+def _read_optical(path):
+    """lambda [um] and the per-gram C_abs, C_sca, C_rp of an ``averaged_cross_section``-format file."""
+    rows = [ln for ln in open(path) if ln.strip() and not ln.startswith("#")]
+    n = int(rows[0])
+    isrf = np.array(rows[1].split(), float)
+    data = np.array([r.split() for r in rows[2:2 + n]], float)
+    return data[:, 0] * 1e-4, data[:, 1:], isrf
+
+
+def test_chain_radii_share_the_bin_edges():
+    from pycalima.gsd.export_ramses import Chain
+
+    ch = Chain("silicate", 3.3, np.array([1e-7, 1e-6, 1e-5, 1e-4]), [2, 5, 3])
+    r, idx = ch.radii()
+    assert r.size == (2 - 1) + (5 - 1) + (3 - 1) + 1
+    np.testing.assert_allclose(r[[idx[0][0], idx[0][-1], idx[1][-1], idx[2][-1]]], ch.a_edges, rtol=1e-15)
+    assert idx[0][-1] == idx[1][0] and idx[1][-1] == idx[2][0]
+    assert np.all(np.diff(r) > 0)
+
+
+def test_mie_per_gram_is_the_single_grain_cross_section_over_its_mass():
+    from pycalima.gsd.export_ramses import mie_per_gram
+
+    a, rho = np.array([3e-7, 1e-5]), 3.3
+    f1, f2 = mie_per_gram("silicate", rho), mie_per_gram("silicate", 2 * rho)
+    v = f1(a, [0.1, 1.0, 100.0])
+    assert v.shape == (2, 3, 3) and np.all(v > 0)
+    np.testing.assert_allclose(f2(a, [0.1, 1.0, 100.0]), v / 2, rtol=1e-14)
+    assert np.all(v[..., 2] >= v[..., 0])                  # C_rp = C_abs + (1 - g) C_sca
+    with pytest.raises(ValueError):
+        mie_per_gram("themis_ac", 1.6)
+
+
+@pytest.fixture(scope="module")
+def exported(tmp_path_factory):
+    from pycalima.gsd import export_ramses as ex
+    from pycalima.gsd.charging import RAMSES_U_GRID
+
+    out = tmp_path_factory.mktemp("gsd_export")
+    ch = ex.Chain("silicate", 3.3, np.array([1e-6, 3e-6]), 2)
+    files = ex.export(out, [ch], u_grid=RAMSES_U_GRID, n_nodes=4)
+    return out, ch, files
+
+
+def test_the_export_writes_every_chain_file(exported):
+    out, ch, files = exported
+    names = set(files)
+    assert {"gsd_charging_Chain_01_R00.dat", "gsd_charging_Chain_01_R01.dat", "gsd_tdust_Chain_01.dat"} <= names
+    assert {f"gsd_optics_DustBin_01_P{k}.txt" for k in range(5)} <= names
+    assert (out / "VERSION_gsd_p5.txt").exists()
+
+
+def test_the_radius_tables_are_the_charging_cache_tables(exported):
+    from pycalima.gsd.charging import RAMSES_U_GRID, bin_table
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    out, ch, _ = exported
+    r, _ = ch.radii()
+    for j, a in enumerate(r):
+        back = rg.read_bin_table(out / f"gsd_charging_Chain_01_R{j:02d}.dat")
+        ref = bin_table("silicate", float(a), rg.DEFAULT_GROUP_L0, rg.DEFAULT_GROUP_L1, True, RAMSES_U_GRID)
+        assert back["a"] == pytest.approx(a, rel=1e-12) and back["U"].size == RAMSES_U_GRID["n"]
+        for k in ("K", "H", "delta", "K_bg"):
+            np.testing.assert_allclose(back[k], ref[k], rtol=1e-11, atol=0.0, err_msg=k)
+
+
+def test_the_extreme_pseudo_bins_are_the_bin_edges_grains(exported):
+    """Pseudo-bin 0 (s = 0) holds every grain at the bin's lower edge and pseudo-bin n-1 (s = 1) at its upper edge:
+    their per-gram cross sections are the single grain's there."""
+    from pycalima.gsd.export_ramses import RAMSES_LAMBDA_UM, mie_per_gram
+
+    out, ch, _ = exported
+    f = mie_per_gram("silicate", 3.3)
+    lam = RAMSES_LAMBDA_UM[::40]
+    for k, a in ((0, ch.a_edges[0]), (4, ch.a_edges[1])):
+        lam_f, C, isrf = _read_optical(out / f"gsd_optics_DustBin_01_P{k}.txt")
+        np.testing.assert_allclose(lam_f, RAMSES_LAMBDA_UM, rtol=1e-11)
+        np.testing.assert_allclose(C[::40], f([a], lam)[0], rtol=1e-9)
+        assert np.all(isrf > 0)
+
+
+def test_the_dust_temperature_table_is_the_pseudo_bins_planck_mean(exported):
+    out, ch, _ = exported
+    rows = [ln for ln in open(out / "gsd_tdust_Chain_01.dat") if ln.strip() and not ln.startswith("#")]
+    nb, n, nt = (int(x) for x in rows[0].split())
+    T = np.array(rows[1].split(), float)
+    assert (nb, n, nt) == (1, 5, T.size) and np.all(np.diff(T) > 0)
+    kp = np.array([rows[2 + 2 * k].split() for k in range(n)], float)
+    bg = np.array([rows[3 + 2 * k].split() for k in range(n)], float)
+    assert np.all(kp > 0) and np.all(bg > 0)
+    # the smaller grains of pseudo-bin 0 absorb more per gram in the UV than pseudo-bin 4's
+    assert bg[0, 0] > bg[-1, 0]
+
+
+def test_graphite_cell_optics_give_the_grains_temperature_in_the_uv_background():
+    """material_optics('graphite') (RAMSES's per-bin optics): in the UV background at G0 = 1 a 0.1-0.3 um graphite bin
+    sits at the 15-25 K of large interstellar grains, and the 0.3-1 um bin below it."""
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.gsd.optics import material_optics
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    a = np.array([1e-5, 3e-5, 1e-4])
+    grid = MassGrid(4.0 / 3.0 * np.pi * 2.2 * a ** 3, 2.2)
+    po = material_optics("graphite", grid, (rg.DEFAULT_GROUP_L0, rg.DEFAULT_GROUP_L1), n_nodes=4, cache=False)
+    s = np.full(2, 0.5)
+    _, power, _ = po.absorption(s, None, 1.0)
+    T = po.dust_temperature(s, power)
+    assert np.all((T > 12.0) & (T < 25.0)) and T[0] > T[1]
+
+
+@pytest.fixture(scope="module")
+def graphite_optics():
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.gsd.optics import material_optics
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    a = np.array([1e-6, 1e-5, 1e-4])
+    grid = MassGrid(4.0 / 3.0 * np.pi * 2.2 * a ** 3, 2.2)
+    return grid, material_optics("graphite", grid, (rg.DEFAULT_GROUP_L0, rg.DEFAULT_GROUP_L1), n_nodes=4, cache=False)
+
+
+def test_dust_temperature_with_heating_is_the_balance_of_the_planck_emission(graphite_optics):
+    """The heating hook (M5): none is the radiative inversion; a constant h is the radiative T of power + h; a
+    collisional law c (T_gas - T) satisfies the balance and pulls T_d toward T_gas."""
+    from pycalima.gsd.optics import SIGMA_SB
+
+    _, po = graphite_optics
+    s = np.full(2, 0.5)
+    _, power, _ = po.absorption(s, None, 1.0)
+    T0 = po.dust_temperature(s, power)
+    np.testing.assert_allclose(po.dust_temperature(s, power, heating=lambda i, T: 0.0), T0, rtol=1e-12)
+    h = 0.7 * power
+    np.testing.assert_allclose(po.dust_temperature(s, power, heating=lambda i, T: h[i]), po.dust_temperature(s, power + h),
+                               rtol=1e-12)
+    Tg = 80.0
+    for c in (1e-3, 1e9):
+        law = lambda i, T, c=c: c * power[i] * (Tg - T)                                   # noqa: E731
+        T = po.dust_temperature(s, power, heating=law)
+        kp = po.planck_mean(s)
+        lt, lg = np.log(po.planck_t), None
+        for i in range(2):
+            lg = np.log(4.0 * SIGMA_SB * po.planck_t ** 4 * kp[i])
+            emit = np.exp(np.interp(np.log(T[i]), lt, lg))
+            assert emit == pytest.approx(power[i] + law(i, T[i]), rel=1e-7)     # stiff at c = 1e9: du 1e-13
+        assert np.all((T > T0) & (T < Tg))
+        if c > 1:
+            np.testing.assert_allclose(T, Tg, rtol=0.05)
+
+
+def test_precool_grain_energy_without_charge_or_collisions_is_radiative(graphite_optics):
+    from pycalima.gsd.cell import CellInputs, Composition, precool
+
+    grid, po = graphite_optics
+    N = np.array([1e-9, 1e-12])
+    M = N * np.sqrt(grid.m_edges[:-1] * grid.m_edges[1:])
+    inp = CellInputs(T=100.0, n_H=1.0, n_e=1e-2, gas={"C": 0.0}, G0_bg=1.0)
+    p0 = precool([Composition(grid, N, M, "C", 1.0, None, optics=po)], inp)
+    p1 = precool([Composition(grid, N, M, "C", 1.0, None, optics=po)], inp, grain_energy=True)
+    np.testing.assert_allclose(p1.t_dust[0], p0.t_dust[0], rtol=1e-12)
+    hot = precool([Composition(grid, N, M, "C", 1.0, None, optics=po,
+                               collisional_heating=lambda inp, area, T: 1e-3 * area * (inp.T - T))], inp, grain_energy=True)
+    assert np.all(hot.t_dust[0] > p0.t_dust[0])
+
+
+def test_extinction_of_the_gsd_state_is_the_blended_pseudo_bins():
+    """gsd.optics.extinction (M10): linear in the dust, a bin at a pseudo-bin's state gives that pseudo-bin's C_ext,
+    and the small-grain state has the steeper near-UV curve (A(0.32 um)/A_V)."""
+    from pycalima.gsd import export_ramses as ex
+    from pycalima.gsd.optics import extinction, extinction_curve, pseudo_states
+
+    ch = ex.Chain("silicate", 3.3, np.array([5e-6, 2.5e-5]), 2)
+    lam = ex.RAMSES_LAMBDA_UM[100:150]
+    tab = ex.pseudo_bin_optics(ch, n=5, n_nodes=4, lam_um=lam)          # [1, 5, lam, 3]
+    g = ch.grid()
+    eta = g.etas[0]
+    for k, sk in enumerate(pseudo_states(5)):
+        r = 1.0 + sk * (eta - 1.0)
+        N, M = np.array([1.0]), np.array([r * g.m_edges[0]])
+        np.testing.assert_allclose(extinction(g, N, M, tab), M[0] * (tab[0, k, :, 0] + tab[0, k, :, 1]), rtol=1e-12)
+    N, M = np.array([1.0]), np.array([1.5 * g.m_edges[0]])
+    np.testing.assert_allclose(extinction(g, 3 * N, 3 * M, tab), 3 * extinction(g, N, M, tab), rtol=1e-12)
+    cs, rv_small = extinction_curve(extinction(g, N, M, tab), lam)
+    cl, _ = extinction_curve(extinction(g, N, np.array([0.95 * g.m_edges[1]]), tab), lam)
+    assert 1.0 < rv_small < 10.0 and cs[0] > cl[0]          # A(0.32 um) / A_V: the small grains' steeper curve
