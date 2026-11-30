@@ -2436,6 +2436,39 @@ def test_a_shifted_yield_is_zero_below_its_threshold_and_the_law_above():
     assert photo.ionisation_rate(field1, sigma, y, E) == 0.0 < photo.ionisation_rate(field1, sigma, interp, E)
 
 
+def test_a_step_out_of_the_live_top_extends_the_live_set_and_books_no_explosion():
+    """In a field band below the intact cation's IP(+1) but above the lowest of its shifted ones (C24H12 at N_H0+2, 0.31
+    eV lower), the joint chain's +1 ionises at those N_H, so +2 is live (``_live``) and their ionisations land on it;
+    +2 ionises at no N_H there (IP(+2) ~ 15 eV), so nothing leaves the chain: no Coulomb explosion. Until 2026-11-30 +2
+    was not live (the intact thresholds alone decided) and each of those steps was booked as an explosion of the whole
+    molecule. The charge-averaged chain, which has no shifts, keeps its live set."""
+    from pycalima.pahchem.baseline import Environment
+
+    mol, = _v400_parents(("C24H12 (18)",))
+    pop = _joint([mol])
+    own, i1 = pop.library[0], 1 - pop.zmin
+    nn = own.nh + pop.p.superh_levels + 1
+    d = np.array([pop._threshold_shift(own, m, 1) for m in range(nn)])
+    ip1 = float(population.state_threshold(own, 1))
+    e_cut = ip1 + 0.5 * d.min()                                                  # between the two IP(+1)s
+    assert d.min() < -0.3
+    env = Environment("band", 10.0, 1e2, 1.4e-2, 100.0, None, field_powerlaw=1.0, field_e_min_ev=1.0,
+                      field_e_max_ev=e_cut)
+    shape = population.field_shape(env)
+    assert pop._live_charges(own, shape) == (-1, 0, 1, 2)
+    averaged = population.Population([mol], WINDOWS)
+    assert averaged._live_charges(averaged.library[0], shape) == (-1, 0, 1)
+    k = pop.valence_ionisation_rates(shape)[0]
+    reach = ip1 + d < e_cut
+    assert np.all(k[i1, ~reach] == 0.0) and np.all(k[i1, reach] > 0.0) and not np.any(k[i1 + 1])
+    net, = pop.joint_networks(env)
+    up = sum(q.rate for q in net.processes if q.name.startswith(("ionisation (dZ +1)", "deposit dZ +1")))
+    assert up[list(net.charges).index(1), reach] == pytest.approx(env.g0 * k[i1, reach], rel=1e-12)
+    assert pop.chain_overflow(env)[0] == 0.0
+    (zs, F), = pop.joint_fractions(env)
+    assert zs[-1] == 2 and F[-1].sum() > 0.0 and F.sum() == pytest.approx(1.0, abs=1e-12)
+
+
 def test_population_calibrates_the_pahdb_v400_thresholds_by_default():
     """``Params.threshold_calibration``: "measured" (the default) adds CALIBRATED_SHIFTS to the PAHdb v4.00 molecules
     the caller has not shifted, on copies; "none" keeps the DFT thresholds. A molecule the caller shifted (a scan) and

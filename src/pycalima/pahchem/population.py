@@ -2710,13 +2710,21 @@ class Population:
         costs only the states the field reaches (in a field cut at 13.6 eV, those whose threshold from below is under
         13.6 eV, as WD01 eq. 22). Where C 1s absorption has its own branching (``_kshell_on``), every state is live: its
         +2 and +3 steps reach past the states the valence photons reach, and were counted as Coulomb explosions before
-        2026-11-19 (an X-ray field's whole K-shell rate out of the live top)."""
+        2026-11-19 (an X-ray field's whole K-shell rate out of the live top).
+
+        With the joint chain the one below ionises if it does at any N_H, at the lowest of its shifted thresholds
+        (``_threshold_shift``, ``_shifted_yield``: a yield is non-zero from its threshold on, so the lowest decides).
+        Until 2026-11-30 only the intact threshold counted, and the joint chain booked the ionisations of the live top's
+        states of lower threshold (super-hydrogenated, or dehydrogenated with ``threshold_shifts = "andrews16"``) as
+        Coulomb explosions of the whole molecule, though they land on the next charge, inside the ladder: C34H16 (7203)
+        and C28H14 (2226) at +2 under Kurucz 20-40 kK stars, whose N_H0+2 states ionise from 13.51 and 13.60 eV."""
         key = ("live", shape)
         if key not in self._arrays and (self.p.cosmic_rays or self.p.hot_gas or self._kshell_on(shape)):
             self._arrays[key] = self.present.copy()        # passages and C 1s Auger steps (+1 ... +3) reach every charge
         if key not in self._arrays:
             field1 = _unit_field(shape)
             live = self.present.copy()
+            K = int(self.p.superh_levels)
             for s, mol in enumerate(self.library):
                 for z in mol.charges:
                     if z < 2:
@@ -2724,7 +2732,10 @@ class Population:
                     i = z - self.zmin
                     if live[s, i - 1]:
                         sigma = photo.sigma_uv(mol.nc, z - 1, E_PH, self.p.uv_cross_section) * self.p.sigma_scale
-                        live[s, i] = photo.ionisation_rate(field1, sigma, _yield(mol, z - 1, self.p), E_PH) > 0.0
+                        shifts = ([self._threshold_shift(mol, m, z - 1) for m in range(mol.nh + K + 1)]
+                                  if self._joint_on() else [])
+                        y = _shifted_yield(mol, z - 1, self.p, min([0.0, *shifts]))
+                        live[s, i] = photo.ionisation_rate(field1, sigma, y, E_PH) > 0.0
                     else:
                         live[s, i] = False
             self._arrays[key] = live
