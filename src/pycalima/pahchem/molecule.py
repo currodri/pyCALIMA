@@ -68,7 +68,8 @@ class PAHSpecies:
         IR-inactive modes, the first in mode order: a stable sort, the same
         on every machine; until 2026-11-30 NumPy's default sort broke those
         ties by its CPU's SIMD kernel, and the laptop and megatron dropped
-        different modes of 20 of 33 molecules, C24H12 and C54H18 among them),
+        different modes of coronene and of 19 of the 33 molecules of the GSD
+        P0 truth, C54H18 and C216H36 among them),
         and rescales the Einstein A of the modes left in each window to
         nh / N_H of the window's total. In PAHdb a few symmetric combinations
         carry nearly all of a window's intensity (95 % of the coronene C-H

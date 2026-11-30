@@ -258,7 +258,9 @@ higher charges, as before). In the population every molecule runs from its lowes
   (C54 from +5, C150 from +9) absorbs below it without ionising.
 - **Live states** (`Population._live`). Above +1 only photoionisation raises the charge, so a state is live if the
   one below ionises in that field shape. The others hold f = 0 exactly and get no basis. In fields cut at 13.6 eV the
-  cold-limit ladder adds only the states that field reaches.
+  cold-limit ladder adds only the states that field reaches. With the joint chain (§2.2h) the one below counts as
+  ionising if it does at any N_H, at its shifted threshold (since 2026-11-30; before, a super-H state's ionisation out
+  of the live top was booked as a Coulomb explosion).
 - **Top state.** Ionisation out of ⌊0.2 N_C⌋ is the molecule's Coulomb explosion (`chain_overflow`, a destruction
   rate).
 - **C 1s absorption and Auger decay** (stage 3, 2026-11-03; `Params.kshell = "auger"`, the default; `"single"` keeps the
@@ -1097,6 +1099,11 @@ What the joint chain does with these:
     threshold, a state of lower threshold (a super-H neutral or cation) takes its own absolute rate instead
     (`Population.valence_ionisation_rates`, since 2026-11-25). Before, it took the intact state's zero, so a
     band-split field lost that ionisation; full fields are unchanged.
+
+    Each shifted yield is the yield law at E − shift itself (`population._shifted_yield`, since 2026-11-30): zero below
+    the shifted threshold exactly. Before, the intact yield on E_PH was interpolated at E − shift, which across E_PH's
+    13.6–13.91 eV cell ionised C₁₉₆H₃₈'s +5 from 13.51 eV instead of 13.65 in fields cut at 13.6 eV (CALIMA_GSD_dev
+    `studies/pah_lean_20261127`, "P0 rebuild").
 
 **Validity.** It holds in PDR and diffuse gas. There the super-H share is ≤ 1 % at caps of 4, 8 and 12, and none of the
 choices above moves the results. In UV-shielded gas (G0 ≲ 10⁻², n ≳ 100) H addition outruns the photo-loss, and the
