@@ -210,8 +210,8 @@ def main():
             for rule, t in (("relative", TOL_REL), ("absolute", TOL)):
                 need[rule] = next((r for r in radii if all(res["worst"][r][c][q] <= t[q] for c in CELLS for q in t)),
                                   None)
-            keys = (*TOL, *TOL_REL, *CROSS)
-            worst_r = {r: {q: max(res["worst"][r][c][q] for c in CELLS) for q in keys} for r in radii}
+            worst_r = {r: {q: max(res["worst"][r][c][q] for c in CELLS) for q in (*TOL, *TOL_REL, *CROSS)}
+                       for r in radii}
             report["layouts"][lname].append(dict(chain=label, bin=i, a_lo=res["a_lo"], a_hi=res["a_hi"],
                                                  radii_needed=need[a.rule], radii_needed_by_rule=need,
                                                  worst=worst_r, worst_cells=res["worst"]))
