@@ -152,7 +152,9 @@ class CellInputs:
       values.
     - ``T_d``: the dust temperature [K].
     - ``v_turb`` [cm/s] and ``L`` [cm]: the turbulence and its driving scale.
-    - ``photons`` (``charging.PhotonGroups``), ``G0_bg`` [Habing] and ``ions`` [(n, z, m)]: for the charge.
+    - ``photons`` (``charging.PhotonGroups``), ``G0_bg`` [Habing] and ``ions`` [(n, z, m)]: for the charge. Give every
+      ion of the cell (RAMSES's NGSD=1 charge takes all of RTZ's singly charged ions, as one effective H+:
+      ``charging.effective_ions``); None: H+ at n_e (labelled).
     - ``neutral``: the neutral fraction of each key element in the gas (1 if absent). Its ionised part accretes with
       the grains' Coulomb factor from precool. ``stages`` supersedes it.
     - ``n_HI``: the atomic hydrogen [cm^-3] that re-hydrogenates the covalent bins (None: n_H, all atomic, labelled).

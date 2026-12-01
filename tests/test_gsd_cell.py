@@ -99,6 +99,61 @@ def test_area_node_charge_at_a_node_radius_is_the_charging_models(silicate_charg
     np.testing.assert_allclose([got["Zmean"], got["Gamma"]], [ref.Zmean[0], ref.Gamma[0]], rtol=1e-10)
 
 
+def test_effective_ion_gives_the_charge_of_the_ion_mixture(silicate_charging):
+    """Singly charged ions enter the charge balance only through n_i / m_i^1/2: a mixture of H+, He+ and C+ and the
+    one H+ at n_eff give the same charge and rates; He++ is kept as it is."""
+    from pycalima.gsd.charging import M_H, effective_ions
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    _, ch = silicate_charging
+    ph = _isrf_photons(ch.L0, ch.L1)
+    m_he, m_c = 6.6446573e-24, 12.011 * 1.66053906660e-24
+    mix = [(3e-3, 1.0, M_H), (1e-3, 1.0, m_he), (4e-3, 2.0, m_he), (2e-3, 1.0, m_c)]
+    eff = effective_ions(mix)
+    assert eff[0][1:] == (1.0, M_H) and eff[1:] == [(4e-3, 2.0, m_he)]
+    np.testing.assert_allclose(eff[0][0], 3e-3 + 1e-3 * np.sqrt(M_H / m_he) + 2e-3 * np.sqrt(M_H / m_c), rtol=1e-15)
+    for i, j, T in ((0, 0, 100.0), (2, 1, 8e3)):
+        gt = rg.GroupChargingTable(ch.table_at(i, float(ch.node_radii[i][j])), egy=ph.egy)
+        r1 = gt.solve(ph.N, 2.99792458e10, T, 1e-2, mix, recomb=None, lattice=True)
+        r2 = gt.solve(ph.N, 2.99792458e10, T, 1e-2, eff, recomb=None, lattice=True)
+        for k in ("Zmean", "Zsigma", "Gamma", "Lambda"):
+            np.testing.assert_allclose(r2[k], r1[k], rtol=1e-12, err_msg=k)
+
+
+def test_gh3_is_the_gaussian_average_and_leaves_a_discrete_charge(silicate_charging):
+    """``wide_gh3``: with its outer nodes on integer charges, the 3-point rule integrates a quadratic in Z exactly over
+    the Gaussian of <Z>, sigma (the central node is the closure's value at <Z>); a discrete P(Z) keeps its exact sums;
+    on a wide P(Z) the area-node solve takes the rule (``wide='gh3'``, the default) or the rates at <Z>
+    (``wide='mean'``)."""
+    from pycalima.gsd.charging import AreaNodeCharging, wide_gh3
+
+    class Quadratic:
+        t = {"Zmin": -1e9, "Zmax": 1e9}
+
+        def _heating_cooling_arr(self, z):
+            return 2.0 + 0.5 * z + 0.25 * z * z, 1.0 - z * z
+
+    q = Quadratic()
+    g0, l0 = q._heating_cooling_arr(30.0)
+    r = wide_gh3(q, {"discrete": False, "Zmean": 30.0, "Zsigma": 3.0 * np.sqrt(3.0), "Gamma": g0, "Lambda": l0})
+    np.testing.assert_allclose([r["Gamma"], r["Lambda"]], [2.0 + 15.0 + 0.25 * (900.0 + 27.0), 1.0 - 927.0],
+                               rtol=1e-12)
+    d = {"discrete": True, "Zmean": 1.0, "Zsigma": 0.5, "Gamma": 7.0, "Lambda": 3.0}
+    assert wide_gh3(Quadratic(), dict(d)) == d
+    grid, ch = silicate_charging
+    mean = AreaNodeCharging("silicate", grid, radii_per_bin=2, groups=(ch.L0, ch.L1), wide="mean")
+    N, M = _carbon_state(grid, 1.0)
+    ph = _isrf_photons(ch.L0, ch.L1, 1e3)
+    s3, _ = ch.solve(N, M, ph, 8e3, 1e-2)
+    s1, _ = mean.solve(N, M, ph, 8e3, 1e-2)
+    assert not s3.discrete[-1]
+    np.testing.assert_array_equal(s3.Zmean, s1.Zmean)
+    np.testing.assert_array_equal(s3.Gamma[s3.discrete], s1.Gamma[s1.discrete])
+    assert s3.Gamma[-1] != s1.Gamma[-1] and abs(s3.Gamma[-1] / s1.Gamma[-1] - 1.0) < 0.1
+    with pytest.raises(ValueError):
+        AreaNodeCharging("silicate", grid, radii_per_bin=2, groups=(ch.L0, ch.L1), wide="gh5")
+
+
 def test_precool_is_linear_in_the_dust_and_keeps_the_charges(silicate_charging):
     from pycalima.gsd.cell import CellInputs, Composition, precool
 

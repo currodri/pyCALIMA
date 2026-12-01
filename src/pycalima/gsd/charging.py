@@ -276,6 +276,53 @@ def blend_table(t_lo, t_hi, a):
     return out
 
 
+#: the 3-point Gauss-Hermite rule of a Gaussian (exact for polynomials up to degree 5): offsets in sigma, weights
+GH3_X = math.sqrt(3.0) * np.array([-1.0, 0.0, 1.0])
+GH3_W = np.array([1.0, 4.0, 1.0]) / 6.0
+#: the closures of a wide P(Z)'s heating and cooling (``AreaNodeCharging(wide=...)``)
+WIDE_CLOSURES = ("gh3", "mean")
+
+
+def wide_gh3(gt, r):
+    """Gamma and Lambda of a wide P(Z) (``r["discrete"]`` False) as the 3-point Gauss-Hermite average over the
+    Gaussian of its <Z> and sigma: weights (1, 4, 1)/6 at <Z> + sigma 3^1/2 (-1, 0, 1). ``rt_group_charging``'s
+    closure takes them at <Z>, 5-8 % low for 10-200 nm grains in cold gas (CALIMA_GSD_dev
+    studies/charging_nort_20261130, F18). The central node is the closure's own value at <Z>; the outer two, clipped
+    to the bin's (Zmin, Zmax), take the rates linear between the integer charges around them: P(Z) lives on the
+    integers, and the kernels' continuation between them is not monotone (Lambda between Z = -1 and 0 peaks, 2.5x
+    its value at either integer, for a 0.1 um graphite grain at 9e3 K: CALIMA_GSD_dev studies/ramses_p5_20261130).
+    ``gt``: the ``GroupChargingTable`` of the solve ``r``, still at its cell. ``r`` is updated in place
+    (Lambda_auto and the d/d ln T stay the closure's); a discrete P(Z) is left as it is. Returns r."""
+    if r["discrete"]:
+        return r
+    zmin, zmax = float(gt.t["Zmin"]), float(gt.t["Zmax"])
+    z = np.clip(r["Zmean"] + r["Zsigma"] * GH3_X[[0, 2]], zmin, zmax)
+    z0 = np.minimum(np.floor(z), zmax - 1.0)
+    f = z - z0
+    h, c = gt._heating_cooling_arr(np.concatenate([z0, z0 + 1.0]))
+    hk = (1.0 - f) * h[:2] + f * h[2:]
+    ck = (1.0 - f) * c[:2] + f * c[2:]
+    r["Gamma"] = float(GH3_W[0] * hk[0] + GH3_W[1] * r["Gamma"] + GH3_W[2] * hk[1])
+    r["Lambda"] = float(GH3_W[0] * ck[0] + GH3_W[1] * r["Lambda"] + GH3_W[2] * ck[1])
+    return r
+
+
+def effective_ions(ions):
+    """The charge solve's ions with every singly charged ion as one H+ of density n_eff = sum n_i (m_H/m_i)^1/2.
+
+    The capture current of a z = 1 ion differs between species only by its thermal speed (the sticking is 1 and the
+    Coulomb factor J~(Z, 1, tau) depends on T alone), so the charge balance sees the z = 1 ions only through n_eff:
+    exact up to round-off (CALIMA_GSD_dev studies/charging_nort_20261130, follow-up 2). Ions of other charges are
+    kept as they are. ``ions``: [(n [cm^-3], z, m [g])]; returns [(n_eff, 1, M_H)] and the ions with z != 1, in
+    order. The grain-assisted recombination is per ion species (``RECOMB_IONS``) and does not use this list."""
+    ions = [(float(n), float(z), float(m)) for n, z, m in ions]
+    n_eff = 0.0
+    for n, z, m in ions:
+        if z == 1.0:
+            n_eff += n * math.sqrt(M_H / m)
+    return [(n_eff, 1.0, M_H)] + [(n, z, m) for n, z, m in ions if z != 1.0]
+
+
 class AreaNodeCharging:
     """One charge solve per bin at its area node, the grain-rate method of RAMSES (decided 2026-11-18).
 
@@ -286,6 +333,10 @@ class AreaNodeCharging:
     (``blend_table``) and solved once, with LG5 by default as in ``ChargingModel``. A bin's area-like rates are its
     weight w = int a^2 dN / a*^2 times the single-grain rates at a*; this is exact for rates proportional to a^2 and
     to a^3.
+
+    ``wide``: the heating and cooling of a wide P(Z), "gh3" (default: ``wide_gh3``, the 3-point Gauss-Hermite average)
+    or "mean" (``rt_group_charging``'s, at <Z>). The solve's ions are reduced to one effective H+ (``effective_ions``),
+    as RAMSES passes them with NGSD=1: give the cell's every singly charged ion (None: H+ at n_e, labelled).
 
     The covalent a-C(:H) bins ``gap_bins`` follow the cell's band gap (precool's hydrogen equilibrium). Their tables
     are also built for the intermediate materials ``acx<E_g>`` (``wdb06_yields``, labelled) at ``gap_nodes``; 5 nodes
@@ -300,13 +351,16 @@ class AreaNodeCharging:
     rate of some ion (``rt_group_charging.solve_cell``'s gate, the bins weighted by w)."""
 
     def __init__(self, material, grid, radii_per_bin=5, groups=AGN_GROUPS, cache=True, lattice=True, method=None,
-                 gap_bins=(), gap_nodes=ACX_GAP_NODES, u_grid=None):
+                 gap_bins=(), gap_nodes=ACX_GAP_NODES, u_grid=None, wide="gh3"):
         counts = np.broadcast_to(np.asarray(radii_per_bin, int), (grid.n_bins,))
         if np.any(counts < 2):
             raise ValueError("radii_per_bin must be at least 2 (the bin's edges)")
+        if wide not in WIDE_CLOSURES:
+            raise ValueError(f"wide must be one of {WIDE_CLOSURES}")
         self.material, self.grid, self.method = material, grid, method
         self.wdb06_material = charging_material(material)
         self.lattice = bool(lattice)
+        self.wide = wide
         self.L0, self.L1 = (np.asarray(g, float) for g in groups)
         a_e = grid.a_edges
         self.node_radii = [np.geomspace(a_e[i], a_e[i + 1], int(counts[i])) for i in range(grid.n_bins)]
@@ -358,9 +412,12 @@ class AreaNodeCharging:
                   for i, a in enumerate(a_star)]
         if recomb not in (None, "cell"):
             raise ValueError("recomb must be None or 'cell'")
-        ions = [(n_e, 1.0, M_H)] if ions is None else list(ions)
+        ions = effective_ions([(n_e, 1.0, M_H)] if ions is None else ions)
         res = [gt.solve(photons.N, c_red, T, n_e, ions, G0_bg=G0_bg, recomb=None if recomb is None else "gauss",
                         lattice=self.lattice) for gt in tables]
+        if self.wide == "gh3":
+            for gt, r in zip(tables, res):
+                wide_gh3(gt, r)
         if recomb == "cell":
             _refine_important(tables, res, w)
         env = dict(T=float(T), n_e=float(n_e), ions=ions, G0_bg=float(G0_bg), N=np.array(photons.N, float),
@@ -371,14 +428,15 @@ class AreaNodeCharging:
                     c_red=C_CGS, gap=None):
         """The charge state of bin i's grains at ``radii`` inside the bin (its tables blended in radius, as at the
         area node), as a ``ChargeState`` on those radii: for rates that vary too steeply across a bin for its area
-        node alone (the Coulomb explosion; ``cell.precool``)."""
+        node alone (the Coulomb explosion; ``cell.precool``). Its heating and cooling are not used: they stay the
+        solve's closure (no ``wide_gh3``)."""
         if not (np.allclose(photons.L0, self.L0) and np.allclose(photons.L1, self.L1)):
             raise ValueError("photon groups differ from the tables' groups")
         from types import SimpleNamespace
 
         radii = np.asarray(radii, float)
         tables = [rg.GroupChargingTable(self.table_at(i, float(a), gap), egy=photons.egy) for a in radii]
-        ions = [(n_e, 1.0, M_H)] if ions is None else list(ions)
+        ions = effective_ions([(n_e, 1.0, M_H)] if ions is None else ions)
         res = [gt.solve(photons.N, c_red, T, n_e, ions, G0_bg=G0_bg, recomb=None, lattice=self.lattice)
                for gt in tables]
         env = dict(T=float(T), n_e=float(n_e), ions=ions, G0_bg=float(G0_bg), N=np.array(photons.N, float),
