@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """GroupChargingTable.solve against the RAMSES grain-charge bench, state by state (the full parity check).
 
-RAMSES's bench driver lgx_bench (RAMSES_dev studies/charge_lg5_20261118/scripts/lgx_bench.f90) solves every bin of the
-22-bin charging bench cold, as RAMSES's dust_interface would: the cell states of a RAMSES dump (wdb_dump_<rank>.bin,
-68 doubles per record, the records with columns 1, 2 = 0, 1, sub-sampled evenly to --ncell), the guess the previous
-bin's (same material) Z* scaled by the size ratio, dlnT 1e-5, alpha wanted (the Gaussian estimate) and the Coulomb
-factors, in mode 0 (WDB06rt) or 1 (LG5, rtg_lattice), rtg_wide_moments on or off. Its output per cell and bin (32
+RAMSES's bench driver lgx_bench (staging tests/dust_charge/lgx_bench.f90 since PR #90; before it RAMSES_dev studies/
+charge_lg5_20261118/scripts/lgx_bench.f90) solves every bin of the 22-bin charging bench cold, as RAMSES's
+dust_interface would: the cell states of a RAMSES dump (wdb_dump_<rank>.bin, 68 doubles per record, the records with
+columns 1, 2 = 0, 1, sub-sampled evenly to --ncell), the guess the previous bin's (same material) Z* scaled by the size
+ratio, dlnT 1e-5, alpha wanted (the Gaussian estimate) and the Coulomb factors, in mode 0 (WDB06rt) or 1 (LG5,
+rtg_lattice). PR #90 removed rtg_wide_moments (wide moments always on): --no-wide-moments has no RAMSES counterpart
+since. Its output per cell and bin (32
 doubles): Zmean, Zsigma, discrete, Gamma, Lambda + Lambda_auto, D(-1, 1, 2, 3), alpha (10 ions), alpha after
 rtgroups_refine_alpha (wide P(Z)), Zstar, flags (1: D the solve's own, 2: alpha from the tail; LG5 flags D only),
 time [ns].
