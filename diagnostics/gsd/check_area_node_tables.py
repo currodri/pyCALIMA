@@ -6,13 +6,23 @@ This script sets each bin's blended charge against the direct table at random a*
 radii, in the five illustrative phases of the grain-operator study (fields cut at 13.6 eV), an H II cell and a hot
 cell, with LG5 (the NGSD=1 default) and the full solve.
 
-Pass, per bin and radius count (fixed before running, CALIMA_GSD_dev studies/ramses_p5_20261130 DESIGN.md section 5):
-|d<Z>| <= 0.05 charges, |dGamma|/Gamma and |dLambda|/Lambda <= 1 %, and the explosion rate within 10 % wherever it
-exceeds 1e-20 s^-1 (both below it count as equal). The fewest radii that pass in every cell, per bin, are printed, with
-the tables and memory per node that implies for RAMSES (neighbouring bins share their edge radius).
+Pass, per bin and radius count, by the user's rule of 2026-11-30 (``--rule relative``, the default; CALIMA_GSD_dev
+studies/ramses_p5_20261130 DESIGN.md section 10.5):
+- |d<Z>| / max(1, |<Z>|) <= 0.05 in the cells below 1e6 K;
+- |dGamma| and |dLambda| <= 1 % of max(Gamma, Lambda), the grain's larger energy exchange with the gas, in every
+  cell: each rate is judged where it matters, and the hot cell's Gamma against the cooling;
+- the explosion rate within 10 % wherever it exceeds 1e-20 s^-1 (both below it count as equal);
+- a sample whose direct and blended solves fall on opposite sides of the solve's narrow/wide switch (sigma =
+  ``rt_group_charging.SIGMA_DISCRETE``; their ``discrete`` flags differ) is not judged: the step there is the solve's
+  (a wide P(Z) takes Gamma and Lambda at its mean), which no table spacing removes. Such samples are counted, and
+  their worst errors recorded.
+``--rule absolute`` is the pre-registered rule (DESIGN.md section 5): |d<Z>| <= 0.05 charges, |dGamma|/Gamma and
+|dLambda|/Lambda <= 1 % in every cell and every sample, the explosion as above. The fewest radii that pass in every
+cell, per bin, are printed, with the tables and memory per node that implies for RAMSES (neighbouring bins share their
+edge radius).
 
     python diagnostics/gsd/check_area_node_tables.py OUTDIR [--layouts bench,carbon7,s14] [--radii 2,3,5]
-        [--n-random 20] [--workers 1] [--u-grid ramses|default] [--seed 5]
+        [--n-random 20] [--workers 1] [--u-grid ramses|default] [--seed 5] [--rule relative|absolute]
 
 Writes OUTDIR/area_node_tables.json, .txt and .png. The direct tables are cached as every ``bin_table`` (the
 ``gsd_charging`` dataset cache); a 1 um bin's random radii take ~1 s each to build.
@@ -34,9 +44,14 @@ CELLS = {"WNM": (1.7, 0.5, 8000.0, 0.012, 13.6), "CNM": (1.7, 40.0, 80.0, 0.024,
          "translucent": (10.0, 300.0, 50.0, 0.14, 13.6), "PDR": (2e4, 5e4, 600.0, 7.0, 13.6),
          "dense": (0.01, 1e4, 15.0, 1e-3, 13.6), "HII": (1e3, 10.0, 8000.0, 10.0, 500.0),
          "hot": (1.7, 1.0, 1e6, 1.2, 13.6)}
+#: the pre-registered rule (--rule absolute), over every sample
 TOL = dict(dZ=0.05, dGamma=0.01, dLambda=0.01, dexpl=0.10)
-#: also recorded, not a pass criterion: |d<Z>| / max(1, |<Z>|), the charge error relative to the grain's charge
-EXTRA = ("dZrel",)
+#: the user's rule of 2026-11-30 (--rule relative), over the samples on one side of the solve's narrow/wide switch:
+#: dZrel = |d<Z>| / max(1, |<Z>|) (not in the hot cell), dGx / dLx = |dGamma| / |dLambda| over max(Gamma, Lambda)
+TOL_REL = dict(dZrel=0.05, dGx=0.01, dLx=0.01, dexplx=0.10)
+#: the worst errors of the samples across the switch (recorded, not judged), and their count
+CROSS = ("dGcross", "dZcross", "n_cross")
+HOT = ("hot",)
 K_EXPLODE_MIN = 1e-20
 MIB = 2.0 ** 20
 
@@ -94,7 +109,7 @@ def check_bin(task):
     a_rand = np.exp(rng.uniform(math.log(a_lo), math.log(a_hi), n_random))
     nodes = {r: np.geomspace(a_lo, a_hi, r) for r in radii_counts}
     tabs = {r: [bin_table(material, float(x), L0, L1, True, u_grid) for x in nodes[r]] for r in radii_counts}
-    worst = {r: {c: {k: 0.0 for k in (*TOL, *EXTRA)} for c in CELLS} for r in radii_counts}
+    worst = {r: {c: {k: 0.0 for k in (*TOL, *TOL_REL, *CROSS)} for c in CELLS} for r in radii_counts}
     for a in a_rand:
         direct = bin_table(material, float(a), L0, L1, True, u_grid)
         for cname, (G0, n_H, T, n_e, top) in CELLS.items():
@@ -113,15 +128,28 @@ def check_bin(task):
                     rb = gb.solve(ph.N, 2.99792458e10, T, n_e, ions, recomb=None, lattice=lattice)
                     kb = _explosion(gb, rb, a, env)
                     w = worst[r][cname]
-                    w["dZ"] = max(w["dZ"], abs(rb["Zmean"] - rd["Zmean"]))
-                    w["dZrel"] = max(w["dZrel"], abs(rb["Zmean"] - rd["Zmean"]) / max(1.0, abs(rd["Zmean"])))
+                    dz = abs(rb["Zmean"] - rd["Zmean"])
+                    w["dZ"] = max(w["dZ"], dz)
                     if rd["Gamma"] > 0:
                         w["dGamma"] = max(w["dGamma"], abs(rb["Gamma"] / rd["Gamma"] - 1.0))
                     lam_d, lam_b = rd["Lambda"] + rd["Lambda_auto"], rb["Lambda"] + rb["Lambda_auto"]
                     if lam_d > 0:
                         w["dLambda"] = max(w["dLambda"], abs(lam_b / lam_d - 1.0))
-                    if max(kd, kb) > K_EXPLODE_MIN:
-                        w["dexpl"] = max(w["dexpl"], abs(kb - kd) / max(kd, kb))
+                    dk = abs(kb - kd) / max(kd, kb) if max(kd, kb) > K_EXPLODE_MIN else 0.0
+                    w["dexpl"] = max(w["dexpl"], dk)
+                    scale = max(abs(rd["Gamma"]), abs(lam_d))
+                    dg = abs(rb["Gamma"] - rd["Gamma"]) / scale if scale > 0 else 0.0
+                    if bool(rb["discrete"]) != bool(rd["discrete"]):
+                        w["n_cross"] += 1
+                        w["dGcross"] = max(w["dGcross"], dg)
+                        w["dZcross"] = max(w["dZcross"], dz / max(1.0, abs(rd["Zmean"])))
+                        continue
+                    if cname not in HOT:
+                        w["dZrel"] = max(w["dZrel"], dz / max(1.0, abs(rd["Zmean"])))
+                    w["dGx"] = max(w["dGx"], dg)
+                    if scale > 0:
+                        w["dLx"] = max(w["dLx"], abs(lam_b - lam_d) / scale)
+                    w["dexplx"] = max(w["dexplx"], dk)
     return dict(material=material, a_lo=a_lo, a_hi=a_hi, worst=worst)
 
 
@@ -141,6 +169,7 @@ def main():
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--u-grid", choices=("ramses", "default"), default="ramses")
     ap.add_argument("--seed", type=int, default=5)
+    ap.add_argument("--rule", choices=("relative", "absolute"), default="relative")
     a = ap.parse_args()
     from pycalima.gsd.charging import RAMSES_U_GRID, U_GRID
     from pycalima.models.dust_charge import rt_group_charging as rg
@@ -165,46 +194,57 @@ def main():
     else:
         results = [check_bin(t) for t in tasks]
     shared, per_rank = table_mib(u_grid)
-    report = {"tolerance": TOL, "u_grid": u_grid, "radii": radii, "n_random": a.n_random, "cells": CELLS,
+    tol = TOL_REL if a.rule == "relative" else TOL
+    report = {"rule": a.rule, "tolerance": tol, "tolerance_absolute": TOL, "tolerance_relative": TOL_REL,
+              "u_grid": u_grid, "radii": radii, "n_random": a.n_random, "cells": CELLS,
               "table_mib_shared": shared, "table_mib_rank": per_rank, "layouts": {}}
     lines = [f"area-node table check: u_grid {u_grid}, radii {radii}, {a.n_random} random a* per bin, LG5 and full",
-             f"tolerance {TOL}; one radius table {shared:.2f} MiB node-shared + {per_rank:.3f} MiB per rank", ""]
+             f"rule {a.rule}, tolerance {tol}; one radius table {shared:.2f} MiB node-shared + {per_rank:.3f} MiB per "
+             f"rank", ""]
     for lname in lays:
         rows = [(k, r) for k, r in zip(keys, results) if k[0] == lname]
         report["layouts"][lname] = []
         n_tab = 0
         for (_, label, i), res in rows:
-            need = None
-            for r in radii:
-                ok = all(res["worst"][r][c][q] <= TOL[q] for c in CELLS for q in TOL)
-                if ok:
-                    need = r
-                    break
-            worst_r = {r: {q: max(res["worst"][r][c][q] for c in CELLS) for q in TOL} for r in radii}
+            need = {}
+            for rule, t in (("relative", TOL_REL), ("absolute", TOL)):
+                need[rule] = next((r for r in radii if all(res["worst"][r][c][q] <= t[q] for c in CELLS for q in t)),
+                                  None)
+            keys = (*TOL, *TOL_REL, *CROSS)
+            worst_r = {r: {q: max(res["worst"][r][c][q] for c in CELLS) for q in keys} for r in radii}
             report["layouts"][lname].append(dict(chain=label, bin=i, a_lo=res["a_lo"], a_hi=res["a_hi"],
-                                                 radii_needed=need, worst=worst_r, worst_cells=res["worst"]))
+                                                 radii_needed=need[a.rule], radii_needed_by_rule=need,
+                                                 worst=worst_r, worst_cells=res["worst"]))
+            if a.rule == "relative":
+                per_r = [f"r={r}: dZrel {w['dZrel']:.2e} dGx {w['dGx']:.2e} dLx {w['dLx']:.2e} dk {w['dexplx']:.2e}"
+                         f" cross {int(w['n_cross'])} (dG {w['dGcross']:.2e})" for r, w in worst_r.items()]
+            else:
+                per_r = [f"r={r}: dZ {w['dZ']:.2e} dG {w['dGamma']:.2e} dL {w['dLambda']:.2e} dk {w['dexpl']:.2e}"
+                         for r, w in worst_r.items()]
             lines.append(f"{lname:8s} {label:9s} bin {i:2d} {res['a_lo']*1e7:8.3f}-{res['a_hi']*1e7:8.2f} nm: "
-                         f"needs r = {need}; " + "; ".join(
-                             f"r={r}: dZ {worst_r[r]['dZ']:.2e} dG {worst_r[r]['dGamma']:.2e} "
-                             f"dL {worst_r[r]['dLambda']:.2e} dk {worst_r[r]['dexpl']:.2e}" for r in radii))
+                         f"needs r = {need[a.rule]} (absolute rule: {need['absolute']}); " + "; ".join(per_r))
         for label in {row[0][1] for row in rows}:
             need = [x["radii_needed"] for x in report["layouts"][lname] if x["chain"] == label]
             rr = [n if n is not None else max(radii) for n in need]
             n_tab += sum(n - 1 for n in rr) + 1
         n5 = sum(sum(max(radii) - 1 for x in report["layouts"][lname] if x["chain"] == lab) + 1
                  for lab in {row[0][1] for row in rows})
+        n_open = sum(x["radii_needed"] is None for x in report["layouts"][lname])
         report["layouts"][lname + "_tables"] = dict(needed=n_tab, at_r_max=n5, mib_node=n_tab * shared,
-                                                    mib_node_r_max=n5 * shared, mib_rank=n_tab * per_rank)
+                                                    mib_node_r_max=n5 * shared, mib_rank=n_tab * per_rank,
+                                                    bins_beyond_r_max=n_open)
+        if n_open:
+            lines.append(f"{lname}: {n_open} bins need more than r = {max(radii)} (counted at r = {max(radii)})")
         lines.append(f"{lname}: {n_tab} radius tables at the radii needed ({n_tab * shared:.1f} MiB per node, "
                      f"{n_tab * per_rank:.2f} MiB per rank); at r = {max(radii)}: {n5} ({n5 * shared:.1f} MiB)")
         lines.append("")
     open(os.path.join(a.out, "area_node_tables.txt"), "w").write("\n".join(lines) + "\n")
     json.dump(report, open(os.path.join(a.out, "area_node_tables.json"), "w"), indent=1, default=float)
     print("\n".join(lines))
-    figure(report, os.path.join(a.out, "area_node_tables.png"))
+    figure(report, os.path.join(a.out, "area_node_tables.png"), a.rule)
 
 
-def figure(report, path):
+def figure(report, path, rule="relative"):
     import matplotlib
 
     matplotlib.use("Agg")
@@ -216,10 +256,14 @@ def figure(report, path):
     radii = report["radii"]
     lays = [k for k in report["layouts"] if not k.endswith("_tables")]
     fig, axes = plt.subplots(len(lays), 2, figsize=(10, 2.8 * len(lays)), squeeze=False)
+    if rule == "relative":
+        panels = (("dZrel", r"$\max|\Delta\langle Z\rangle|/\max(1,|\langle Z\rangle|)$"),
+                  ("dGx", r"$\max|\Delta\Gamma|/\max(\Gamma,\Lambda)$"))
+    else:
+        panels = (("dZ", r"$\max|\Delta\langle Z\rangle|$"), ("dGamma", r"$\max|\Delta\Gamma|/\Gamma$"))
     for row, lname in zip(axes, lays):
-        for ax, (q, lab) in zip(row, (("dZ", r"$\max|\Delta\langle Z\rangle|$"),
-                                      ("dGamma", r"$\max|\Delta\Gamma|/\Gamma$"))):
-            for r, mk in zip(radii, ("o", "s", "^", "v")):
+        for ax, (q, lab) in zip(row, panels):
+            for r, mk in zip(radii, ("o", "s", "^", "v", "D", "P")):
                 for chain, ls in (("graphite", "-"), ("silicate", "--")):
                     xs = [math.sqrt(x["a_lo"] * x["a_hi"]) * 1e7 for x in report["layouts"][lname] if x["chain"] == chain]
                     ys = [max(x["worst"][r][q], 1e-12) for x in report["layouts"][lname] if x["chain"] == chain]
