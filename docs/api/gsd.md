@@ -409,6 +409,7 @@ charging (phases 2a-2e of the plan). The AGN rim on the solver follows.
    pycalima.gsd.velocities
    pycalima.gsd.grain_motion
    pycalima.gsd.charging
+   pycalima.gsd.isrf_table
    pycalima.gsd.cell
    pycalima.gsd.sinks
    pycalima.gsd.pairs
