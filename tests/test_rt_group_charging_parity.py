@@ -1,12 +1,14 @@
 """GroupChargingTable.solve against RAMSES, state by state.
 
-tests/data/rtgroup_parity_lg5.npz holds 652 states of the RAMSES 22-bin charging bench (13 cases x 3000 cells x 22
-bins), from six bins (graphite 8.5, 63, 470 nm; silicate 2.6, 32, 390 nm), chosen to cover every branch of the solve
-of calima/dust_charging.f90 at RAMSES staging + PR #86 + calima/charge-lg5 7f842bb4: discrete and wide P(Z), the tail
-toward Z = 0, LG5's 5- and 7-charge windows, wide_moments used or not, small grains in very cold gas. With them, the
-outputs of the Fortran bench driver (lgx_bench) for WDB06rt and LG5 (rtg_lattice), rtg_wide_moments on and off, and
-the six bins' tables trimmed to what these states use. Built by studies/pycalima_port_20261118/scripts/
-build_fixture.py; the full 858,000-state comparison is diagnostics/dust_charge/check_rtgroup_charging_parity.py.
+tests/data/rtgroup_parity_lg5.npz holds a few hundred states of the RAMSES 22-bin charging bench (13 cases x 3000 cells
+x 22 bins), from six bins (graphite 8.5, 63, 470 nm; silicate 2.6, 32, 390 nm), chosen to cover every branch of the
+solve of calima/dust_charging.f90 at RAMSES staging c53df693 (PR #90's tail sums, LG5 and wide moments with their
+review fixes): discrete and wide P(Z), the tail toward Z = 0, LG5's 5- and 7-charge windows, wide_moments used or
+not, small grains in very cold gas. With them, the outputs of staging's bench driver (tests/dust_charge/lgx_bench.f90,
+the PR's acceptance run) for WDB06rt and LG5 (rtg_lattice; PR #90 removed rtg_wide_moments, so wide_moments is on),
+and the six bins' tables trimmed to what these states use. Built by CALIMA_GSD_dev studies/ramses_p5_20261130
+scripts/m1/fixture90.py (after pycalima_port_20261118's build_fixture.py); the full 858,000-state comparison is that
+study's scripts/m1/parity90.py.
 
 The criterion is round-off: |rel| <= 1e-10 on every output and the same branch flags (discrete; D the solve's own;
 alpha from the tail) in every state. Two outputs are compared in the forms where round-off is small: a charge (<Z>,
@@ -22,8 +24,7 @@ import numpy as np
 import pytest
 
 FIXTURE = Path(__file__).resolve().parent / "data" / "rtgroup_parity_lg5.npz"
-CONFIGS = {"c6wdb": {}, "c6wdb_off": {"wide_moments": False}, "c6lg": {"lattice": True},
-           "c6lg_off": {"lattice": True, "wide_moments": False}}
+CONFIGS = {"c90wdb": {}, "c90lg": {"lattice": True}}
 M_HION, M_HEION = 1.67262192e-24, 6.6446573e-24
 COLS = (["Zmean", "Zsigma", "discrete", "Gamma", "Lambda", "D-1", "D+1", "D+2", "D+3"]
         + [f"alpha{j}" for j in range(10)] + ["Zstar", "flags"])
