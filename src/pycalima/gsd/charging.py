@@ -456,6 +456,69 @@ def _refine_important(tables, res, w):
             gt.refine_recombination(r, None)
 
 
+def model_distribution(gt, Zstar, sigma, kw, gw, kx=(), gx=(), tail=1e-12):
+    """The model P(Z) of a wide LG5 solve (``ChargeState.model_distribution``) on table ``gt``, whose cell is set:
+    (charges, P). ``kw``, ``gw``: the window's charges and g there; ``kx``, ``gx``: the outer nodes."""
+    t = gt.t
+    klo, khi = rg._nint(t["Zmin"]), rg._nint(t["Zmax"])
+    lo = int(max(t["Zmin"], np.floor(Zstar - 8 * sigma - 10)))
+    hi = int(min(t["Zmax"], np.ceil(Zstar + 8 * sigma + 10)))
+    # the nodes in _tail_sums' order (the first value at a charge is kept): the window, the kink charges -2 .. 1
+    # within lo .. hi-1, the outer nodes, two charges between the kink and the window
+    kw = [int(round(float(x))) for x in kw]
+    nodes = {k: float(g) for k, g in zip(kw, gw)}
+    for kq in range(-2, 2):
+        if kw[0] <= kq <= kw[-1] or kq < klo or kq + 1 > khi or kq < lo or kq > hi - 1:
+            continue
+        nodes[kq] = float(gt._gi(kq))
+    for kq, g in zip(kx, gx):
+        kq = int(round(float(kq)))
+        if kq < klo or kq + 1 > khi or kq in nodes:
+            continue
+        nodes[kq] = float(g)
+    if kw[0] > 1 and lo <= 1:
+        a0, b0 = 1, kw[0]
+        for q in (1, 2):
+            kq = rg._nint(a0 + (b0 - a0) * q / 3.0)
+            if kq <= a0 or kq >= b0 or kq in nodes:
+                continue
+            nodes[kq] = float(gt._gi(kq))
+    xn = np.array(sorted(nodes), dtype=float)
+    yn = np.array([nodes[int(x)] for x in xn])
+    nn = xn.size
+    dk = np.zeros(nn)
+    dk[0] = (yn[1] - yn[0]) / (xn[1] - xn[0])
+    dk[-1] = (yn[-1] - yn[-2]) / (xn[-1] - xn[-2])
+    for i in range(1, nn - 1):
+        s0 = (yn[i] - yn[i - 1]) / (xn[i] - xn[i - 1])
+        s1 = (yn[i + 1] - yn[i]) / (xn[i + 1] - xn[i])
+        if s0 * s1 > 0.0:
+            w1 = 2.0 * (xn[i + 1] - xn[i]) + (xn[i] - xn[i - 1])
+            w2 = (xn[i + 1] - xn[i]) + 2.0 * (xn[i] - xn[i - 1])
+            dk[i] = (w1 + w2) / (w1 / s0 + w2 / s1)
+
+    def gmod(kz):
+        xx = float(kz)
+        if xx <= xn[0]:
+            return yn[0] + dk[0] * (xx - xn[0])
+        if xx >= xn[-1]:
+            return yn[-1] + dk[-1] * (xx - xn[-1])
+        i = int(np.searchsorted(xn, xx, side="right")) - 1
+        hh = xn[i + 1] - xn[i]
+        ww = (xx - xn[i]) / hh
+        return ((2.0 * ww ** 3 - 3.0 * ww ** 2 + 1.0) * yn[i] + (ww ** 3 - 2.0 * ww ** 2 + ww) * hh * dk[i]
+                + (-2.0 * ww ** 3 + 3.0 * ww ** 2) * yn[i + 1] + (ww ** 3 - ww ** 2) * hh * dk[i + 1])
+
+    Z = np.arange(lo, hi + 1, dtype=float)
+    lnf = np.zeros(Z.size)
+    for j in range(1, Z.size):
+        lnf[j] = lnf[j - 1] + gmod(lo + j - 1)
+    lnf -= lnf.max()
+    keep = lnf > np.log(tail)
+    P = np.exp(lnf[keep])
+    return Z[keep], P / P.sum()
+
+
 class ChargeState:
     """Charge distributions on a ``ChargingModel``'s radius grid. ``alpha`` [bins, ions] (cm^3 s^-1 per grain, the
     ions of ``rt_group_charging.RECOMB_IONS``): the grain-assisted recombination, where the solve computed it
@@ -506,18 +569,34 @@ class ChargeState:
         self._set(k)
         return gt.exact_distribution(r["Zstar"], r["Zsigma"])
 
+    def model_distribution(self, k):
+        """Integer charges and the solve's own model of P(Z) at grid radius k (D_z option 'model',
+        ``cell.Composition.focus``; RAMSES gsd_growth_focus = 'model'). The full solve's P(Z) is exact: as
+        ``exact_distribution``. An LG5 one, narrow or wide, is on the charges of ``exact_distribution`` with g a model
+        (``model_distribution``) through the window, the kink charges -2 .. 1 within those charges, ``_wide_moments``'
+        outer nodes where used, and two charges between the kink and the window when the window is above Z = 1
+        (``_tail_sums``' nodes and order); PCHIP between the nodes (its slopes), linear beyond (a narrow P(Z)'s
+        tails, from the window's edge increments, where no other node lies). ln P is its cumulative sum from the
+        lowest charge; trimmed below 1e-12 of its maximum and normalised, as ``exact_distribution``."""
+        r = self.results[k]
+        if "lg_kw" not in r:          # the full solve (lattice=False, or LG5's window does not fit): exact
+            return self.exact_distribution(k)
+        gt = self.model.tables[k]
+        self._set(k)
+        return model_distribution(gt, r["Zstar"], r["Zsigma"], r["lg_kw"], r["lg_gw"], *r["lg_outer"])
+
     def _set(self, k):
         """Restore this state's cell in table k (a later solve overwrites it)."""
         e = self.env
         self.model.tables[k]._set_cell(e["N"], e["c_red"], e["T"], e["n_e"], e["ions"], e["G0_bg"])
 
-    def ion_focusing(self, z_ion=1.0):
-        """Coulomb factor of ion capture, <J~(Z, z_ion)> over the exact P(Z)
-        (DS87, with the image potential), at every grid radius."""
+    def ion_focusing(self, z_ion=1.0, model=False):
+        """Coulomb factor of ion capture, <J~(Z, z_ion)> over the exact P(Z) (``model``: the solve's own model of it,
+        ``model_distribution``) (DS87, with the image potential), at every grid radius."""
         T = self.env["T"]
         out = np.empty(self.a.size)
         for k in range(self.a.size):
-            Z, P = self.exact_distribution(k)
+            Z, P = self.model_distribution(k) if model else self.exact_distribution(k)
             out[k] = float(P @ DS87_J_function_vec(Z, z_ion + 0 * Z, self.a[k] + 0 * Z, T + 0 * Z))
         return out
 

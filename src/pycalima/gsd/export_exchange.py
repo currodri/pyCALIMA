@@ -11,9 +11,10 @@ One small text file per chain (under 1 kB), in the order of RAMSES's dust chemty
 - the sublimation gate's T_d.
 
 The rest of each law is in closed form in the code (S(T), the ice coverage, the CO cut). Every file records the
-pyCALIMA commit that wrote it.
+pyCALIMA commit that wrote it. ``--rho`` sets a chain's grain density where the run's (RAMSES ``sgrain``) differs from
+the material's; the file then records both (the volume per formula unit V_F = m_F / rho is RAMSES's).
 
-    python -m pycalima.gsd.export_exchange --materials themis_ac silicate --output-dir DIR
+    python -m pycalima.gsd.export_exchange --materials themis_ac silicate --output-dir DIR [--rho 1.6 3.3]
 """
 from __future__ import annotations
 
@@ -32,16 +33,19 @@ def _f(x) -> str:
     return repr(float(x))
 
 
-def chain_lines(material: str) -> list:
-    """The file's lines for one material (``materials.get_material``)."""
+def chain_lines(material: str, rho=None) -> list:
+    """The file's lines for one material (``materials.get_material``); ``rho`` [g cm^-3] overrides its density."""
     mat = get_material(material)
+    if rho is not None and not float(rho) > 0.0:
+        raise ValueError(f"rho must be > 0, not {rho!r}")
     g = mat.growth
     vap = mat.sublimation_model(g.vapour)
     gd = mat.sublimation_model("GD89")
     lines = ["# gsd_exchange: growth/sublimation constants of one GSD chain (pycalima.gsd.export_exchange)",
              f"# Code: {provenance_string()}",
-             f"# material {mat.name} date {datetime.date.today().isoformat()}",
-             f"rho {_f(mat.rho)}",
+             f"# material {mat.name} date {datetime.date.today().isoformat()}"
+             + ("" if rho is None else f" rho override (the material's {_f(mat.rho)})"),
+             f"rho {_f(mat.rho if rho is None else rho)}",
              f"formula {len(g.formula)}  # element nu m[amu]"]
     lines += [f"{e} {n} {_f(ELEMENT_AMU[e])}" for e, n in g.formula]
     lines += [f"m_F {_f(g.unit_mass_amu)}",
@@ -57,26 +61,33 @@ def chain_lines(material: str) -> list:
     return lines
 
 
-def write_chain(material: str, path) -> Path:
-    """Write one chain's file; returns its path."""
+def write_chain(material: str, path, rho=None) -> Path:
+    """Write one chain's file (``rho``: ``chain_lines``); returns its path."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(chain_lines(material)) + "\n")
+    path.write_text("\n".join(chain_lines(material, rho)) + "\n")
     return path
 
 
-def export(materials, output_dir=None) -> list:
-    """``gsd_exchange_Chain_NN.dat`` for each material, NN = 01, 02, ... in the given (RAMSES chemtype) order."""
+def export(materials, output_dir=None, rho=None) -> list:
+    """``gsd_exchange_Chain_NN.dat`` for each material, NN = 01, 02, ... in the given (RAMSES chemtype) order.
+    ``rho``: one density per material (None: the materials'), each None or a value [g cm^-3]."""
     out = Path(output_dir) if output_dir else _paths.get_model_data_dir(create=True) / "gsd_tables"
-    return [write_chain(m, out / f"gsd_exchange_Chain_{k:02d}.dat") for k, m in enumerate(materials, start=1)]
+    rho = [None] * len(materials) if rho is None else list(rho)
+    if len(rho) != len(materials):
+        raise ValueError(f"{len(rho)} densities for {len(materials)} materials")
+    return [write_chain(m, out / f"gsd_exchange_Chain_{k:02d}.dat", r)
+            for k, (m, r) in enumerate(zip(materials, rho), start=1)]
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--materials", nargs="+", required=True, help="the chains' materials, in RAMSES's chemtype order")
     ap.add_argument("--output-dir", default=None, help="default: model_data/gsd_tables")
+    ap.add_argument("--rho", nargs="+", type=float, default=None,
+                    help="the chains' grain densities [g cm^-3], one per material (default: the materials')")
     a = ap.parse_args(argv)
-    for p in export(a.materials, a.output_dir):
+    for p in export(a.materials, a.output_dir, a.rho):
         print(p, p.stat().st_size, "bytes")
 
 

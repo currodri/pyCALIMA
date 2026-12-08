@@ -372,8 +372,13 @@ class GrowthOptions:
       (S(T) = 1 / (1 + 1e-4 T^1.5)). Above ``GrowthData.T_lo`` every option ramps to the vapour's evaporation
       coefficient (``sticking``).
     - ``alpha``: the value of sticking='constant'.
-    - ``ice``: 'bare' (growth on the ice-free surface only: s_ice = f_bare, s_ice,0 = 0), 'lebourlot12' (RAMSES's
-      S_ice = 0.1 + 0.9 f_bare in [0.1, 1]) or 'none' (s_ice = 1); None: the law's own (``LAW_ICE``).
+    - ``scale``: per-material factors on the low-T_d sticking of 'reactants', ((material name, f), ...): alpha_low
+      becomes min(1, f alpha_low) below the ramp, which then runs from it (RAMSES ``gsd_growth_scale`` per chemtype).
+      A material not named keeps f = 1 (``scale_of``).
+    - ``ice``: 'bare' (growth on the ice-free surface, s_ice = s_ice,0 + (1 - s_ice,0) f_bare), 'lebourlot12'
+      (RAMSES's S_ice = 0.1 + 0.9 f_bare in [0.1, 1]) or 'none' (s_ice = 1); None: the law's own (``LAW_ICE``).
+    - ``s_ice0``: the sticking on ice relative to bare grains in [0, 1], used by ice 'bare' only (RAMSES
+      ``gsd_growth_sice0``); 0 (the decided default): no growth on ice.
     - ``co``: carbon locked in CO does not grow grains (``available_gas``): 'auto' (the cell's n_CO if it gives one, else
       'dubois'), 'cell' (the cell's n_CO, required), 'dubois' (no gas carbon above ``co_density``) or 'none'.
     - ``co_density`` [cm^-3]: the n_H of the Dubois+24 cut.
@@ -383,7 +388,9 @@ class GrowthOptions:
     law: str = "reactants"
     sticking: str = "esmerian26"
     alpha: float = 0.3
+    scale: tuple = ()
     ice: Optional[str] = None
+    s_ice0: float = 0.0
     co: str = "auto"
     co_density: float = 1e3
     cap: Optional[float] = 1e-7
@@ -397,6 +404,20 @@ class GrowthOptions:
             raise ValueError(f"GrowthOptions.ice = {self.ice!r}; allowed: {ICE} or None")
         if not 0.0 < self.alpha <= 1.0:
             raise ValueError("GrowthOptions.alpha must lie in (0, 1]")
+        object.__setattr__(self, "scale", tuple((str(n), float(f)) for n, f in self.scale))   # frozen
+        names = [n for n, _ in self.scale]
+        if len(set(names)) != len(names):
+            raise ValueError(f"GrowthOptions.scale names a material twice: {names}")
+        if any(not (f > 0.0 and np.isfinite(f)) for _, f in self.scale):
+            raise ValueError("GrowthOptions.scale factors must be finite and > 0")
+        if not 0.0 <= self.s_ice0 <= 1.0:
+            raise ValueError("GrowthOptions.s_ice0 must lie in [0, 1]")
+        if self.s_ice0 != 0.0 and self.ice_model != "bare":
+            raise ValueError(f"GrowthOptions.s_ice0 is used by ice 'bare' only, not {self.ice_model!r}")
+
+    def scale_of(self, name: str) -> float:
+        """The low-T_d sticking factor of material ``name`` (``scale``; 1 if not named)."""
+        return dict(self.scale).get(name, 1.0)
 
     @property
     def ice_model(self) -> str:
@@ -425,12 +446,15 @@ def low_sticking(opt: GrowthOptions, element: str, T_gas):
     return lebourlot12_sticking(T)
 
 
-def sticking(opt: GrowthOptions, growth, vapour, element: str, T_gas, T_d):
-    """alpha_e(T, T_d) of 'reactants': ``low_sticking`` up to ``growth.T_lo``, the vapour's flux-weighted evaporation
-    coefficient (``SublimationModel.condensation_alpha``) from ``growth.T_hi``, log-linear in T_d between. At
-    T_d >= T_hi growth and sublimation then balance at the vapour's saturation (detailed balance)."""
+def sticking(opt: GrowthOptions, growth, vapour, element: str, T_gas, T_d, scale: float = 1.0):
+    """alpha_e(T, T_d) of 'reactants': ``low_sticking`` up to ``growth.T_lo`` (times the material's ``scale``, capped at
+    1: ``GrowthOptions.scale``), the vapour's flux-weighted evaporation coefficient
+    (``SublimationModel.condensation_alpha``) from ``growth.T_hi``, log-linear in T_d between. At T_d >= T_hi growth
+    and sublimation then balance at the vapour's saturation (detailed balance)."""
     T_d = np.asarray(T_d, float)
     lo = np.array(np.broadcast_to(low_sticking(opt, element, T_gas), T_d.shape), float)
+    if scale != 1.0:
+        lo = np.minimum(1.0, scale * lo)
     f = np.clip((T_d - growth.T_lo) / (growth.T_hi - growth.T_lo), 0.0, 1.0)
     if not np.any(f > 0.0):
         return lo
@@ -462,12 +486,12 @@ def bare_fraction_h09(n_O, T, G0, T_d):
     return np.where(T_d >= H09_T_ICE, 1.0, math.exp(-N))
 
 
-def ice_factor(f_bare, ice: str):
-    """s_ice from the bare fraction: 'bare' f_bare (s_ice,0 = 0), 'lebourlot12' RAMSES's 0.1 + 0.9 f_bare clipped to
-    [0.1, 1], 'none' 1."""
+def ice_factor(f_bare, ice: str, s_ice0: float = 0.0):
+    """s_ice from the bare fraction: 'bare' s_ice,0 + (1 - s_ice,0) f_bare (``GrowthOptions.s_ice0``), 'lebourlot12'
+    RAMSES's 0.1 + 0.9 f_bare clipped to [0.1, 1], 'none' 1."""
     f = np.asarray(f_bare, float)
     if ice == "bare":
-        return f.copy()
+        return f.copy() if s_ice0 == 0.0 else s_ice0 + (1.0 - s_ice0) * f
     if ice == "lebourlot12":
         return np.clip(0.1 + 0.9 * f, 0.1, 1.0)
     if ice == "none":
@@ -575,9 +599,11 @@ class CellLaw:
         self.area = np.asarray(area, float)
         self.a_node = np.asarray(a_node, float)
         self._D = None if D is None else np.asarray(D, float)
-        self.s_ice = ice_factor(np.ones(nb) if f_bare is None else np.asarray(f_bare, float), opt.ice_model)
+        self.s_ice = ice_factor(np.ones(nb) if f_bare is None else np.asarray(f_bare, float), opt.ice_model,
+                                opt.s_ice0)
         if opt.law == "reactants":
-            self.alpha = {e: sticking(opt, g, self.vapour, e, self.T_gas, self.T_d) for e in self.elements}
+            sc = opt.scale_of(material.name)
+            self.alpha = {e: sticking(opt, g, self.vapour, e, self.T_gas, self.T_d, sc) for e in self.elements}
             self.coul = {e: self._coulomb(e) for e in self.elements}
         else:
             s_lb = float(lebourlot12_sticking(self.T_gas))

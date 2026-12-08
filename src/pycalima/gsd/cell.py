@@ -90,7 +90,10 @@ class Composition:
     - ``grain``: the material record (``materials.get_material``) whose growth data the exchange reads: the formula
       (every element of it is exchanged with the gas and returned to it), the sticking ramp and the vapour. The growth
       laws 'reactants' and 'lebourlot12' need it. None: the key element alone, with the 'gd89' law of
-      ``sublimation``. With a formula, ``per_gram`` must be its key element's atoms per gram."""
+      ``sublimation``. With a formula, ``per_gram`` must be its key element's atoms per gram.
+    - ``focus``: the P(Z) of the growth's Coulomb factors D_z (RAMSES ``gsd_growth_focus``): 'exact', the exact P(Z)
+      (``ChargeState.exact_distribution``); 'model', the charge solve's own model of it
+      (``ChargeState.model_distribution``; the same for a discrete P(Z))."""
 
     grid: MassGrid
     N: np.ndarray
@@ -112,6 +115,7 @@ class Composition:
     overflow_M: float = 0.0
     grain: object = None
     collisional_heating: Callable | None = None
+    focus: str = "exact"
     _erosion: dict = field(default_factory=dict, repr=False)
     _collision_model: object = field(default=None, repr=False)
     _collision_key: tuple = field(default=None, repr=False)
@@ -336,15 +340,17 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
 
 
 def _coulomb_factors(c, st, inputs):
-    """(a*, D) of the composition's charge state: D[i, z] = <J~(Z, z)> over the exact P(Z) at bin i's area node
-    (``ChargeState.ion_focusing``), for every ion charge z present in the gas of the composition's elements; None if
-    the gas is neutral."""
+    """(a*, D) of the composition's charge state: D[i, z] = <J~(Z, z)> over the P(Z) at bin i's area node that
+    ``c.focus`` names (``ChargeState.ion_focusing``), for every ion charge z present in the gas of the composition's
+    elements; None if the gas is neutral."""
+    if c.focus not in ("exact", "model"):
+        raise ValueError(f"focus must be 'exact' or 'model', not {c.focus!r}")
     z_max = max(int(np.flatnonzero(inputs.stage_fractions(e) > 0.0).max()) for e in c.atoms_per_gram())
     if z_max == 0:
         return None
     D = np.ones((np.size(st.a), z_max + 1))
     for z in range(1, z_max + 1):
-        D[:, z] = st.ion_focusing(float(z))
+        D[:, z] = st.ion_focusing(float(z), model=c.focus == "model")
     return np.asarray(st.a, float), D
 
 

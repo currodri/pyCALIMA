@@ -168,6 +168,46 @@ def test_the_ice_factors_are_ramses_routine_without_its_floor():
     assert np.all(np.diff([float(bare_fraction_h09(0.05, 100.0, g, 18.0)) for g in G0]) > 0.0)
 
 
+def test_the_sticking_scale_and_s_ice0_validate_and_enter_the_node_rates():
+    """A material's scale f multiplies its low-T_d sticking, capped at 1, and leaves the ramp's high end (the vapour)
+    unchanged; s_ice,0 lifts 'bare' to s_ice,0 + (1 - s_ice,0) f_bare (0: f_bare bit for bit). Both reach G_node, and
+    other materials keep f = 1."""
+    from pycalima.gsd.exchange import GrowthOptions, ice_factor, sticking
+    from pycalima.gsd.materials import esmerian26_sticking, get_material
+
+    opt = GrowthOptions(scale=[("silicate", 3.0)], s_ice0=0.25)
+    assert opt.scale == (("silicate", 3.0),) and opt.scale_of("silicate") == 3.0 and opt.scale_of("graphite") == 1.0
+    for bad in (dict(scale=[("silicate", 2.0), ("silicate", 3.0)]), dict(scale=[("silicate", 0.0)]),
+                dict(s_ice0=1.5), dict(s_ice0=-0.1), dict(s_ice0=0.2, ice="lebourlot12"),
+                dict(law="lebourlot12", s_ice0=0.2)):
+        with pytest.raises(ValueError):
+            GrowthOptions(**bad)
+    mat = get_material("silicate")
+    g, vap = mat.growth, mat.sublimation_model(mat.growth.vapour)
+    Td = np.linspace(0.5 * g.T_lo, 1.5 * g.T_hi, 401)
+    for e in g.elements:
+        lo = float(esmerian26_sticking(e, 100.0))
+        a = sticking(opt, g, vap, e, 100.0, Td, scale=3.0)
+        assert np.all(a[Td <= g.T_lo] == min(1.0, 3.0 * lo))
+        np.testing.assert_array_equal(a[Td >= g.T_hi], vap.condensation_alpha(Td[Td >= g.T_hi]))
+    f = np.linspace(0.0, 1.0, 11)
+    np.testing.assert_array_equal(ice_factor(f, "bare"), f)
+    np.testing.assert_allclose(ice_factor(f, "bare", 0.25), 0.25 + 0.75 * f, rtol=1e-15)
+    stages = {"Si": [0.1, 0.9], "Mg": [0.2, 0.8], "Fe": [0.3, 0.7], "O": [1.0]}
+    nb = _law(stages=stages)[1].n_bins
+    f_bare = np.linspace(0.0, 0.5, nb)
+    base, *_ = _law(stages=stages, f_bare=f_bare)
+    law, *_ = _law(stages=stages, f_bare=f_bare, opt=opt)
+    np.testing.assert_allclose(law.s_ice, 0.25 + 0.75 * f_bare, rtol=1e-15)
+    for e in g.elements:
+        lo = float(esmerian26_sticking(e, 100.0))
+        ratio = min(1.0, 3.0 * lo) / lo * law.s_ice[1:] / base.s_ice[1:]
+        np.testing.assert_allclose(law.G_node[e][1:] / base.G_node[e][1:], ratio, rtol=1e-13)
+    other, *_ = _law(material="graphite", stages={"C": [0.1, 0.9]}, opt=opt)
+    plain, *_ = _law(material="graphite", stages={"C": [0.1, 0.9]}, opt=GrowthOptions(s_ice0=0.25))
+    np.testing.assert_array_equal(other.G_node["C"], plain.G_node["C"])
+
+
 def test_carbon_in_co_is_not_available():
     from pycalima.gsd.exchange import GrowthOptions, available_gas
 
@@ -583,6 +623,47 @@ def test_precool_gives_the_coulomb_factors_of_every_stage_and_the_bare_fraction(
     assert neutral.focus == [None]
 
 
+def test_the_model_pz_is_the_solves_own_and_exact_on_its_window(sil_charging):
+    """focus='model': the charge solve's own model of P(Z) (``ChargeState.model_distribution``), normalised on
+    consecutive charges within the exact P(Z)'s range, with ln P(Z+1)/P(Z) = g(Z) exactly on LG5's window. precool's D
+    is then the state's ion focusing over it; a full solve's P(Z) is the exact one; the narrow bins' D_1, carried by
+    the tail toward Z = 0 (the kink), within 2 % of the exact P(Z)'s."""
+    from dataclasses import replace
+
+    from pycalima.gsd.cell import precool
+    from pycalima.gsd.charging import AreaNodeCharging
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    grid, ch = sil_charging
+    inp = replace(_cnm(ch), stages=dict(CNM_STAGES, Fe=[0.01, 0.89, 0.1]))
+    pre = precool([_sil_composition(grid, ch, focus="model")], inp)
+    st = pre.states[0]
+    a, D = pre.focus[0]
+    D1 = st.ion_focusing(1.0)
+    for z in (1, 2):
+        np.testing.assert_array_equal(D[:, z], st.ion_focusing(float(z), model=True))
+    for k in range(st.a.size):
+        r = st.results[k]
+        Ze, _ = st.exact_distribution(k)
+        Z, P = st.model_distribution(k)
+        assert "lg_kw" in r and P.sum() == pytest.approx(1.0, rel=1e-14) and np.all(np.diff(Z) == 1.0)
+        assert Z[0] >= np.floor(r["Zstar"] - 8 * r["Zsigma"] - 10) and Z[-1] <= np.ceil(r["Zstar"] + 8 * r["Zsigma"] + 10)
+        for kz, gz in zip(r["lg_kw"], r["lg_gw"]):
+            j = np.flatnonzero(Z == kz)
+            if j.size and j[0] + 1 < Z.size:
+                assert math.log(P[j[0] + 1] / P[j[0]]) == pytest.approx(gz, abs=1e-11)
+        if r["discrete"] and D1[k] > 1e-6:
+            assert D[k, 1] == pytest.approx(D1[k], rel=0.02)
+    with pytest.raises(ValueError):
+        precool([_sil_composition(grid, ch, focus="gaussian")], inp)
+    full = AreaNodeCharging("silicate", grid, radii_per_bin=2, groups=(rg.DEFAULT_GROUP_L0, rg.DEFAULT_GROUP_L1),
+                            lattice=False)
+    stf = precool([_sil_composition(grid, full, focus="model")], replace(_cnm(full), stages=inp.stages)).states[0]
+    for k in range(stf.a.size):
+        for x, y in zip(stf.model_distribution(k), stf.exact_distribution(k)):
+            np.testing.assert_array_equal(x, y)
+
+
 def test_gd89_through_the_cell_is_todays_exchange_bit_for_bit(sil_charging):
     """A charged silicate population with ionised Si: update with law 'gd89' gives today's exchange (Population with
     the neutral fraction and the state's ion focusing, exchange_step) bit for bit."""
@@ -752,6 +833,26 @@ def test_the_exchange_constants_file_round_trips_under_1_kB(tmp_path):
                                                   c.alpha_T_K]
         assert list(map(float, next(it)[1:])) == [gd.P0_cm2s, gd.B_K, gd.alpha_gd89, gd.theta, gd.unit_mass_amu]
         assert float(next(it)[1]) == sublimation_gate(vap)
+
+
+def test_the_exchange_constants_file_takes_a_density_override(tmp_path):
+    """--rho: the chain's rho line is the given density and its header records the material's; a chain given None
+    is written as without the override; one density per material, each > 0."""
+    from pycalima.gsd.export_exchange import export, main
+    from pycalima.gsd.materials import get_material
+
+    plain = [p.read_text().splitlines() for p in export(["graphite", "silicate"], tmp_path / "a")]
+    over = [p.read_text().splitlines() for p in export(["graphite", "silicate"], tmp_path / "b", rho=[2.24, None])]
+    assert "rho 2.24" in over[0] and f"rho {get_material('graphite').rho!r}" not in over[0]
+    assert any(line.startswith("# material graphite") and "rho override" in line for line in over[0])
+    strip = [line for line in over[0] if not line.startswith(("# material", "rho "))]
+    assert strip == [line for line in plain[0] if not line.startswith(("# material", "rho "))]
+    assert [x for x in over[1] if not x.startswith("# material")] == [x for x in plain[1] if not x.startswith("# material")]
+    for bad in ([2.24], [2.24, 0.0]):
+        with pytest.raises(ValueError):
+            export(["graphite", "silicate"], tmp_path / "c", rho=bad)
+    main(["--materials", "graphite", "--output-dir", str(tmp_path / "d"), "--rho", "2.0"])
+    assert "rho 2.0" in (tmp_path / "d" / "gsd_exchange_Chain_01.dat").read_text().splitlines()
 
 
 def test_an_iced_surface_grows_nothing_and_the_key_follows_the_flux_rule():
