@@ -107,7 +107,12 @@ def test_growth_options_validate_and_each_law_has_its_ice():
     assert GrowthOptions(law="lebourlot12").ice_model == "lebourlot12"
     assert GrowthOptions(law="gd89").ice_model == "none"
     assert GrowthOptions(law="lebourlot12", ice="bare").ice_model == "bare"
-    for bad in (dict(law="c15"), dict(sticking="one"), dict(ice="floor"), dict(co="always"), dict(alpha=0.0)):
+    assert GrowthOptions(scale=[("silicate", 3.0)]).scale_of("silicate") == 3.0
+    # the options a law would silently ignore, and a misspelt material, are refused (code review B7)
+    for bad in (dict(law="c15"), dict(sticking="one"), dict(ice="floor"), dict(co="always"), dict(alpha=0.0),
+                dict(law="lebourlot12", scale=[("silicate", 3.0)]), dict(law="gd89", scale=[("silicate", 3.0)]),
+                dict(scale=[("silicates", 3.0)]), dict(law="gd89", ice="none"), dict(law="gd89", ice="bare"),
+                dict(law="gd89", s_ice0=0.25)):
         with pytest.raises(ValueError):
             GrowthOptions(**bad)
 

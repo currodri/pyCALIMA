@@ -374,9 +374,11 @@ class GrowthOptions:
     - ``alpha``: the value of sticking='constant'.
     - ``scale``: per-material factors on the low-T_d sticking of 'reactants', ((material name, f), ...): alpha_low
       becomes min(1, f alpha_low) below the ramp, which then runs from it (RAMSES ``gsd_growth_scale`` per chemtype).
-      A material not named keeps f = 1 (``scale_of``).
+      A material not named keeps f = 1 (``scale_of``). Refused under the other laws, and for names not in
+      ``materials.MATERIALS``.
     - ``ice``: 'bare' (growth on the ice-free surface, s_ice = s_ice,0 + (1 - s_ice,0) f_bare), 'lebourlot12'
       (RAMSES's S_ice = 0.1 + 0.9 f_bare in [0.1, 1]) or 'none' (s_ice = 1); None: the law's own (``LAW_ICE``).
+      'gd89' has no ice: it refuses any value but None (and so any ``s_ice0`` but 0).
     - ``s_ice0``: the sticking on ice relative to bare grains in [0, 1], used by ice 'bare' only (RAMSES
       ``gsd_growth_sice0``); 0 (the decided default): no growth on ice.
     - ``co``: carbon locked in CO does not grow grains (``available_gas``): 'auto' (the cell's n_CO if it gives one, else
@@ -410,6 +412,15 @@ class GrowthOptions:
             raise ValueError(f"GrowthOptions.scale names a material twice: {names}")
         if any(not (f > 0.0 and np.isfinite(f)) for _, f in self.scale):
             raise ValueError("GrowthOptions.scale factors must be finite and > 0")
+        if self.scale and self.law != "reactants":       # options the law would silently ignore
+            raise ValueError(f"GrowthOptions.scale is used by law 'reactants' only, not {self.law!r}")
+        from .materials import MATERIALS
+
+        unknown = sorted(set(names) - set(MATERIALS))
+        if unknown:
+            raise ValueError(f"GrowthOptions.scale names unknown materials {unknown}; known: {sorted(MATERIALS)}")
+        if self.law == "gd89" and self.ice is not None:
+            raise ValueError("GrowthOptions.ice is not used by law 'gd89' (no ice)")
         if not 0.0 <= self.s_ice0 <= 1.0:
             raise ValueError("GrowthOptions.s_ice0 must lie in [0, 1]")
         if self.s_ice0 != 0.0 and self.ice_model != "bare":

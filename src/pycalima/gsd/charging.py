@@ -153,18 +153,28 @@ RAMSES_U_GRID = dict(n=rg.N_U, u_min=rg.U_MIN, u_max=rg.U_MAX)
 # the code and bundled data a table comes from (``rt_group_charging.build_bin_table``): their bytes enter the cache key,
 # so a change to the physics or the data builds new tables instead of reusing stale ones. Until 2026-11-25 the key held
 # only the groups and U_GRID, and the shared caches held tables of different physics under one name (40 of 47 names
-# differed between two of them, some by orders of magnitude). Tables of older keys are never read again.
-PHYSICS_MODULES = ("rt_group_charging", "wdb06_yields", "wdb06_atomic", "shared_physics", "coulomb_focusing")
+# differed between two of them, some by orders of magnitude). Tables of older keys are never read again. Since
+# 2026-12-09 (review B4) the modules are full paths and include the optics the yields take (THEMIS, Jones 2012), the
+# background kernel's radiation_fields (Mathis83) and miepython's version (DL84 Q_abs), as OPTICS_MODULES does: every
+# cached table was renamed then (the old files were kept; a graphite, a silicate and an isrf table rebuilt bit for bit).
+PHYSICS_MODULES = ("pycalima.models.dust_charge.rt_group_charging", "pycalima.models.dust_charge.wdb06_yields",
+                   "pycalima.models.dust_charge.wdb06_atomic", "pycalima.models.dust_charge.shared_physics",
+                   "pycalima.models.dust_charge.coulomb_focusing", "pycalima.models.dust_radiation.themis_optics",
+                   "pycalima.models.dust_radiation.jones2012_optics", "pycalima.models.tools.radiation_fields")
 PHYSICS_DATA = (("external_data", "wdb06"), ("optical_props", "draine_lee_1984"))
 
 
 @functools.lru_cache(maxsize=1)
 def physics_hash():
-    """sha1 (10 hex digits) of ``PHYSICS_MODULES``' source and ``PHYSICS_DATA``'s files: the tables' physics."""
+    """sha1 (10 hex digits) of ``PHYSICS_MODULES``' source, miepython's version and ``PHYSICS_DATA``'s files: the
+    tables' physics."""
+    import miepython
+
     h = hashlib.sha1()
     for name in PHYSICS_MODULES:
         h.update(name.encode())
-        h.update(Path(importlib.import_module(f"pycalima.models.dust_charge.{name}").__file__).read_bytes())
+        h.update(Path(importlib.import_module(name).__file__).read_bytes())
+    h.update(f"miepython {miepython.__version__}".encode())
     for parts in PHYSICS_DATA:
         root = _paths.get_data_root().joinpath(*parts)
         for f in sorted(q for q in root.rglob("*") if q.is_file()):
@@ -281,6 +291,10 @@ GH3_X = math.sqrt(3.0) * np.array([-1.0, 0.0, 1.0])
 GH3_W = np.array([1.0, 4.0, 1.0]) / 6.0
 #: the closures of a wide P(Z)'s heating and cooling (``AreaNodeCharging(wide=...)``)
 WIDE_CLOSURES = ("gh3", "mean")
+
+#: RAMSES's cap on the P(Z) a run keeps for the growth's Coulomb factors (dustbin_types GSD_NPZ; sigma above about
+#: 69): a wider P(Z) takes staging's Gaussian WD99 factors (``ChargeState.ion_focusing(cap=...)``; review M2)
+NPZ_CAP = 1024
 
 
 def wide_gh3(gt, r):
@@ -590,13 +604,21 @@ class ChargeState:
         e = self.env
         self.model.tables[k]._set_cell(e["N"], e["c_red"], e["T"], e["n_e"], e["ions"], e["G0_bg"])
 
-    def ion_focusing(self, z_ion=1.0, model=False):
+    def ion_focusing(self, z_ion=1.0, model=False, cap=None):
         """Coulomb factor of ion capture, <J~(Z, z_ion)> over the exact P(Z) (``model``: the solve's own model of it,
-        ``model_distribution``) (DS87, with the image potential), at every grid radius."""
+        ``model_distribution``) (DS87, with the image potential), at every grid radius. ``cap``: a P(Z) on more than
+        cap charges takes instead staging's Gaussian WD99 factor at the solve's <Z>, sigma
+        (``coulomb_focusing.coulomb_factors``), as RAMSES does above GSD_NPZ (``NPZ_CAP``, the cell operator's)."""
+        from pycalima.models.dust_charge.coulomb_focusing import coulomb_factors
+
         T = self.env["T"]
         out = np.empty(self.a.size)
         for k in range(self.a.size):
             Z, P = self.model_distribution(k) if model else self.exact_distribution(k)
+            if cap is not None and Z[-1] - Z[0] + 1 > cap:
+                r, j = self.results[k], int(round(z_ion))
+                out[k] = coulomb_factors(float(r["Zmean"]), float(r["Zsigma"]), float(T), float(self.a[k]), j)[1 + j]
+                continue
             out[k] = float(P @ DS87_J_function_vec(Z, z_ion + 0 * Z, self.a[k] + 0 * Z, T + 0 * Z))
         return out
 

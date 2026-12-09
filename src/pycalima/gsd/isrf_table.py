@@ -58,6 +58,16 @@ def _block_index(lT=LT, lX=LX):
     return iT, jX
 
 
+def _isrf_hash(y_nodes):
+    """sha1 (10 hex digits) of charging_isrf_tables' source and the y nodes' values: the cache key's part that
+    ``charging.physics_hash`` does not hold (review B4, 2026-12-09; before, the key held the number of y nodes only)."""
+    import hashlib
+
+    h = hashlib.sha1(Path(cit.__file__).read_bytes())
+    h.update(np.asarray(y_nodes, float).tobytes())
+    return h.hexdigest()[:10]
+
+
 def build_radius(material, a, alpha=True, workers=1, cache=True, lT=LT, lX=LX, y_nodes=Y_NODES):
     """One radius: the y = 1 planes on (lT, lX) and the y-node planes on the block. Returns (q, qb):
     q (nQ, nT, nX); qb (nY - 1, nQ, iT, nX - jX) at y_nodes[1:]."""
@@ -97,7 +107,7 @@ class AreaNodeISRF:
 
         out = []
         for a in radii:
-            key = (f"isrf_{material}_{a:.6e}_{physics_hash()}_a{int(alpha)}_{lT.size}x{lX.size}_"
+            key = (f"isrf_{material}_{a:.6e}_{physics_hash()}_{_isrf_hash(y_nodes)}_a{int(alpha)}_{lT.size}x{lX.size}_"
                    f"{lT[0]:g}_{lT[-1]:g}_{lX[0]:g}_{lX[-1]:g}_y{y_nodes.size}_v{FORMAT_VERSION}.npz")
             path = _cache_dir() / key
             if cache and path.exists():

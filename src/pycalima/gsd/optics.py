@@ -927,20 +927,19 @@ def material_optics(material, grid, groups, gap_bins=(), n_nodes=32, cache=True)
         if material == "graphite":
             f = mie_per_gram("graphite", grid.rho)
             return PseudoBinOptics(grid, lambda a, lam: f(a, lam)[..., 0], groups, n_nodes=n_nodes)
-        return PseudoBinOptics(grid, _silicate_per_gram, groups, n_nodes=n_nodes)
+        return PseudoBinOptics(grid, lambda a, lam: _silicate_per_gram(a, lam, grid.rho), groups, n_nodes=n_nodes)
 
     return _disk_cached(f"optics-{material}", key, build, cache)
 
 
-def _silicate_per_gram(a_cm, lam_um):
-    """Astrosilicate absorption per gram [cm^2 g^-1], (n_a, n_lam): Mie on Draine & Lee's suvSil."""
+def _silicate_per_gram(a_cm, lam_um, rho):
+    """Astrosilicate absorption per gram [cm^2 g^-1], (n_a, n_lam): Mie on Draine & Lee's suvSil, for grains of
+    density rho [g cm^-3] (the grid's, as RAMSES's export; code review M4)."""
     import contextlib
     import io
 
     from pycalima import _paths
     from pycalima.models.tools.mie_theory import MieTheory
-
-    from .shattering import SILICATE
 
     mie = MieTheory()
     with contextlib.redirect_stdout(io.StringIO()):
@@ -951,7 +950,7 @@ def _silicate_per_gram(a_cm, lam_um):
     for i, a in enumerate(a_cm):
         for j, w in enumerate(np.asarray(lam_um, float)):
             out[i, j] = mie.compute_grain_properties(a * 1e4, w, "suvSil", use_fast_path=False)[0]
-    return out * (np.pi * a_cm ** 2 / (4.0 / 3.0 * np.pi * SILICATE.rho * a_cm ** 3))[:, None]
+    return out * (np.pi * a_cm ** 2 / (4.0 / 3.0 * np.pi * rho * a_cm ** 3))[:, None]
 
 
 def covalent_hydrogen(grid, gap_bins, cache=True):

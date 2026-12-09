@@ -46,6 +46,7 @@ from .exchange import GrowthOptions, StepRejected
 from .grid import MassGrid
 
 C_CGS = 2.99792458e10                # [cm/s], the photon rates' default speed of light (``CellInputs.c_red``)
+X_TRACE = 1e-6                       # dUU's trace floor in units of the element mass (RAMSES dust_commons x_trace)
 
 #: the processes ``update`` knows; ``Options.processes`` switches them
 PROCESSES = frozenset({"shattering", "coagulation", "explosion", "sputtering", "accretion"})
@@ -274,7 +275,11 @@ class Precool:
 class UpdateResult:
     """The update's bookkeeping:
     - ``gas``: the key elements' gas densities after the substep;
-    - ``duu``: the largest fractional change of any bin's mass (dUU, as RTZ uses it);
+    - ``duu``: the update's share of RTZ's dUU, as RAMSES computes it (gsd_dust_update): the largest of the key
+      elements' relative changes in the gas, and of each composition's grain mass (the bins above
+      ``molecular_bins`` plus ``overflow_M``; gsd_chain_duu, not bin by bin) and each molecular bin (the ODE's PAH
+      bins) against its start plus ``X_TRACE`` times the mass the composition's scarcest element could make
+      (trace_reference_masses, with the element totals at the start);
     - ``conservation``: the relative change of each element (dust + gas + overflow), which is round-off;
     - ``overflow_share``: each composition's overflow-bin share of its mass (0 without one);
     - ``d_stages``: per element, the change of each ion stage's density [cm^-3] over the substep (the exchange draws
@@ -374,7 +379,10 @@ def release_fraction(c, inputs, growth, t_d, f_bare):
 def _coulomb_factors(c, st, inputs):
     """(a*, D) of the composition's charge state: D[i, z] = <J~(Z, z)> over the P(Z) at bin i's area node that
     ``c.focus`` names (``ChargeState.ion_focusing``), for every ion charge z present in the gas of the composition's
-    elements; None if the gas is neutral."""
+    elements; None if the gas is neutral. A P(Z) on more than ``charging.NPZ_CAP`` = 1024 charges takes staging's
+    Gaussian WD99 factors at the solve's <Z>, sigma, as RAMSES (GSD_NPZ)."""
+    from .charging import NPZ_CAP
+
     if c.focus not in ("exact", "model"):
         raise ValueError(f"focus must be 'exact' or 'model', not {c.focus!r}")
     z_max = max(int(np.flatnonzero(inputs.stage_fractions(e) > 0.0).max()) for e in c.atoms_per_gram())
@@ -382,7 +390,7 @@ def _coulomb_factors(c, st, inputs):
         return None
     D = np.ones((np.size(st.a), z_max + 1))
     for z in range(1, z_max + 1):
-        D[:, z] = st.ion_focusing(float(z), model=c.focus == "model")
+        D[:, z] = st.ion_focusing(float(z), model=c.focus == "model", cap=NPZ_CAP)
     return np.asarray(st.a, float), D
 
 
@@ -467,7 +475,8 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                 g, N, M = MassGrid(c.grid.m_edges[:-1], c.grid.rho), c.N[:-1].copy(), c.M[:-1].copy()
             else:
                 g, N, M = c.grid, c.N.copy(), c.M.copy()
-            M0 = M.copy()
+            mb = c.molecular_bins
+            mol0, grain0 = c.M[:mb].copy(), float(np.sum(c.M[mb:])) + c.overflow_M
             over_N, over_M = 0.0, 0.0                       # grown past g's top this substep
             state = None if pre is None else pre.states[k]
             if opt.processes & {"shattering", "coagulation"}:
@@ -484,7 +493,6 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                 _to_gas(gas, d_st, c, dM, inputs)
             key = None
             if "accretion" in opt.processes and c.exchanges:
-                mb = c.molecular_bins
                 pop, res, avail = _exchange(c, g, N, M, inputs, pre, k, state, dt, opt.growth, gas)
                 N, M = np.concatenate([N[:mb], pop.N]), np.concatenate([M[:mb], pop.M])
                 over_N, over_M = over_N + pop.overflow_N, over_M + pop.overflow_M
@@ -493,14 +501,16 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                     d_st[e] = d_st.get(e, 0.0) + res.d_stages[e]
                 key = res.key
             keys.append(key)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                ch = np.where(M0 > 0, np.abs(M - M0) / M0, 0.0)
-            duu = max(duu, float(ch.max()) if ch.size else 0.0)
             if passive:                                     # the passive overflow bin takes what grew past g
                 c.N, c.M = np.append(N, c.N[-1] + over_N), np.append(M, c.M[-1] + over_M)
             else:
                 c.N, c.M = N, M
                 c.overflow_M += over_M
+            floor = X_TRACE * min(before[e] / pg for e, pg in c.atoms_per_gram().items()) + 1e-60
+            grain1 = float(np.sum(c.M[mb:])) + c.overflow_M
+            duu = max(duu, abs(grain1 - grain0) / (grain0 + floor))
+            if mb:
+                duu = max(duu, float(np.max(np.abs(c.M[:mb] - mol0) / (mol0 + floor))))
             share = float(c.M[-1] / c.M.sum()) if c.grid.overflow and c.M.sum() > 0 else 0.0
             shares.append(share)
             if share > opt.overflow_warn:
@@ -512,6 +522,8 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
         for c, (N0, M0_, o0) in zip(compositions, snapshot):
             c.N, c.M, c.overflow_M = N0, M0_, o0
         raise
+    for e, v in gas.items():
+        duu = max(duu, abs(v - inputs.gas.get(e, 0.0)) / max(inputs.gas.get(e, 0.0), 1e-300))
     after = _element_totals(compositions, gas)
     cons = {e: (after[e] - before[e]) / before[e] if before[e] > 0 else 0.0 for e in before}
     return UpdateResult(gas, duu, cons, shares, d_st, keys)
@@ -568,7 +580,7 @@ def _exchange(c, g, N, M, inputs, pre, k, state, dt, gopt, gas):
             ion = lambda a: np.exp(np.interp(np.log(np.maximum(np.asarray(a, float), 1e-30)), la, lf))  # noqa: E731
         pop = Population(model, gg, Ng.copy(), Mg.copy(), T_d, nucleation=False, method=c.method,
                          neutral_fraction=x_n, ion_focusing=ion,
-                         per_gram=None if len(per_gram) == 1 else per_gram[key])
+                         per_gram=per_gram[key])
         area = radius_moments(pieces(gg, Ng, Mg, c.method), 2)
         alpha = model.condensation_alpha(T_d)
         shares = {e: gd89_shares(stages[e], area, alpha, None if D is None else D[:, 1]) for e in per_gram}

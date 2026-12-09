@@ -282,7 +282,12 @@ def test_update_equals_the_modules_in_order(carbon):
     assert res.keys == ["C"] and res.d_stages["C"][0] == pytest.approx(res.gas["C"] - gas0["C"], rel=1e-12)
     assert c.overflow_M == pytest.approx(r["overflow_M"] + pop.overflow_M, rel=1e-12, abs=1e-300)
     assert abs(res.conservation["C"]) < 1e-14
-    assert res.duu > 0.0
+    # dUU as RAMSES's gsd_dust_update: the gas element and the chain's total (with the overflow) against its start
+    # plus the trace floor, not bin by bin
+    from pycalima.gsd.cell import X_TRACE
+    floor = X_TRACE * (gas0["C"] * M_C + M.sum()) + 1e-60
+    duu = max(abs(res.gas["C"] - gas0["C"]) / gas0["C"], abs(c.M.sum() + c.overflow_M - M.sum()) / (M.sum() + floor))
+    assert res.duu == pytest.approx(duu, rel=1e-12) and res.duu > 0.0
 
 
 def test_update_with_every_process_off_changes_nothing(carbon):
@@ -466,6 +471,44 @@ def test_a_vanishing_explosion_rate_leaves_the_bins_finite_and_conserves(carbon,
     assert np.all(np.isfinite(c.N)) and np.all(np.isfinite(c.M))
     assert abs(res.conservation["C"]) < 1e-14
     np.testing.assert_allclose(c.M, M, rtol=1e-9)
+
+
+def test_a_p_of_z_wider_than_ramses_cap_takes_the_gaussian_factors():
+    """As RAMSES (GSD_NPZ = 1024), a P(Z) on more than ``NPZ_CAP`` charges takes staging's Gaussian WD99 factor at the
+    solve's <Z>, sigma; one on at most the cap is summed exactly (code review M2)."""
+    from types import SimpleNamespace
+
+    from pycalima.gsd.charging import NPZ_CAP, ChargeState
+    from pycalima.models.dust_charge.coulomb_focusing import coulomb_factors
+    from pycalima.models.dust_charge.shared_physics import DS87_J_function_vec
+
+    a, T = np.array([1e-5, 2e-5]), 1e6
+    res = [dict(Zmean=300.0, Zsigma=70.0, discrete=True, Gamma=0.0), dict(Zmean=50.0, Zsigma=5.0, discrete=True,
+                                                                          Gamma=0.0)]
+    st = ChargeState(SimpleNamespace(a=a, lattice=False), res, dict(T=T))
+    win = [np.arange(-212.0, -212.0 + NPZ_CAP + 1), np.arange(30.0, 30.0 + NPZ_CAP)]   # 1025 and 1024 charges
+    st.exact_distribution = lambda k: (win[k], np.full(win[k].size, 1.0 / win[k].size))
+    D = st.ion_focusing(2.0, cap=NPZ_CAP)
+    assert D[0] == coulomb_factors(300.0, 70.0, T, 1e-5, 2)[3]
+    Z = win[1]
+    assert D[1] == float(np.full(Z.size, 1.0 / Z.size) @ DS87_J_function_vec(Z, 2.0 + 0 * Z, 2e-5 + 0 * Z, T + 0 * Z))
+    assert st.ion_focusing(2.0)[0] != D[0]                              # no cap: the exact sum
+
+
+def test_gd89_without_a_grain_record_books_the_uptake_at_the_compositions_per_gram(carbon):
+    """With ``grain = None`` the composition's per_gram, not the sublimation model's unit, is the key atoms per gram
+    of the exchange: a per_gram 20 % off the model's still conserves the key element (code review B8)."""
+    from pycalima.gsd.cell import CellInputs, Composition, Options, update
+    from pycalima.gsd.exchange import GrowthOptions
+    from pycalima.gsd.materials import get_material
+
+    grid, N, M = carbon
+    mat = get_material("themis_ac")
+    c = Composition(grid, N.copy(), M.copy(), "C", 1.2 / M_C, mat.shatter, sublimation=mat.sublimation_model())
+    res = update([c], CellInputs(20.0, 1e4, 1e-4, {"C": 1e-4 * 1e4}), None, 1e12,
+                 Options(processes=frozenset({"accretion"}), growth=GrowthOptions(law="gd89", co="none")))
+    assert c.M.sum() + c.overflow_M > 1.01 * M.sum()                  # it grew
+    assert abs(res.conservation["C"]) < 1e-13
 
 
 def test_a_sublimation_model_of_another_density_is_refused(carbon):

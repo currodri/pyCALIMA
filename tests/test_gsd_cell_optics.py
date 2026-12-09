@@ -249,3 +249,11 @@ def test_area_node_charging_follows_the_band_gap_of_the_covalent_bins(jones, dus
     base, _ = ch.solve(N, M, ph, 100.0, 0.03)
     hyd, _ = ch.solve(N, M, ph, 100.0, 0.03, gaps=[2.5])
     assert hyd.Gamma[0] != base.Gamma[0]
+
+
+def test_silicate_per_gram_absorption_is_at_the_grids_density():
+    """The silicate cell optics take the per-gram absorption at grid.rho, as RAMSES's export does (code review M4)."""
+    from pycalima.gsd.optics import _silicate_per_gram
+
+    a, lam = np.array([3e-6]), np.array([0.55])
+    np.testing.assert_allclose(_silicate_per_gram(a, lam, 1.65), 2.0 * _silicate_per_gram(a, lam, 3.3), rtol=1e-14)

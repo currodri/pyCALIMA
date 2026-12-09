@@ -99,3 +99,24 @@ def test_a_real_node_is_the_exact_charge_of_the_effective_ion():
         got = q[:, 1, 0] if m == 0 else qb[m - 1, :, 1, 0]
         np.testing.assert_allclose(got, v[:it.N_BASE], rtol=1e-10)
     assert qb[1, 0, 1, 0] < qb[0, 0, 1, 0] < q[0, 1, 0]
+
+
+def test_isrf_cache_key_holds_the_y_node_values_and_the_table_source(monkeypatch):
+    """Review B4 (2026-12-09): the compact tables' cache key holds the y nodes' values (not only their number) and
+    charging_isrf_tables' source; the charge tables' physics_hash holds miepython's version."""
+    import miepython
+
+    from pycalima.gsd import charging as C
+
+    h = it._isrf_hash(it.Y_NODES)
+    assert len(h) == 10 and h == it._isrf_hash(np.array(it.Y_NODES))
+    assert it._isrf_hash(it.Y_NODES * (1 + 1e-12)) != h
+    p0 = C.physics_hash()
+    try:
+        monkeypatch.setattr(miepython, "__version__", "0.0.0")
+        C.physics_hash.cache_clear()
+        assert C.physics_hash() != p0
+    finally:
+        monkeypatch.undo()
+        C.physics_hash.cache_clear()
+    assert C.physics_hash() == p0
