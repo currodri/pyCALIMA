@@ -7,22 +7,26 @@
   state; it is a down-step of the charge chain, solved with the hydrogenation chain it depends on (``charge_matrix``);
 - C2H2 loss for skeletons with catacondensed end rings (``Params.c2h2_loss``, Ling & Lifshitz 1998 anthracene+), a
   destruction of the molecule as the library holds it.
-The ladder's top is min(floor(0.2 N_C), the barrier's limit 2.19 sqrt(N_C)) (``impact.coulomb_limit``).
+The ladder's top is the disruption law's (``impact.coulomb_limit``, ``Params.disruption``; channel "th" to N_C 99, then
+"em": past it the molecule emits an ion); the Holm+11 barrier's limit ceil(2.19 sqrt(N_C)) - 1 is shown for reference.
 For C24H12-C216H36 (``check_charge_ladder``) and three catacondensed v4.00 molecules:
 1. per charge: E0 of proton emission against the H loss's 4.41 eV, and the top of the ladder;
 2. in the fields of ``check_dissociative_recombination`` (PDRs, EUV, X-rays only), off -> on: <Z>, f(N_H0), <H lost>, the
    protons and C2H2 losses per molecule, and the fixed point's iterations.
 Nothing is fitted.
 
-Result (2026-11-05):
+Result (2026-12-09, the disruption law's tops; 2026-11-05's in brackets where they differ):
 1. Proton emission falls below the H loss's 4.41 eV from +4 in C24 (3.95 eV), +5 in C54, +8 in C96, +12 in C216; the tops of
-   C96-C216 are at 0.03-0.7 eV. Tops: C150 +26 (0.2 N_C: 30), C216 +32 (43).
-2. PDRs and EUV: <Z> moves <= 0.01; intact highly charged molecules are stripped (C96 psi 1e5 f(N_H0) 0.949 -> 0.060, C150
-   1e6 1.000 -> 0.205), the small ones are bare already. C96 sits at the edge: without the ~1 eV the captured electrons
-   now deposit at 1e4 K (pahchem audit M2) it was 0.967 -> 0.463. X-rays only, G0-equivalent 1e4: <Z> -0.16 (C24), -0.88
-   (C54), -1.02 (C96), -0.87 (C150), -0.65 (C216); f(N_H0) of C54, C96 0.778 -> 0.872, 0.828 -> 0.867 (less heat on
-   capture).
-   C2H2 loss of the catacondensed C22H14 isomers ~5e-8 s^-1 there (C 1s products), 1e-12-1e-10 s^-1 in PDRs (stripped).
+   C96-C216 are at 0.6-0.7 eV. Tops: C24 +4, C54 +10, C96 +19 (thermodynamic, 0.2 N_C), C150 +24 [+26, the barrier], C216 +29
+   [+32] (emission).
+2. PDRs and EUV: <Z> moves <= 0.01; intact highly charged molecules are stripped (C96 psi 1e5 f(N_H0) 0.948 -> 0.050
+   [0.949 -> 0.060], C150 1e6 1.000 -> 0.203 [0.205]), the small ones are bare already. C96 sits at the edge: without the
+   ~1 eV the captured electrons now deposit at 1e4 K (pahchem audit M2) it was 0.967 -> 0.463. X-rays only, G0-equivalent
+   1e4: <Z> -0.17 (C24), -0.89 (C54), -1.01 (C96), -0.81 (C150) [-0.87], -0.57 (C216) [-0.65]; f(N_H0) of C54, C96
+   0.779 -> 0.874, 0.840 -> 0.874 [0.778 -> 0.872, 0.828 -> 0.867] (less heat on capture). C24-C96 keep their tops; their
+   <= 0.012 moves are main's changes since 2026-11-05, so C150's and C216's larger ones are mostly their lower tops.
+   C2H2 loss of the catacondensed C22H14 isomers ~5e-8 s^-1 there (C 1s products), 3e-14-7e-12 s^-1 at PDR G0 1e3
+   (stripped; [1e-12-1e-10], also main's changes: C22's top is unchanged), less in brighter PDRs.
 
     check_fission_c2h2.py [--workers 4]
 """
@@ -40,6 +44,7 @@ import check_dissociative_recombination as DR
 import check_wd01_per_size as WS
 import fit_pdrs4all_population as FP
 
+from pycalima.models.dust_charge import disruption
 from pycalima.pahchem import impact
 from pycalima.pahchem import population as P
 from pycalima.pahchem.baseline import Params
@@ -64,8 +69,8 @@ def main():
         mol = P.extend_ladder(m0)
         e0 = {z: dict((c[0], c[1]) for c in P.loss_extras(mol, z, mol.nh, p)).get("Hp") for z in mol.charges if z >= 1}
         shown = "  ".join(f"{z:+d} {v:.2f}" for z, v in e0.items() if v is not None and (z <= 6 or z % 4 == 0 or z == max(e0)))
-        print(f"   {mol.name:14s} top {max(mol.charges):+d} (0.2 N_C {int(0.2 * mol.nc)}, barrier "
-              f"{int(np.ceil(impact.FISSION_BARRIER[0] / impact.FISSION_BARRIER[1] * np.sqrt(mol.nc))) - 1}); "
+        print(f"   {mol.name:14s} top {max(mol.charges):+d} ({impact.coulomb_channel(mol.nc, p.disruption)}; 0.2 N_C "
+              f"{int(0.2 * mol.nc)}, Holm+11 barrier {impact.coulomb_limit(mol.nc, disruption.HOLM11)}); "
               f"quartet H {mol.edges.get('quartet', 0)}: {shown}")
     pops = {on: P.Population(lib, {"all": (1.0, 1e4)}, params=replace(p, fission=on, c2h2_loss=p.c2h2_loss if on else None),
                              cache_dir=FP.BASIS_CACHE) for on in (False, True)}
