@@ -836,8 +836,13 @@ def test_the_exchange_constants_file_round_trips_under_1_kB(tmp_path):
 
 
 def test_the_exchange_constants_file_takes_a_density_override(tmp_path):
-    """--rho: the chain's rho line is the given density and its header records the material's; a chain given None
-    is written as without the override; one density per material, each > 0."""
+    """--rho: the chain's rho line is the given density and its header records the material's; the vapour's and
+    GD89's theta and the sublimation gate are those at the given density (theta ~ rho^(-2/3); RAMSES reads them as
+    written), every other line as without the override; a chain given None is written as without the override; one
+    density per material, each > 0."""
+    from dataclasses import replace
+
+    from pycalima.gsd.exchange import sublimation_gate
     from pycalima.gsd.export_exchange import export, main
     from pycalima.gsd.materials import get_material
 
@@ -845,9 +850,25 @@ def test_the_exchange_constants_file_takes_a_density_override(tmp_path):
     over = [p.read_text().splitlines() for p in export(["graphite", "silicate"], tmp_path / "b", rho=[2.24, None])]
     assert "rho 2.24" in over[0] and f"rho {get_material('graphite').rho!r}" not in over[0]
     assert any(line.startswith("# material graphite") and "rho override" in line for line in over[0])
-    strip = [line for line in over[0] if not line.startswith(("# material", "rho "))]
-    assert strip == [line for line in plain[0] if not line.startswith(("# material", "rho "))]
+    dens = ("# material", "rho ", "vapour ", "gd89 ", "gate ")
+    strip = [line for line in over[0] if not line.startswith(dens)]
+    assert strip == [line for line in plain[0] if not line.startswith(dens)]
     assert [x for x in over[1] if not x.startswith("# material")] == [x for x in plain[1] if not x.startswith("# material")]
+    for name, rho, lines in (("graphite", 2.24, over[0]),
+                             ("themis_ac", 2.2, export(["themis_ac"], tmp_path / "e", rho=[2.2])[0].read_text()
+                              .splitlines())):
+        mat = get_material(name)
+        vap = replace(mat.sublimation_model(mat.growth.vapour), density_gcm3=rho)
+        gd = replace(mat.sublimation_model("GD89"), density_gcm3=rho)
+        row = {line.split()[0]: line.split("#")[0].split() for line in lines if line.startswith(dens[2:])}
+        assert float(row["vapour"][3]) == vap.theta
+        assert float(row["gd89"][4]) == gd.theta
+        assert float(row["gate"][1]) == sublimation_gate(vap)
+        theta0 = mat.sublimation_model(mat.growth.vapour).theta
+        assert vap.theta == pytest.approx(theta0 * (mat.rho / rho) ** (2.0 / 3.0), rel=1e-12)
+    # themis_ac at 2.2 instead of its 1.6 (the review's case): theta ~14214 K, not 17576; the gate ~1127 K, not 1113
+    assert float(row["vapour"][3]) == pytest.approx(14214.0, abs=2.0)
+    assert float(row["gate"][1]) == pytest.approx(1127.0, abs=2.0)
     for bad in ([2.24], [2.24, 0.0]):
         with pytest.raises(ValueError):
             export(["graphite", "silicate"], tmp_path / "c", rho=bad)

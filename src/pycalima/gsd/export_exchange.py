@@ -12,7 +12,8 @@ One small text file per chain (under 1 kB), in the order of RAMSES's dust chemty
 
 The rest of each law is in closed form in the code (S(T), the ice coverage, the CO cut). Every file records the
 pyCALIMA commit that wrote it. ``--rho`` sets a chain's grain density where the run's (RAMSES ``sgrain``) differs from
-the material's; the file then records both (the volume per formula unit V_F = m_F / rho is RAMSES's).
+the material's; the file then records both (the volume per formula unit V_F = m_F / rho is RAMSES's), and the vapour's
+and GD89's theta and the sublimation gate are those at the given density.
 
     python -m pycalima.gsd.export_exchange --materials themis_ac silicate --output-dir DIR [--rho 1.6 3.3]
 """
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+from dataclasses import replace
 from pathlib import Path
 
 from pycalima import _paths
@@ -41,6 +43,11 @@ def chain_lines(material: str, rho=None) -> list:
     g = mat.growth
     vap = mat.sublimation_model(g.vapour)
     gd = mat.sublimation_model("GD89")
+    if rho is not None:
+        # theta ~ (m_unit / rho)^(2/3) and the gate (V_unit, theta) at the run's density, as RAMSES reads them and as
+        # the mirror's cell takes them (its sublimation model at the grid's density)
+        vap = replace(vap, density_gcm3=float(rho))
+        gd = replace(gd, density_gcm3=float(rho))
     lines = ["# gsd_exchange: growth/sublimation constants of one GSD chain (pycalima.gsd.export_exchange)",
              f"# Code: {provenance_string()}",
              f"# material {mat.name} date {datetime.date.today().isoformat()}"
