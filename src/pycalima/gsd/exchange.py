@@ -472,6 +472,29 @@ H09_LAYERS = 2.0
 H09_T_ICE = 100.0
 
 
+def growth_stick(material, opt: GrowthOptions, T_gas, T_d, f_bare) -> dict:
+    """Per element of the material's formula, the probability per bin that an ion of it hitting a grain sticks: the
+    growth law's alpha_e s ('reactants': ``sticking`` at (T_gas, T_d) times the ice factor of ``f_bare``;
+    'lebourlot12': S(T) times it), as ``CellLaw`` takes them (RAMSES ``gsd_growth_stick``). Sticking and
+    grain-assisted recombination are exclusive outcomes of one collision, so the grain recombination of such an ion is
+    scaled by 1 - alpha s (review P3, 2026-12-09; ``cell.precool(..., growth=...)``). For the key element this is the
+    growth's own sticking; the partners, taken stoichiometrically, stick less often than their alpha s (an upper bound:
+    labelled). 'gd89' has no per-element sticking and raises."""
+    if opt.law not in ("reactants", "lebourlot12"):
+        raise ValueError(f"growth_stick takes 'reactants' and 'lebourlot12', not {opt.law!r}")
+    g = material.growth
+    if g is None:
+        raise ValueError(f"material {material.name!r} has no growth data")
+    T_d = np.atleast_1d(np.asarray(T_d, float))
+    s = ice_factor(np.broadcast_to(np.asarray(f_bare, float), T_d.shape), opt.ice_model, opt.s_ice0)
+    if opt.law == "reactants":
+        vap = material.sublimation_model(g.vapour)
+        sc = opt.scale_of(material.name)
+        return {e: sticking(opt, g, vap, e, T_gas, T_d, sc) * s for e in g.elements}
+    s_lb = float(lebourlot12_sticking(T_gas))
+    return {e: np.full(T_d.shape, s_lb) * s for e in g.elements}
+
+
 def bare_fraction_h09(n_O, T, G0, T_d):
     """The ice-free fraction of the grain surface, until the effective ice model replaces it (the ``f_bare`` hook of
     ``cell.precool``).

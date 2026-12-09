@@ -285,7 +285,8 @@ class UpdateResult:
     keys: list = field(default_factory=list)
 
 
-def precool(compositions, inputs: CellInputs, recombination: bool = False, grain_energy: bool = False) -> Precool:
+def precool(compositions, inputs: CellInputs, recombination: bool = False, grain_energy: bool = False,
+            growth=None) -> Precool:
     """The dust at the substep's start, for the gas and the update (module doc).
 
     For a composition with a charging model, there is one charge solve per bin at its area node
@@ -299,7 +300,13 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
     dust_ion_recombination). With ``grain_energy``, the dust temperature of a composition with optics balances, per
     gram, the absorbed power plus the energy the captured electrons bring and the photo-electrons take, (Lambda -
     Gamma)_i at its area node, plus ``Composition.collisional_heating`` (RAMSES's update_T_dust, per gram of the bin:
-    ``optics.PseudoBinOptics.dust_temperature(heating=...)``); without it the temperature is radiative."""
+    ``optics.PseudoBinOptics.dust_temperature(heating=...)``); without it the temperature is radiative.
+
+    ``growth`` (an ``exchange.GrowthOptions``: give ``Options.growth`` when the update runs 'growth'; RAMSES's
+    gsd_growth): an ion that hits a grain sticks or recombines, never both (review P3, 2026-12-09), so the grain
+    recombination of an ion whose element a composition's grains take up is scaled, on its grain bins, by the release
+    fraction 1 - alpha s (``exchange.growth_stick`` at each bin's T_d and bare fraction; the molecular bins and the
+    other ions unscaled). The law 'gd89' (mirror-only) and compositions without growth data are left unscaled."""
     from .charging import PhotonGroups
     from .closures import area_node
 
@@ -330,13 +337,34 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
             focus = _coulomb_factors(c, st, inputs)
         if grain_energy and parts is not None:
             t_d = _balanced_temperature(c, inputs, parts, w, a_star, heat, cool)
-        f_bare = bare_fraction(c, inputs, np.full(c.grid.n_bins, float(inputs.T_d)) if t_d is None else t_d)
+        t_bins = np.full(c.grid.n_bins, float(inputs.T_d)) if t_d is None else np.asarray(t_d, float)
+        f_bare = bare_fraction(c, inputs, t_bins)
+        if rec is not None and growth is not None:
+            rec = rec * release_fraction(c, inputs, growth, t_bins, f_bare)
         for lst, v in ((out.heating, heat), (out.cooling, cool), (out.states, st), (out.weights, w),
                        (out.area, np.pi * w * a_star ** 2), (out.explosion, expl), (out.t_dust, t_d),
                        (out.absorption, kap), (out.e_gap, gap), (out.focus, focus), (out.f_bare, f_bare),
                        (out.recombination, rec)):
             lst.append(v)
     return out
+
+
+def release_fraction(c, inputs, growth, t_d, f_bare):
+    """Per bin and ``rt_group_charging.RECOMB_IONS`` ion, the fraction of the ion's grain collisions that do not stick
+    (``precool``'s ``growth``): 1 - alpha s on the grain bins for the elements of the composition's formula
+    (``exchange.growth_stick``), 1 elsewhere, and 1 throughout under 'gd89' or without growth data."""
+    from ..models.dust_charge.rt_group_charging import RECOMB_IONS
+    from .exchange import growth_stick
+
+    rel = np.ones((c.grid.n_bins, len(RECOMB_IONS)))
+    if growth.law == "gd89" or c.grain is None or c.grain.growth is None:
+        return rel
+    mb = c.molecular_bins
+    stick = growth_stick(c.grain, growth, float(inputs.T), np.asarray(t_d, float)[mb:], np.asarray(f_bare, float)[mb:])
+    for j, (name, _m, _ip) in enumerate(RECOMB_IONS):
+        if name in stick:
+            rel[mb:, j] = 1.0 - stick[name]
+    return rel
 
 
 def _coulomb_factors(c, st, inputs):

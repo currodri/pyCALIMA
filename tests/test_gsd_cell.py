@@ -570,3 +570,51 @@ def test_precool_recombination_is_area_weighted_and_leaves_the_rest_unchanged(si
     assert rec.shape == (grid.n_bins, len(rg.RECOMB_IONS)) and np.all(rec >= 0.0) and np.any(rec > 0.0)
     np.testing.assert_allclose(rec, p1.weights[0][:, None] * p1.states[0].alpha, rtol=0.0, atol=0.0)
     np.testing.assert_allclose(p3.recombination[0], 3 * rec, rtol=1e-12)
+
+
+def test_sticking_plus_release_is_the_capture_rate(silicate_charging):
+    """Review P3 (2026-12-09): an ion that hits a grain sticks (the growth law's alpha s) or recombines and leaves,
+    never both. With ``precool(..., growth=...)`` the grain recombination of each formula element's ion is (1 - alpha s)
+    of its capture into recombination C_rec (the precool without growth), with the law's own alpha s; the growth law
+    sticks alpha s of the full capture C = area v D_1 (``CellLaw``'s G nodes, all charges). So, per grain bin, sticking
+    of the recombining collisions plus release is C_rec, and the sticking plus the release plus the collisions that
+    neither stick nor recombine is C. The other ions keep their recombination."""
+    from pycalima.gsd import materials
+    from pycalima.gsd.cell import CellInputs, Composition, precool
+    from pycalima.gsd.exchange import CellLaw, GrowthOptions, growth_stick
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    grid, ch = silicate_charging
+    N, M = _carbon_state(grid, 1.0)
+    mat = materials.get_material("silicate")
+    apg = mat.growth.atoms_per_gram()
+    els = mat.growth.elements
+    gas = {e: 1e-6 for e in els}
+    stages = {e: [0.0, 1.0] for e in els}                     # every formula element singly ionised
+    inp = CellInputs(T=100.0, n_H=1.0, n_e=1e-2, gas=gas, stages=stages, T_d=30.0,
+                     photons=_isrf_photons(ch.L0, ch.L1), G0=1.0)
+    key = "Si"
+    gopt = GrowthOptions(ice="none")
+    comp = lambda: Composition(grid, N, M, key, apg[key], None, charging=ch, grain=mat)   # noqa: E731
+    p0 = precool([comp()], inp, recombination=True)
+    p1 = precool([comp()], inp, recombination=True, growth=gopt)
+    C_rec, R = p0.recombination[0], p1.recombination[0]
+    names = [n for n, _m, _ip in rg.RECOMB_IONS]
+    stick = growth_stick(mat, gopt, inp.T, np.full(grid.n_bins, inp.T_d), p1.f_bare[0])
+    a_star, D = p1.focus[0]
+    law = CellLaw(mat, grid, gopt, inp.T, np.full(grid.n_bins, inp.T_d), gas, stages, p1.area[0] / np.pi, a_star,
+                  D=D, f_bare=p1.f_bare[0])
+    for j, name in enumerate(names):
+        if name not in els:
+            np.testing.assert_array_equal(R[:, j], C_rec[:, j])
+            continue
+        als = law.alpha[name] * law.s_ice
+        np.testing.assert_allclose(stick[name], als, rtol=1e-14)
+        C = p1.area[0] * law.v[name] * D[:, 1]                  # captures per ion per second, all charges
+        S = 4.0 * mat.growth.nu[name] * law.G_node[name] / law.V_F * p1.area[0]   # the law's sticking per ion
+        np.testing.assert_allclose(S, als * C, rtol=1e-12)
+        np.testing.assert_allclose(R[:, j], (1.0 - als) * C_rec[:, j], rtol=1e-14)
+        np.testing.assert_allclose(als * C_rec[:, j] + R[:, j], C_rec[:, j], rtol=1e-13)
+        rest = (1.0 - als) * (C - C_rec[:, j])                 # neither stick nor recombine
+        np.testing.assert_allclose(S + R[:, j] + rest, C, rtol=1e-12)
+        assert np.all(R[:, j] < C_rec[:, j]) and np.all(als > 0.0)
