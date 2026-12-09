@@ -156,6 +156,35 @@ def test_dust_temperature_with_heating_is_the_balance_of_the_planck_emission(gra
             np.testing.assert_allclose(T, Tg, rtol=0.05)
 
 
+def test_cmb_power_is_the_emission_at_t_cmb_and_floors_the_dust_temperature(graphite_optics):
+    """Review P1 (2026-12-09): the CMB's absorbed power per gram is the emission at T_cmb (Kirchhoff), log-linear
+    between the nodes, the lowest segment's T^(4+beta) below the 5 K node (continuous there); with no other power
+    T_d = T_cmb (z = 2, 6), and a weak field at z = 6 sits above T_cmb; at z = 0 the term is below 1e-4 of the G0 = 1
+    background's."""
+    from pycalima.gsd.optics import SIGMA_SB, cmb_power
+
+    _, po = graphite_optics
+    s = np.full(2, 0.5)
+    kp = po.planck_mean(s)
+    lt = np.log(po.planck_t)
+    for i in range(2):
+        lg = np.log(4.0 * SIGMA_SB * po.planck_t ** 4 * kp[i])
+        for T in (5.0, 8.175, 19.075, 300.0):
+            assert cmb_power(lt, lg, T) == pytest.approx(float(np.exp(np.interp(np.log(T), lt, lg))), rel=1e-14)
+        b = (lg[1] - lg[0]) / (lt[1] - lt[0])
+        assert cmb_power(lt, lg, 2.725) == pytest.approx(np.exp(lg[0]) * (2.725 / 5.0) ** b, rel=1e-13)
+        assert cmb_power(lt, lg, 5.0 * (1 - 1e-12)) == pytest.approx(np.exp(lg[0]), rel=1e-10)
+        np.testing.assert_allclose(po.cmb_absorption(s, 19.075)[i], cmb_power(lt, lg, 19.075), rtol=1e-14)
+    zero = np.zeros(2)
+    for z in (2.0, 6.0):
+        np.testing.assert_allclose(po.dust_temperature(s, zero, T_cmb=2.725 * (1 + z)), 2.725 * (1 + z), rtol=1e-10)
+    _, power, _ = po.absorption(s, None, 0.1)
+    T6 = po.dust_temperature(s, power, T_cmb=19.075)
+    assert np.all(T6 > 19.075) and np.all(T6 > po.dust_temperature(s, power))
+    _, p1, _ = po.absorption(s, None, 1.0)
+    assert np.all(po.cmb_absorption(s, 2.725) < 1e-4 * p1)
+
+
 def test_precool_grain_energy_without_charge_or_collisions_is_radiative(graphite_optics):
     from pycalima.gsd.cell import CellInputs, Composition, precool
 

@@ -42,6 +42,8 @@ and exp alike (``diagnostics/gsd/check_node_tables.py``).
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from .pl2m import beta_max, int_pow, mean_mass_ratio, solve_beta
@@ -688,9 +690,20 @@ class PseudoBinOptics:
             kp[self.gap_bins] = self._blend(self.gap, s, gap)["planck"]
         return kp
 
-    def dust_temperature(self, s, power, gap=None, heating=None):
+    def cmb_absorption(self, s, T_cmb, gap=None):
+        """The CMB power each bin's grains absorb per gram [erg s^-1 g^-1] at T_cmb [K]: by Kirchhoff, their emission
+        4 sigma T^4 kappa_P(T) at T_cmb (``cmb_power``)."""
+        kp = self.planck_mean(s, gap)
+        lt = np.log(self.planck_t)
+        return np.array([cmb_power(lt, np.log(4.0 * SIGMA_SB * self.planck_t ** 4 * np.maximum(k, 1e-300)), T_cmb)
+                         for k in kp])
+
+    def dust_temperature(self, s, power, gap=None, heating=None, T_cmb=None):
         """T_d [K] per bin with 4 sigma T^4 kappa_P(T) = the absorbed power per gram (log-linear between the
         ``planck_t`` nodes, clamped to them).
+
+        ``T_cmb`` [K] (RAMSES's 2.725/aexp; review P1, 2026-12-09): the CMB's absorbed power per gram, the emission at
+        T_cmb (``cmb_power``), joins ``power``. None: no CMB (before 2026-12-09).
 
         ``heating(i, T)``: more power into bin i's grains per gram [erg s^-1 g^-1] at dust temperature T (RAMSES's
         collisional heating and the energy of the captured and photo-emitted electrons, ``cell.precool``). Then T_d
@@ -703,11 +716,23 @@ class PseudoBinOptics:
         out = np.empty(kp.shape[0])
         for i in range(kp.shape[0]):
             lg = np.log(4.0 * SIGMA_SB * self.planck_t ** 4 * np.maximum(kp[i], 1e-300))
+            p = float(power[i]) + (0.0 if T_cmb is None else cmb_power(lt, lg, T_cmb))
             if heating is None:
-                out[i] = np.exp(np.interp(np.log(max(float(power[i]), 1e-300)), lg, lt))
+                out[i] = np.exp(np.interp(np.log(max(p, 1e-300)), lg, lt))
             else:
-                out[i] = _balance_temperature(lt, lg, float(power[i]), lambda T, i=i: float(heating(i, T)))
+                out[i] = _balance_temperature(lt, lg, p, lambda T, i=i: float(heating(i, T)))
         return out
+
+
+def cmb_power(lt, lg, T_cmb):
+    """The CMB power a grain absorbs per gram [erg s^-1 g^-1]: by Kirchhoff, its emission exp(lg) at T_cmb [K]
+    (``PseudoBinOptics.dust_temperature``'s lg on the nodes lt = ln planck_t), log-linear between the nodes as the
+    emission is; below the lowest node (5 K: T_cmb < 5 K, z < 0.83) the lowest segment's power law T^(4+beta)
+    extended (continuous in z; review P1, 2026-12-09), above the highest node its value (RAMSES gsd_tdust)."""
+    u = math.log(T_cmb)
+    if u < lt[0]:
+        return math.exp(lg[0] + (lg[1] - lg[0]) / (lt[1] - lt[0]) * (u - lt[0]))
+    return float(np.exp(np.interp(u, lt, lg)))
 
 
 def extinction(grid, N, M, tables, n=None):

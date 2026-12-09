@@ -183,7 +183,8 @@ def test_precool_gives_the_dust_temperature_and_update_uses_it():
     pre = cell.precool([c], inp)
     s = np.full(c.grid.n_bins, 0.5)
     _, power, _ = c.optics.absorption(s, inp.photons, inp.G0_bg)
-    T = (power[0] / (4.0 * SIGMA_SB * 1e4)) ** 0.25
+    # the flat kappa 1e4: the CMB (inputs.T_cmb, 2.725 K) adds its emission 4 sigma T_cmb^4 kappa (Kirchhoff)
+    T = (power[0] / (4.0 * SIGMA_SB * 1e4) + inp.T_cmb ** 4) ** 0.25
     np.testing.assert_allclose(pre.t_dust[0], T, rtol=1e-10)
     np.testing.assert_allclose(pre.absorption[0], c.M.sum() * 1e4, rtol=1e-12)
     assert pre.e_gap == [None]
@@ -192,8 +193,9 @@ def test_precool_gives_the_dust_temperature_and_update_uses_it():
     ref = carbon(n_H=30.0)
     cell.update([ref], replace(inp, T_d=T), None, 1e5 * YR, opt)
     # precool's T_d (Planck means interpolated) equals the analytic T to 1e-10; the Arrhenius sublimation turns that
-    # into ~1e-7 in the masses
-    np.testing.assert_allclose(c.M, ref.M, rtol=1e-6)
+    # into ~1e-7 in the masses. The near-empty lowest bins (1e-11 of the chain) carry the exchange's round-off: a
+    # change of 1e-16 in T_d moves them by a few 1e-6 (2026-12-09), hence the absolute floor 1e-12 of the chain
+    np.testing.assert_allclose(c.M, ref.M, rtol=1e-6, atol=1e-12 * ref.M.sum())
     hot = carbon(n_H=30.0)
     cell.update([hot], inp, None, 1e5 * YR, opt)                     # inputs.T_d = 20 K: no sublimation
     assert not np.array_equal(hot.M, ref.M)

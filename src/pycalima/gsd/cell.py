@@ -171,7 +171,10 @@ class CellInputs:
       collision velocities (``velocities.RelativeVelocity``: the stopping time, the thermal speed and the viscosity
       with the ions; RAMSES's local_rho, local_mu and n_e/n_H). None: 1.4 n_H m_H, 1.4 and the neutral viscosity.
     - ``c_red`` [cm/s]: the speed of light of the photon rates, flux = c_red N_g (the charging's photoemission and the
-      optics' absorption; RAMSES-RT's reduced c, its local_c). None: c."""
+      optics' absorption; RAMSES-RT's reduced c, its local_c). None: c.
+    - ``T_cmb`` [K]: the CMB temperature, 2.725/aexp (RAMSES's DustChemistryInfo%T_cmb, set by RTZ). The grains absorb
+      its power, their emission at T_cmb per gram (``optics.cmb_power``: Kirchhoff, T^(4+beta) below the lowest node),
+      in the dust temperature (review P1, 2026-12-09). None: no CMB."""
 
     T: float
     n_H: float
@@ -192,6 +195,7 @@ class CellInputs:
     mu_gas: float | None = None
     x_ion: float | None = None
     c_red: float | None = None
+    T_cmb: float | None = 2.725
 
     @property
     def c_photons(self) -> float:
@@ -626,7 +630,7 @@ def _balanced_temperature(c, inputs, parts, w, a_star, heat, cool):
             h += float(c.collisional_heating(inputs, float(area[i]), float(T))) / M[i]
         return h
 
-    return c.optics.dust_temperature(parts["s"], parts["power"], parts["gap"], heating=heating)
+    return c.optics.dust_temperature(parts["s"], parts["power"], parts["gap"], heating=heating, T_cmb=inputs.T_cmb)
 
 
 def _optics(c, inputs):
@@ -657,7 +661,7 @@ def _optics_parts(c, inputs):
         gap = np.array([equilibrium_gap(bh, Y_CH * np.interp(bh.e_grid, po.gap_nodes, uv[j]), kh)[1]
                         for j, bh in enumerate(c.hydrogen)])
     kg, power, _ = po.absorption(s, inputs.photons, inputs.G0_bg, gap, inputs.c_photons)
-    return dict(s=s, power=power, gap=gap, t_d=po.dust_temperature(s, power, gap), kappa=c.M @ kg)
+    return dict(s=s, power=power, gap=gap, t_d=po.dust_temperature(s, power, gap, T_cmb=inputs.T_cmb), kappa=c.M @ kg)
 
 
 _M_CARBON = 12.011 * 1.66053906660e-24
