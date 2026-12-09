@@ -7,8 +7,8 @@ Per molecule [per second, or erg s^-1]:
 
 - **carbon**: C atoms lost (``Population.destruction_rates``' "carbon"): the bare skeleton's destruction channels, the
   C2H2 loss of the emitting states N_H0 ... N_H0-3 (the super-hydrogenated states lose C2H2 as the parent), the
-  explosions past the top charge and the passages beyond the chain (a whole molecule each), the thermal ions'
-  knock-outs;
+  explosions past the top charge and the passages beyond the chain (a whole molecule each), the bare skeleton's C+ past
+  an emission-limited top (one per charge), the thermal ions' knock-outs;
 - **heating**: photoelectric heating (``Population.photoelectric_heating``); **cooling**: recombination cooling
   (``Population.recombination_cooling``);
 - **h2**: H2 released (H2 loss and Eley-Rideal abstraction: the network's processes with ``h2_released``);
@@ -93,10 +93,10 @@ def _carbon_slots(pop, env):
                 bare[s, i] += nc_lost.get(c, 0) * rate * pe
     nc = np.asarray(pop.nc, dtype=float)[:, None]
     every = np.zeros((n, m))
-    past = pop._past_top(env, pop._single_up(env))[0] * nc
+    rate, charges, _ = pop._past_top(env, pop._single_up(env))
     routed = pop._routed()[:, None]
-    bare += np.where(routed, past, 0.0)                     # past a barrier-limited top only the bare skeleton explodes
-    every += np.where(routed, 0.0, past)
+    bare += np.where(routed, charges, 0.0)              # past an emission-limited top the bare skeleton emits C+, one each
+    every += np.where(routed, 0.0, rate * nc)           # past any other top the molecule explodes
     cr, hot = pop._cr_rates(env), pop._hot_rates(env)
     if cr is not None:
         every += nc * cr["beyond"]

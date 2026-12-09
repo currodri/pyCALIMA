@@ -32,6 +32,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from pycalima.models.dust_charge import disruption
 from pycalima.pahchem import chemistry, dos, energy_me, fields, photo, rates, threshold_shifts
 from pycalima.pahchem.andrews16 import CORONENE_GEOMETRIC_A2, IONISATION, PARENTS
 from pycalima.pahchem.network import PAHNetwork
@@ -131,6 +132,11 @@ class Params:
     # population only: hot ions emit protons (charge -1, one H less) over the larger of impact.fission_barrier (Holm+11)
     # and the H+ dissociation energy (the H-loss E0 + IE(H) - IP(z-1)), with the H-loss transition state; False: none
     fission: bool = True
+    # population only: the top charge and what a step past it does (``impact.coulomb_limit``, ``impact.coulomb_channel``):
+    # the disruption law PAHs share with the grain bins (pycalima.models.dust_charge.disruption, the user's choice of
+    # 2026-12-09). Past an emission-limited top a molecule emits an ion and returns to the top, a proton while it holds H
+    # and a C+ once bare; past a thermodynamic or fracture top it explodes. disruption.HOLM11: the rule before it
+    disruption: disruption.DisruptionLaw = disruption.PAH
     sticking_neutral: float | str = "statistical"   # or a fixed s_e
     # PAH- + H -> PAH(0, N_H+1) + e (Demarais+12, measured on dehydrogenated anions): "dehydrogenated" (N_H < N_H0
     # only; none in the population's charge chain, which holds N_H0) or "all" (every anion: Andrews+16; before 2026-10-26).

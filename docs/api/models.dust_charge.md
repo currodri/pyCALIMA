@@ -36,5 +36,13 @@ against DustEM.
    pycalima.models.dust_charge.rt_group_charging
    pycalima.models.dust_charge.charging_isrf_tables
    pycalima.models.dust_charge.coulomb_focusing
+   pycalima.models.dust_charge.disruption
 ```
+
+`disruption` is the electrostatic disruption law shared by PAHs and grains: the
+highest charge a particle holds (the thermodynamic, fracture and ion
+field-emission limits, with a size-dependent tensile strength) and what a step
+past it does. pahchem's ladder (`pahchem.impact.coulomb_limit`) and the GSD
+grain bins take their top charge from it, so the top has no jump where the
+molecules meet the grains.
 
