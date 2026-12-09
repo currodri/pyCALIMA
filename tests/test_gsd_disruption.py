@@ -241,12 +241,24 @@ def test_an_empty_bin_whose_node_has_a_rate_refines_the_filled_bin_above(silicat
         return r
 
     monkeypatch.setattr(CH.ChargeState, "disruption_rates", stepped)
+    # the bins solved at their table radii, recorded (an empty bin's area node can coincide with its middle table
+    # radius to the bit, as on Linux, so the samples' radii alone do not tell whether it was solved)
+    solved = []
+    real_solve = type(ch).solve_radii
+
+    def recording(self, i, radii, *args, **kw):
+        if np.array_equal(np.asarray(radii, float), np.asarray(self.node_radii[i], float)):
+            solved.append(int(i))
+        return real_solve(self, i, radii, *args, **kw)
+
+    monkeypatch.setattr(type(ch), "solve_radii", recording)
     c = _composition(grid, ch)
     c.N[5], c.M[5] = 0.0, 0.0                    # the last bin with a rate is empty
     s = precool([c], _inputs(ch, "HII")).explosion[0]
-    assert np.all(np.isin(ch.node_radii[6], s.a))        # the filled bin above it is refined
-    assert not np.any(np.isin(ch.node_radii[5][1:-1], s.a))   # the empty bin itself is not solved
-    assert not np.any(np.isin(ch.node_radii[8][1:-1], s.a))
+    assert 6 in solved                                    # the filled bin above it is refined
+    assert np.all(np.isin(ch.node_radii[6], s.a))
+    assert 5 not in solved                                # the empty bin itself is not solved
+    assert not any(i > 6 for i in solved)                 # nor the bins above the threshold
 
 
 def test_the_field_emission_conserves_mass_and_number_and_has_the_law_s_speed(silicate):
