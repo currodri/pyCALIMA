@@ -54,13 +54,15 @@ def test_negative_differences_beyond_round_off_raise():
 
 
 def test_carbon_split_covers_every_destruction_key():
+    """The bare skeleton's C+ past an emission-limited top ("Cp_atoms", one C per charge past it) erode; its events
+    ("Cp") are not a sink."""
     shape = (2, 3)
     W = {k: np.full(shape, v) for k, v in (("C", 1.0), ("C2", 2.0), ("C2H2", 0.5), ("knockout", 0.0), ("explosions", 1e-3),
-                                           ("cr_beyond", 0.0), ("hot_beyond", 0.0))}
-    W["carbon"] = 1.0 + 2 * 2.0 + 2 * 0.5 + 22 * 1e-3
+                                           ("Cp", 0.25), ("Cp_atoms", 0.3), ("cr_beyond", 0.0), ("hot_beyond", 0.0))}
+    W["carbon"] = 1.0 + 2 * 2.0 + 2 * 0.5 + 0.3 + 22 * 1e-3
     W["carbon"] = np.full(shape, W["carbon"])
     erode, cat = PK.carbon_split(W, 22.0, {"C": 1, "C2": 2})
-    assert np.allclose(erode, 6.0) and np.allclose(cat, 0.022)
+    assert np.allclose(erode, 6.3) and np.allclose(cat, 0.022)
     with pytest.raises(ValueError, match="not split"):
         PK.carbon_split(W, 22.0, {"C": 1})                       # the C2 channel left out
 

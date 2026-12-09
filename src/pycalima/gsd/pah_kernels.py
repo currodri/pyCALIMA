@@ -35,11 +35,13 @@ re-implemented here.
       the molecule's total. The split by emitting charge is not kept;
   - "cooling" [erg s^-1]: the recombination cooling;
   - "absorbed" [erg s^-1]: the absorbed power;
-  - "carbon_erode" [C atoms s^-1]: the sequential losses: the bare skeleton's C, C2 and C3 channels, C2H2 (2 C each)
-    and the hot ions' knock-outs;
+  - "carbon_erode" [C atoms s^-1]: the sequential losses: the bare skeleton's C, C2 and C3 channels, C2H2 (2 C each),
+    the hot ions' knock-outs and, past an emission-limited top, the C+ the bare skeleton emits (pahchem's "Cp_atoms",
+    one C per charge past the top; the disruption law's ion field emission, the user's choice of 2026-12-09);
   - "carbon_cat" [C atoms s^-1]: the losses of the whole molecule in one event, N_C each. These are the explosions,
-    the steps past the top that pahchem's routing does not land on it (R1: past a barrier-limited top only the bare
-    skeleton explodes), and the passages beyond the chain. A per-moment sink takes carbon_cat / N_C [s^-1].
+    the steps past a thermodynamic top (past an emission-limited one the H-bearing share lands on the top with a proton
+    emitted, and the bare skeleton emits C+, in carbon_erode), and the passages beyond the chain. A per-moment sink
+    takes carbon_cat / N_C [s^-1].
     carbon_erode + carbon_cat is pahchem's "carbon" (checked at the build). Folding into a cage loses no carbon and is
     in neither.
   - "h2" [s^-1]: the H2 released, the processes with ``h2_released``;
@@ -103,8 +105,8 @@ LT = np.round(np.arange(0.5, 8.0 + 1e-9, 0.1), 6)
 OBSERVABLES = ("heating", "pah_heating", "cooling", "absorbed", "carbon_erode", "carbon_cat", "h2", "h_uptake",
                "e_source")
 #: the bare skeleton's destruction keys of ``joint_state_observables`` that are not channels
-_NOT_CHANNELS = {"C2H2", "explosions", "cr_beyond", "hot_beyond", "knockout", "events", "carbon", "h2", "heating",
-                 "cooling", "absorbed"}
+_NOT_CHANNELS = {"C2H2", "explosions", "Cp", "Cp_atoms", "cr_beyond", "hot_beyond", "knockout", "events", "carbon",
+                 "h2", "heating", "cooling", "absorbed"}
 
 
 def standard_groups():
@@ -150,7 +152,7 @@ def electrons_per_event(name):
 def carbon_split(W, nc, channels):
     """(erode, cat) [C atoms s^-1 per molecule in each state] of one molecule's ``joint_state_observables`` W
     (module docstring): ``channels`` {name: C atoms lost} of the bare skeleton (``population.bare_channels``)."""
-    erode = sum(n * W[c] for c, n in channels.items()) + 2.0 * W["C2H2"] + W["knockout"]
+    erode = sum(n * W[c] for c, n in channels.items()) + 2.0 * W["C2H2"] + W["knockout"] + W["Cp_atoms"]
     cat = nc * (W["explosions"] + W["cr_beyond"] + W["hot_beyond"])
     scale = float(np.max(np.abs(W["carbon"]))) if np.size(W["carbon"]) else 0.0
     if np.max(np.abs(erode + cat - W["carbon"]), initial=0.0) > 1e-12 * scale:

@@ -173,22 +173,23 @@ def test_precool_is_linear_in_the_dust_and_keeps_the_charges(silicate_charging):
     np.testing.assert_allclose(p1.states[0].ion_focusing(), z_before, rtol=1e-12)
 
 
-def _silicate_composition(grid, charging, n_H, refine=True):
+def _silicate_composition(grid, charging, n_H, refine=True, **kw):
     from pycalima.gsd.cell import Composition
     from pycalima.gsd.materials import get_material
 
     N, M = _carbon_state(grid, n_H)
     return Composition(grid, N, M, "Si", 1.0, get_material("silicate").shatter, charging=charging,
-                       explosion_refine=refine)
+                       explosion_refine=refine, **kw)
 
 
 def test_the_explosion_samples_are_the_area_nodes_without_refinement(silicate_charging):
-    """explosion_refine off: precool's explosion rate is the area nodes' alone (the behaviour before 2026-11-28)."""
+    """explosion_refine off, with ``s_max`` (the rule before the disruption law): precool's explosion rate is the area
+    nodes' alone (the behaviour before 2026-11-28)."""
     from pycalima.gsd.cell import CellInputs, precool
 
     grid, ch = silicate_charging
     inp = CellInputs(T=600.0, n_H=5e4, n_e=7.0, gas={"Si": 1.0}, photons=_isrf_photons(ch.L0, ch.L1, 2e4))
-    c = _silicate_composition(grid, ch, 5e4, refine=False)
+    c = _silicate_composition(grid, ch, 5e4, refine=False, s_max=1e10)
     pre = precool([c], inp)
     a, k = pre.explosion[0]
     np.testing.assert_array_equal(a, pre.states[0].a)
@@ -196,7 +197,7 @@ def test_the_explosion_samples_are_the_area_nodes_without_refinement(silicate_ch
 
 
 def test_the_explosion_is_also_sampled_inside_the_bins_that_explode(silicate_charging, monkeypatch):
-    """explosion_refine on. With a step-like rate (a stand-in for ChargeState.explosion_rate: 1e-10 s^-1 below 5 nm,
+    """explosion_refine on, with ``s_max``. With a step-like rate (a stand-in for ChargeState.explosion_rate: 1e-10 s^-1 below 5 nm,
     0 above), the area nodes keep their rates, and each bin whose area node explodes, and the next bin up, adds its
     table radii, so the sink integrates the step over the bin. With no explosion anywhere, only the lowest bin's lower
     edge is added (one solve), at a zero rate."""
@@ -208,7 +209,7 @@ def test_the_explosion_is_also_sampled_inside_the_bins_that_explode(silicate_cha
     a_cut = 5e-7
     monkeypatch.setattr(CH.ChargeState, "explosion_rate",
                         lambda self, S_max=1e10, **kw: np.where(np.asarray(self.a) < a_cut, 1e-10, 0.0))
-    pre = precool([_silicate_composition(grid, ch, 5e4)], inp)
+    pre = precool([_silicate_composition(grid, ch, 5e4, s_max=1e10)], inp)
     a, k = pre.explosion[0]
     st = pre.states[0]
     k_node = np.where(st.a < a_cut, 1e-10, 0.0)
@@ -223,7 +224,7 @@ def test_the_explosion_is_also_sampled_inside_the_bins_that_explode(silicate_cha
     assert np.all(np.diff(a) > 0)
 
     monkeypatch.setattr(CH.ChargeState, "explosion_rate", lambda self, S_max=1e10, **kw: np.zeros(np.size(self.a)))
-    pre = precool([_silicate_composition(grid, ch, 5e4)], inp)
+    pre = precool([_silicate_composition(grid, ch, 5e4, s_max=1e10)], inp)
     a, k = pre.explosion[0]
     np.testing.assert_array_equal(np.setdiff1d(a, pre.states[0].a), grid.a_edges[:1])
     assert np.all(k == 0.0)

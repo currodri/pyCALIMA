@@ -547,8 +547,11 @@ class ChargeState:
         self.Zsigma = np.array([r["Zsigma"] for r in results])
         self.discrete = np.array([r["discrete"] for r in results])
         self.Gamma = np.array([r["Gamma"] for r in results])        # photoelectric heating [erg/s]
+        self.Lambda = np.array([r["Lambda"] + r["Lambda_auto"] for r in results])   # recombination cooling [erg/s]
         al = [r.get("alpha_rec") for r in results]
         self.alpha = None if not al or any(x is None for x in al) else np.array(al, float)
+        self.z_top = None                     # the charge cap of ``capped`` (None: the solve's P(Z))
+        self._capped = frozenset()
 
     def _interp(self, y, a):
         return np.interp(np.log(np.asarray(a, float)), np.log(self.a), y)
@@ -575,7 +578,14 @@ class ChargeState:
 
     def exact_distribution(self, k):
         """Integer charges and exact P(Z) at grid radius k: the window of a discrete P(Z) from the full solve, else
-        P(Z) on every integer charge within 8 sigma + 10 of Z* (LG5's tails are a model of g)."""
+        P(Z) on every integer charge within 8 sigma + 10 of Z* (LG5's tails are a model of g). Capped (``capped``):
+        the exact P(Z) truncated at the cap (``_capped_distribution``)."""
+        if k in self._capped:
+            return self._capped_distribution(k)
+        return self._solve_distribution(k)
+
+    def _solve_distribution(self, k):
+        """``exact_distribution`` without the cap."""
         r = self.results[k]
         gt = self.model.tables[k]
         if r["discrete"] and not self.model.lattice:
@@ -591,7 +601,11 @@ class ChargeState:
         outer nodes where used, and two charges between the kink and the window when the window is above Z = 1
         (``_tail_sums``' nodes and order); PCHIP between the nodes (its slopes), linear beyond (a narrow P(Z)'s
         tails, from the window's edge increments, where no other node lies). ln P is its cumulative sum from the
-        lowest charge; trimmed below 1e-12 of its maximum and normalised, as ``exact_distribution``."""
+        lowest charge; trimmed below 1e-12 of its maximum and normalised, as ``exact_distribution``. Capped
+        (``capped``): the capped exact P(Z), as ``exact_distribution`` (the model's g is not continued below a window
+        the cap may cut away)."""
+        if k in self._capped:
+            return self._capped_distribution(k)
         r = self.results[k]
         if "lg_kw" not in r:          # the full solve (lattice=False, or LG5's window does not fit): exact
             return self.exact_distribution(k)
@@ -664,6 +678,169 @@ class ChargeState:
             up = gt._rates(float(Zc - 1))[0]
             out[k] = up * math.exp(lnP)
         return out
+
+
+    # -- the disruption law (``pycalima.models.dust_charge.disruption``) -------
+    def disruption_rates(self, law, rho, steps=None, window="fixed", max_window=20000):
+        """The disruption law ``law`` (a ``disruption.DisruptionLaw``) on this state's radii, for grains of bulk
+        density ``rho`` [g cm^-3] (N = ``disruption.atoms(a, rho, law.m_atom)``): a dict of
+
+        - "z_top" [int] and "channel" (``law.top``): the highest charge the grain holds, and what a step past it does:
+          "th" or "f" destroy it (Coulomb explosion: the sink of ``cell._explode``), "em" sheds ``law.nu_em`` atoms
+          as ions and returns it to z_top (ion field emission: the erosion of ``cell``), "none" (rule 'continuum'
+          above its field-emission limit, today's E_ife exit) nothing;
+        - "k" [s^-1]: the flux of the charge chain into z_top + 1, Up(z_top) P(z_top) with P the equilibrium truncated
+          at z_top (the quasi-steady first-passage rate of ``explosion_rate``, with Z_c = z_top + 1); 0 for "none";
+        - with ``steps`` = (n_lo, n_hi) [int arrays per radius], "k_n": ``disruption_steps``, per radius (n_first, the
+          k_n = Up(n - 1) P_n(n - 1) from n_first on, P_n truncated at n), the rates of the charges a bin's z_top
+          runs through (``cell._disruption_samples``); k_n at n = z_top + 1 is "k" to round-off.
+
+        ``window``: the charges below z_top summed for the normalisation. "fixed" (default):
+        lo = min(z_top - ceil(10 sigma + 10), floor(Z* - 10 sigma - 10)); "legacy": ``explosion_rate``'s
+        lo = min(z_top, floor(Z* - 10 sigma - 10)), which drops most of P(Z) where Z* sits just above z_top (a jump of
+        x2.15 in a silicate grain's rate at 1e7 K, CALIMA_GSD_dev studies/disruption_law_20261208 sec. 4.1). With
+        ``law = disruption.continuum(S_max, E_ife)`` and "legacy", "k" is ``explosion_rate(S_max, E_ife)`` bit for
+        bit."""
+        from pycalima.models.dust_charge import disruption
+
+        if window not in ("fixed", "legacy"):
+            raise ValueError("window must be 'fixed' or 'legacy'")
+        a = np.asarray(self.a, float)
+        z_top, channel = law.top(a, disruption.atoms(a, rho, law.m_atom))
+        k_out = np.zeros(a.size)
+        for k in range(a.size):
+            if channel[k] != disruption.NONE:
+                k_out[k] = self._first_passage(k, int(z_top[k]) + 1, window, max_window)
+        k_n = None if steps is None else self.disruption_steps(steps[0], steps[1], window, max_window)
+        return {"z_top": z_top, "channel": channel, "k": k_out, "k_n": k_n}
+
+    def disruption_steps(self, n_lo, n_hi, window="fixed", max_window=20000):
+        """Per radius, (n_first, k_n): k_n = Up(n - 1) P_n(n - 1) [s^-1] for n = n_first, n_first + 1, ... within
+        n_lo ... n_hi [int arrays per radius], P_n truncated at n (``disruption_rates``' steps). Only the charges P
+        can reach are kept (``_reachable``: in the table, and n - 1 at most 40 sigma + 10 above Z*); the rest are 0,
+        and an empty array where none is."""
+        out = []
+        for k in range(np.size(self.a)):
+            out.append(self._first_passage_steps(k, int(n_lo[k]), int(n_hi[k]), window, max_window))
+        return out
+
+    def _window_lo(self, k, n, window, max_window):
+        """The lowest charge of the window of P(n - 1) at radius k (``disruption_rates``)."""
+        r, gt = self.results[k], self.model.tables[k]
+        zc1 = n - 1
+        base = math.floor(r["Zstar"] - 10 * r["Zsigma"] - 10)
+        if window == "legacy":
+            return max(gt.t["Zmin"], zc1 - max_window, min(zc1, base))
+        return max(gt.t["Zmin"], zc1 - max_window, min(zc1 - math.ceil(10 * r["Zsigma"] + 10), base))
+
+    def _reachable(self, k, n):
+        """False where P(n - 1) is out of the table or below e^-800 (``explosion_rate``'s exits)."""
+        r, gt = self.results[k], self.model.tables[k]
+        if n - 1 > gt.t["Zmax"] or n - 1 < gt.t["Zmin"]:
+            return False
+        return n - 1 - r["Zstar"] <= 40.0 * max(r["Zsigma"], 0.5) + 10.0
+
+    def _first_passage(self, k, n, window, max_window):
+        """Up(n - 1) P(n - 1) at radius k [s^-1], P the equilibrium truncated at n: ``explosion_rate``'s arithmetic,
+        with Z_c = n and the window of ``window``."""
+        if not self._reachable(k, n):
+            return 0.0
+        gt = self.model.tables[k]
+        self._set(k)
+        lo = self._window_lo(k, n, window, max_window)
+        Z = np.arange(float(lo), float(n))
+        lnf = np.concatenate([[0.0], np.cumsum(gt._g_arr(Z[:-1]))]) if Z.size > 1 else np.zeros(1)
+        m = lnf.max()
+        lnP = lnf[-1] - (m + math.log(np.exp(lnf - m).sum()))
+        if lnP < -700.0:
+            return 0.0
+        return gt._rates(float(n - 1))[0] * math.exp(lnP)
+
+    def _first_passage_steps(self, k, n_lo, n_hi, window, max_window):
+        """(n_first, k_n) at radius k: k_n = Up(n - 1) P_n(n - 1) [s^-1] for the reachable n of n_lo ... n_hi
+        (``disruption_steps``), from one cumulative sum of g over the window of n_first and a running log-sum-exp."""
+        r, gt = self.results[k], self.model.tables[k]
+        first = max(n_lo, int(gt.t["Zmin"]) + 1)
+        last = min(n_hi, int(gt.t["Zmax"]) + 1, math.floor(r["Zstar"] + 40.0 * max(r["Zsigma"], 0.5) + 10.0) + 1)
+        if last < first:
+            return n_lo, np.zeros(0)
+        self._set(k)
+        lo = self._window_lo(k, first, window, max_window)
+        Z = np.arange(float(lo), float(last))
+        lnf = np.concatenate([[0.0], np.cumsum(gt._g_arr(Z[:-1]))]) if Z.size > 1 else np.zeros(1)
+        lnP = lnf - np.logaddexp.accumulate(lnf)                 # ln P_n(n - 1) at n - 1 = Z
+        zq = np.arange(first, last + 1) - 1.0
+        lp = lnP[(zq - lo).astype(int)]
+        up = gt._up_arr(zq, *gt._u_index_arr(zq * rg.E2_EV_CM / gt.a))
+        return first, np.where(lp < -700.0, 0.0, up * np.exp(np.maximum(lp, -745.0)))
+
+    # -- the charge cap ---------------------------------------------------------
+    def capped(self, z_top):
+        """This state with every P(Z) truncated at ``z_top`` [per radius] and renormalised: the charge chain past a
+        disruption law's top (``disruption_rates``) either sheds an ion and returns to the top (ion field emission) or
+        leaves (the grain is destroyed), so the grains present hold at most z_top (``cell.Composition.charge_cap``,
+        the user's choice of 2026-12-09). Where the exact P(Z) (``exact_distribution``) holds no charge above z_top
+        the radius is untouched, bit for bit. Elsewhere each of the mean and the variance (drag, the collisions' Coulomb
+        factors: ``charge_points``), the heating Gamma, the cooling Lambda (with the autoionisation at Zmin) and the
+        recombination alpha becomes X = X_c + (1 - p) (X_solve - X_e): its exact value over the P(Z) truncated at
+        z_top (``_capped_distribution``), plus the solve's closure error X_solve - X_e (against the untruncated exact
+        P(Z)) in the share 1 - p of P(Z) at or below z_top. So X is the solve's where the cap starts to bite
+        (p -> 0, continuous) and the exact truncated value where it takes everything (p -> 1, where the solve's error
+        of a distribution that no longer exists would otherwise remain). The distributions themselves (focusing,
+        ``ion_focusing``) are the capped exact P(Z). Returns a new ``ChargeState`` sharing the solve's results; the
+        disruption rates use those, uncapped."""
+        out = ChargeState(self.model, self.results, self.env)
+        out.z_top = np.asarray(z_top, dtype=np.int64)
+        Zmean, Zsigma, Gamma, Lambda = out.Zmean.copy(), out.Zsigma.copy(), out.Gamma.copy(), out.Lambda.copy()
+        alpha = None if out.alpha is None else out.alpha.copy()
+        capped = set()
+        for k in range(self.a.size):
+            Ze, Pe = self._solve_distribution(k)
+            zt = float(out.z_top[k])
+            if Ze.size == 0 or Ze[-1] <= zt:
+                continue
+            capped.add(k)
+            Zc, Pc = out._capped_distribution(k)
+            gt, r = self.model.tables[k], self.results[k]
+            self._set(k)
+            keep = 1.0 - float(Pe[Ze > zt].sum())          # the share of P(Z) at or below the top
+            me, mc = float(Pe @ Ze), float(Pc @ Zc)
+            ve, vc = float(Pe @ (Ze - me) ** 2), float(Pc @ (Zc - mc) ** 2)
+            Zmean[k] = mc + keep * (Zmean[k] - me)
+            Zsigma[k] = math.sqrt(max(vc + keep * (Zsigma[k] ** 2 - ve), 0.0))
+            ge, le = gt._heating_cooling_arr(Ze)
+            gc, lc = gt._heating_cooling_arr(Zc)
+            Gamma[k] = float(Pc @ gc) + keep * (Gamma[k] - float(Pe @ ge))
+            auto = r["Lambda_auto"]
+            if auto != 0.0:
+                zmin = gt.t["Zmin"]
+                pe0, pc0 = float(Pe[Ze == zmin].sum()), float(Pc[Zc == zmin].sum())
+                auto = auto * pc0 / pe0 if pe0 > 0.0 else auto
+            Lambda[k] = float(Pc @ lc) + keep * (r["Lambda"] - float(Pe @ le)) + auto
+            if alpha is not None:
+                alpha[k] = gt._recombination(Zc, Pc) + keep * (alpha[k] - gt._recombination(Ze, Pe))
+        out.Zmean, out.Zsigma, out.Gamma, out.Lambda, out.alpha = Zmean, Zsigma, Gamma, Lambda, alpha
+        out._capped = frozenset(capped)
+        return out
+
+    def _capped_distribution(self, k, tail=1e-12):
+        """Integer charges and the exact P(Z) at grid radius k truncated at ``z_top[k]`` (``capped``): g on every
+        integer from max(Zmin, min(z_top - ceil(10 sigma + 10), floor(Z* - 8 sigma - 10))) to z_top (the window of
+        ``exact_distribution`` cut at the top, extended below it where the top lies below that window), trimmed below
+        ``tail`` of its maximum and normalised."""
+        r, gt = self.results[k], self.model.tables[k]
+        self._set(k)
+        zt = min(float(self.z_top[k]), float(gt.t["Zmax"]))
+        sg = r["Zsigma"]
+        lo = max(gt.t["Zmin"], min(zt - math.ceil(10 * sg + 10), math.floor(r["Zstar"] - 8 * sg - 10)))
+        if zt < lo:                                   # a top below the table's lowest charge: all at the top
+            return np.array([zt]), np.ones(1)
+        Z = np.arange(float(lo), zt + 1.0)
+        lnf = np.concatenate([[0.0], np.cumsum(gt._g_arr(Z[:-1]))]) if Z.size > 1 else np.zeros(1)
+        lnf -= lnf.max()
+        keep = lnf > np.log(tail)
+        P = np.exp(lnf[keep])
+        return Z[keep], P / P.sum()
 
 
 def destroy(grid, N, M, rate, dt, method=None):

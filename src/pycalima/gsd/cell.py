@@ -9,16 +9,24 @@ RAMSES calls the dust twice per cooling substep (``calima/dust_interface.f90``):
   1. collisions (``collisions.collide``), with the precool charges in the Coulomb factors and, for carbon, the
      pair rule of its molecules (``pairs``);
   2. Coulomb explosion, a size-dependent sink applied per moment (``sinks.sink_per_moment``); the exploded grains go
-     to a^-alpha fragments (``sinks.deposit_power_law``) or to the gas;
-  3. erosion by thermal sputtering (``sputtering.sputter``);
+     to a^-alpha fragments (``sinks.deposit_power_law``), themselves sunk again within the substep where they land on
+     grains that explode (``_explode``), or to the gas;
+  3. erosion by thermal sputtering (``sputtering.sputter``) and by ion field emission (``_emission_speed``), one
+     remap;
   4. the exchange with the gas (accretion and sublimation, ``exchange.chain_exchange``), last, as the stiffest
      coupling. Its growth law and every option of it are ``Options.growth`` (``exchange.GrowthOptions``; default
      'reactants', decided 2026-11-28). A composition with a material record (``Composition.grain``) exchanges every
      element of its formula, each ion stage of each element with its own Coulomb factor; ``update`` returns the
      per-stage gas changes.
 
-Carbon's molecular bins (``Composition.molecular_bins``) skip the grain explosion and accretion. Their own physics
-comes from the PAH operator (J1).
+The explosion and the field emission follow one disruption law (``Composition.disruption``,
+``pycalima.models.dust_charge.disruption``; the user's choice of 2026-12-09): the highest charge Z_top(a) a grain holds,
+and whether a step past it destroys the grain (thermodynamic or fracture limit: the explosion's sink) or sheds an ion
+and returns it to Z_top (emission limit: an erosion). The PAHs' ladder ends at the same law's top
+(``pahchem.impact.coulomb_limit``), so the top has no jump at the molecule-grain seam.
+
+Carbon's molecular bins (``Composition.molecular_bins``) skip the grain explosion, the field emission and accretion.
+Their own physics comes from the PAH operator (J1).
 
 Precool also gives the exchange, per bin, the Coulomb factor D_z of every ion charge z present in the gas at the area
 nodes (``Precool.focus``) and the ice-free fraction of the grain surface (``Precool.f_bare``; until the effective ice
@@ -38,6 +46,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+import math
 import warnings
 
 import numpy as np
@@ -49,7 +58,7 @@ C_CGS = 2.99792458e10                # [cm/s], the photon rates' default speed o
 X_TRACE = 1e-6                       # dUU's trace floor in units of the element mass (RAMSES dust_commons x_trace)
 
 #: the processes ``update`` knows; ``Options.processes`` switches them
-PROCESSES = frozenset({"shattering", "coagulation", "explosion", "sputtering", "accretion"})
+PROCESSES = frozenset({"shattering", "coagulation", "explosion", "emission", "sputtering", "accretion"})
 
 
 @dataclass
@@ -77,9 +86,17 @@ class Composition:
       - accretion, since molecular growth is off (decided 2026-11-23).
       Fragments of exploding grains still land in them, and collisions treat them by the pair rule.
     - ``a_frag_min``: the smallest fragment radius [cm]; default the grid's lowest edge.
-    - ``s_max``: the tensile strength [erg cm^-3] that sets the Coulomb-explosion charge (``ChargeState.explosion_rate``;
-      1e10 for flawed grains, labelled).
-    - ``explosion_refine``: the explosion rate, near a step in size (a charge threshold at the smallest grains), is
+    - ``disruption``: the disruption law (a ``disruption.DisruptionLaw``) that sets the grains' top charge and what a
+      step past it does (module doc; ``ChargeState.disruption_rates``). None (default): ``disruption.for_material`` of
+      the charging's material (``charging.charging_material``: silicate, or carbon for graphite and the a-C family),
+      unless ``s_max`` is given.
+    - ``s_max``: None, or the rule before the law (2026-12-09), so that old scripts run unchanged: the 'continuum' law
+      of tensile strength ``s_max`` [erg cm^-3] (``ChargeState.explosion_rate``; 1e10 for flawed grains, labelled), no
+      explosion above the 3e8 V/cm field, no field emission, today's window and no cap, bit for bit.
+    - ``charge_cap``: 'law' (default) truncates every P(Z) at the law's top (``ChargeState.capped``: drag, collisions,
+      focusing, heating, cooling and recombination see the grains that exist; the user's choice of 2026-12-09); None,
+      the solve's P(Z). With ``s_max`` there is no cap.
+    - ``explosion_refine``: the disruption rate, near a step in size (a charge threshold at the smallest grains), is
       also solved at the charge-table radii of the bins near that threshold, so the sink integrates it over their
       profile from more than the area nodes (``precool``). Off: the area nodes only (before 2026-11-28; a bin then
       explodes or not by where its node falls, and the result changed by 3-5 % from 64 to 128 bins).
@@ -111,7 +128,9 @@ class Composition:
     pair_rule: object = None
     molecular_bins: int = 0
     a_frag_min: float | None = None
-    s_max: float = 1e10
+    s_max: float | None = None
+    disruption: object = None
+    charge_cap: str | None = "law"
     explosion_refine: bool = True
     overflow_M: float = 0.0
     grain: object = None
@@ -131,6 +150,26 @@ class Composition:
                              f"{self.grain.name!r}'s formula ({apg.get(self.key, 0.0):.6e})")
         apg[self.key] = self.per_gram
         return apg
+
+    def law(self):
+        """(the disruption law, legacy): ``disruption`` (or the charging material's default law), legacy False; or,
+        with ``s_max``, the 'continuum' law of today's rule, legacy True (``Composition.s_max``)."""
+        from pycalima.models.dust_charge import disruption
+
+        if self.s_max is not None:
+            if self.disruption is not None:
+                raise ValueError("give Composition.disruption or s_max, not both")
+            return disruption.continuum(S_max=self.s_max), True
+        if self.disruption is not None:
+            return self.disruption, False
+        material = "silicate" if self.charging is None else self.charging.wdb06_material
+        return disruption.for_material(material), False
+
+    def capped(self) -> bool:
+        """True if the composition's P(Z) is truncated at its law's top (``charge_cap``)."""
+        if self.charge_cap not in ("law", None):
+            raise ValueError(f"charge_cap must be 'law' or None, not {self.charge_cap!r}")
+        return self.charge_cap == "law" and not self.law()[1]
 
     @property
     def exchanges(self) -> bool:
@@ -227,6 +266,7 @@ class Options:
     threads: int | None = 1
     alpha_frag: float = 3.3              # fragments' dN/da ~ a^-alpha (shattering and explosion)
     explosion_route: str = "fragments"   # 'fragments' (decided 2026-11-23) or 'gas'
+    explosion_cascade: bool = True       # fragments landing on exploding grains explode within the substep (_explode)
     overflow_gate: float = 1e-6          # the overflow bin is passive at or below this share of the mass
     overflow_warn: float = 0.01          # warn above this share
     strict: bool = False                 # raise instead of warning
@@ -240,7 +280,8 @@ class Precool:
     - the charge state on the area nodes (``charging.ChargeState``, or None for neutral grains);
     - the bins' weights w = int a^2 dN / a*^2 [cm^-3];
     - the grain area per unit volume [cm^2 cm^-3] per bin;
-    - the Coulomb-explosion rate per grain [s^-1] at each bin's area node, as (a*, k), or None for neutral grains;
+    - the disruption law's rates (``DisruptionSamples``), or with ``Composition.s_max`` the Coulomb-explosion rate per
+      grain [s^-1] as samples (a, k); None for neutral grains;
     - with optics: the dust temperature per bin [K], the group absorption kappa_g = sum_i M_i kappa_g,i [cm^-1] per
       group and, with covalent bins, their band gaps [eV] (None otherwise);
     - for the exchange: the Coulomb factors (a*, D) with D[i, z] that of ion charge z at bin i's area node a*_i, for
@@ -302,8 +343,10 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
     (``charging.AreaNodeCharging``). The heating is Gamma_i = w_i Gamma(a*_i) and the cooling
     Lambda_i = w_i (Lambda + Lambda_auto)(a*_i). Without a charging model the grains are neutral: no heating or
     cooling. The grain area pi int a^2 dN per bin is always given. The explosion rate is computed at each area node
-    with the composition's tensile strength (``Composition.s_max``), and with ``Composition.explosion_refine`` also
-    at the table radii of the bins near the threshold (``_explosion_samples``). For the exchange it gives the Coulomb
+    with the composition's disruption law (``Composition.law``), and with ``Composition.explosion_refine`` also at the
+    table radii of the bins near the threshold (``_disruption_samples``; ``_explosion_samples`` with ``s_max``); with
+    ``Composition.charge_cap`` the charge state is then capped at the law's top (``ChargeState.capped``) before the
+    heating, cooling, recombination and Coulomb factors are taken from it. For the exchange it gives the Coulomb
     factors of the ion charges in the gas at the area nodes and the bare fraction per bin. With ``recombination``, the
     grain-assisted recombination w_i alpha_i per bin (``AreaNodeCharging.solve(recomb="cell")``: RAMSES's
     dust_ion_recombination). With ``grain_energy``, the dust temperature of a composition with optics balances, per
@@ -338,11 +381,16 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
                 gaps = gap
             st, w = c.charging.solve(c.N, c.M, ph, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg,
                                      c_red=inputs.c_photons, gaps=gaps, recomb="cell" if recombination else None)
+            if c.law()[1]:
+                expl = _explosion_samples(c, st, ph, inputs, gaps)
+            else:
+                expl = _disruption_samples(c, st, ph, inputs, gaps)
+                if c.capped():
+                    st = st.capped(expl.top(st.a)[0])
             heat = w * st.Gamma
             if recombination:
                 rec = w[:, None] * st.alpha
-            cool = w * np.array([r["Lambda"] + r["Lambda_auto"] for r in st.results])
-            expl = _explosion_samples(c, st, ph, inputs, gaps)
+            cool = w * st.Lambda
             focus = _coulomb_factors(c, st, inputs)
         if grain_energy and parts is not None:
             t_d = _balanced_temperature(c, inputs, parts, w, a_star, heat, cool)
@@ -445,6 +493,146 @@ def _explosion_samples(c, st, photons, inputs, gaps=None):
     return a, k[idx]
 
 
+@dataclass
+class DisruptionSamples:
+    """The disruption law's rates on a composition's radii, for the explosion's sink and the field emission's erosion
+    (``_disruption_samples``).
+
+    - ``law``, ``rho``: the law and the grains' bulk density (N = ``disruption.atoms(a, rho, law.m_atom)``);
+    - ``a`` [cm, increasing], ``z_top``, ``channel``, ``k`` [s^-1]: the samples and ``ChargeState.disruption_rates``
+      there;
+    - ``n_first``, ``k_n``: per sample, the first charge and the rates k_n of the steps (``ChargeState.disruption_steps``)
+      for every top the radii between its neighbours reach;
+    - ``a_min`` [cm]: the lowest grain radius (the molecular bins' top edge); below it no rate.
+
+    ``rate(a, channels)`` is k(a) = k_{Z_top(a)+1}(a): at fixed n log-linear in a between the bracketing samples (constant
+    beyond the first and last, labelled), so the steps of Z_top inside a bin are exact at every radius rather than
+    smoothed over its samples (CALIMA_GSD_dev studies/explosion_radii_20261208); zero where the channel at a is not in
+    ``channels``."""
+
+    law: object
+    rho: float
+    a: np.ndarray
+    z_top: np.ndarray
+    channel: np.ndarray
+    k: np.ndarray
+    n_first: np.ndarray
+    k_n: list
+    a_min: float
+
+    def __post_init__(self):
+        sizes = np.array([v.size for v in self.k_n], dtype=np.int64)
+        self._off = np.concatenate([[0], np.cumsum(sizes)[:-1]]) if sizes.size else np.zeros(0, np.int64)
+        self._size = sizes
+        flat = np.concatenate(self.k_n) if sizes.sum() else np.zeros(1)
+        self._lnk = np.log(np.maximum(flat, 1e-300))
+        self._la = np.log(self.a)
+
+    def top(self, a):
+        """(Z_top, channel) of the law at radii ``a``."""
+        from pycalima.models.dust_charge import disruption
+
+        a = np.asarray(a, float)
+        return self.law.top(a, disruption.atoms(a, self.rho, self.law.m_atom))
+
+    def has(self, channels) -> bool:
+        """True if some sample of a channel in ``channels`` has a rate."""
+        return bool(np.any(np.isin(self.channel, channels) & (self.k > 0.0))
+                    or any(np.isin(self.channel[j], channels) and v.size and v.max() > 0.0
+                           for j, v in enumerate(self.k_n)))
+
+    def _ln_at(self, j, n):
+        """ln k_n at samples j (1e-300 where the sample has no rate for n)."""
+        idx = n - self.n_first[j]
+        ok = (idx >= 0) & (idx < self._size[j])
+        return np.where(ok, self._lnk[np.where(ok, self._off[j] + idx, 0)], np.log(1e-300))
+
+    def rate(self, a, channels):
+        """k(a) [s^-1] at radii ``a`` (class doc), zero where the channel is not in ``channels`` or a < a_min."""
+        a = np.asarray(a, float)
+        z, ch = self.top(a)
+        n = z.astype(np.int64) + 1
+        if self.a.size == 1:
+            j0 = j1 = np.zeros(a.shape, np.int64)
+            w = np.zeros(a.shape)
+        else:
+            j0 = np.clip(np.searchsorted(self.a, a, side="right") - 1, 0, self.a.size - 2)
+            j1 = j0 + 1
+            with np.errstate(divide="ignore"):
+                w = np.clip((np.log(a) - self._la[j0]) / (self._la[j1] - self._la[j0]), 0.0, 1.0)
+        k = np.exp((1.0 - w) * self._ln_at(j0, n) + w * self._ln_at(j1, n))
+        return np.where(np.isin(ch, channels) & (a >= self.a_min), k, 0.0)
+
+
+def _disruption_samples(c, st, photons, inputs, gaps=None):
+    """The disruption law's rates as ``DisruptionSamples``: at the area nodes, and with ``Composition.explosion_refine``
+    also at the charge-table radii (``AreaNodeCharging.node_radii``) of the grain bins where they vary too steeply for
+    one node per bin; per sample also the rates of every step of Z_top towards its neighbours (``rate``).
+
+    Refined are the filled grain bins whose area node has a rate (k > ``K_EXPLODE_MIN``, either channel), the bin
+    above any such node, filled or not, whose filled bins are then refined (the threshold can lie between two nodes;
+    the explosion_radii study: with the steps this takes 1e7 K from 48 % N / 20 % M to 3.3 % / 1.0 %), and the lowest
+    grain bin when its lower edge has a rate (one solve there). A cell where nothing has a rate pays one solve."""
+    law, _ = c.law()
+    rho = float(c.grid.rho)
+    node = st.disruption_rates(law, rho)
+    k_star = node["k"]
+    grain = np.arange(c.grid.n_bins) >= c.molecular_bins
+    filled = np.asarray(c.N, float) > 0.0
+    states = [(st, np.asarray(st.a, float))]
+    if c.explosion_refine:
+        gap_of = {} if gaps is None else dict(zip(c.charging.gap_bins.tolist(), np.asarray(gaps, float),
+                                                  strict=True))
+        lit = grain & (k_star > K_EXPLODE_MIN)
+        refine = lit & filled
+        refine[1:] |= lit[:-1]
+        i0 = int(c.molecular_bins)
+        if i0 < c.grid.n_bins and filled[i0] and not refine[i0]:
+            a_lo = np.array([float(c.grid.a_edges[i0])])
+            edge = c.charging.solve_radii(i0, a_lo, photons, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg,
+                                          c_red=inputs.c_photons, gap=gap_of.get(i0))
+            states.append((edge, a_lo))
+            refine[i0] = bool(edge.disruption_rates(law, rho)["k"][0] > K_EXPLODE_MIN)
+        for i in np.flatnonzero(refine & grain & filled):
+            sub = c.charging.solve_radii(i, c.charging.node_radii[i], photons, inputs.T, inputs.n_e, inputs.ions,
+                                         inputs.G0_bg, c_red=inputs.c_photons, gap=gap_of.get(int(i)))
+            states.append((sub, np.asarray(sub.a, float)))
+    # the samples, sorted and unique (the first state holding a radius gives it), and their neighbours' tops
+    a_all = np.concatenate([r for _, r in states])
+    src = np.concatenate([np.full(r.size, q) for q, (_, r) in enumerate(states)])
+    pos = np.concatenate([np.arange(r.size) for _, r in states])
+    a_s, idx = np.unique(a_all, return_index=True)
+    src, pos = src[idx], pos[idx]
+    a_min = float(c.grid.a_edges[c.molecular_bins]) if c.molecular_bins < c.grid.n_bins else float(c.grid.a_edges[-1])
+    z_s, ch_s = law.top(a_s, _atoms(law, a_s, rho))
+    ends = np.array([min(a_min, a_s[0]), max(float(c.grid.a_edges[-1]), a_s[-1])])
+    z_end = law.top(ends, _atoms(law, ends, rho))[0]
+    left = np.concatenate([[z_end[0]], z_s[:-1]]) + 1
+    right = np.concatenate([z_s[1:], [z_end[1]]]) + 1
+    k_s = np.zeros(a_s.size)
+    n_first = np.zeros(a_s.size, np.int64)
+    k_n = [None] * a_s.size
+    for q, (state, _) in enumerate(states):
+        mine = np.flatnonzero(src == q)
+        if mine.size == 0:
+            continue
+        full = state.disruption_rates(law, rho) if q > 0 else node
+        lo_n = np.zeros(np.size(state.a), np.int64)
+        hi_n = np.full(np.size(state.a), -1, np.int64)            # empty: radii of this state not kept
+        lo_n[pos[mine]], hi_n[pos[mine]] = left[mine], right[mine]
+        steps = state.disruption_steps(lo_n, hi_n)
+        for j in mine:
+            k_s[j] = full["k"][pos[j]]
+            n_first[j], k_n[j] = steps[pos[j]]
+    return DisruptionSamples(law, rho, a_s, z_s, ch_s, k_s, n_first, k_n, a_min)
+
+
+def _atoms(law, a, rho):
+    from pycalima.models.dust_charge import disruption
+
+    return disruption.atoms(a, rho, law.m_atom)
+
+
 def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt: Options | None = None):
     """Advance every composition over dt [s] (module doc). The compositions' N, M and overflow_M are updated in
     place; returns an ``UpdateResult``.
@@ -485,11 +673,26 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                 over_N, over_M = over_N + r["overflow_N"], over_M + r["overflow_M"]
                 _to_gas(gas, d_st, c, r["sink_M"], inputs)
             expl = None if pre is None else pre.explosion[k]
-            if "explosion" in opt.processes and expl is not None and np.any(expl[1] > 0.0):
+            law_on = isinstance(expl, DisruptionSamples)
+            if law_on:
+                if "explosion" in opt.processes and expl.has(_CATASTROPHIC):
+                    N, M, to_gas = _explode(c, g, N, M, expl, dt, opt)
+                    _to_gas(gas, d_st, c, to_gas, inputs)
+            elif "explosion" in opt.processes and expl is not None and np.any(expl[1] > 0.0):
                 N, M, to_gas = _explode(c, g, N, M, expl, dt, opt)
                 _to_gas(gas, d_st, c, to_gas, inputs)
+            adots = []
             if "sputtering" in opt.processes and c.sputtering is not None:
-                N, M, dM = sputter(g, N, M, c.erosion(inputs.T, inputs.n_H), dt, method=c.method)
+                adots.append(c.erosion(inputs.T, inputs.n_H))
+            emitting = law_on and "emission" in opt.processes and expl.has(_EMISSION)
+            if emitting:
+                adots.append(_emission_speed(expl))
+            if adots:                                       # one remap for both erosions
+                adot = adots[0] if len(adots) == 1 else (lambda a, f=adots[0], h=adots[1]: f(a) + h(a))
+                if emitting:
+                    N, M, dM = sputter(g, N, M, adot, dt, table_points=EMISSION_TABLE_POINTS, method=c.method)
+                else:
+                    N, M, dM = sputter(g, N, M, adot, dt, method=c.method)
                 _to_gas(gas, d_st, c, dM, inputs)
             key = None
             if "accretion" in opt.processes and c.exchanges:
@@ -679,21 +882,49 @@ def _optics_parts(c, inputs):
 _M_CARBON = 12.011 * 1.66053906660e-24
 
 
+#: the disruption law's channels (``disruption``): the catastrophic ones (the explosion's sink) and the emission
+_CATASTROPHIC = ("th", "f")
+_EMISSION = ("em",)
+#: the explosion cascade (``_explode``): stop once the fresh fragments landing in bins where they explode (k dt > 1)
+#: carry less than this share of the substep's exploded mass, or after CASCADE_MAX generations
+CASCADE_TOL = 1e-8
+CASCADE_MAX = 100
+#: the remap's velocity table with the field emission (``sputtering.sputter``'s table_points; 2000 without it): its
+#: rate is a sawtooth in a, one tooth per step of Z_top (0.1 % wide in a at Z_top ~ 500), which 2000 points over the
+#: table's 5.6 decades alias by up to 7 % in a bin's mass (graphite, 1e7 K); 20000 keep it within 0.14 % of 2e5 points
+EMISSION_TABLE_POINTS = 20000
+
+
 def _explode(c, g, N, M, expl, dt, opt):
-    """Coulomb explosion over dt, a sink per moment (``sinks.sink_per_moment``). The rate between the area nodes is
-    taken log-linear in a, and constant beyond the first and last nodes (labelled). It is zero on the molecular bins
-    (``Composition.molecular_bins``). Returns (N, M, mass to the gas).
+    """Coulomb explosion over dt, a sink per moment (``sinks.sink_per_moment``). With the disruption law
+    (``DisruptionSamples``) the rate is k(a) = k_{Z_top(a)+1}(a) where the channel at a is catastrophic ('th', 'f'),
+    zero where it is emission ('em', ``_emission_speed``) (``DisruptionSamples.rate``); with ``Composition.s_max`` the
+    rate between the samples is taken log-linear in a, and constant beyond the first and last (labelled). It is zero on
+    the molecular bins (``Composition.molecular_bins``). Returns (N, M, mass to the gas).
 
     With ``Options.explosion_route`` 'fragments', each bin's exploded mass becomes a^-alpha fragments from
     ``a_frag_min`` up to the radius of half the exploded grains' mean mass (labelled); fragments below the grid go to
-    the gas. With 'gas', all of it goes to the gas."""
-    from .sinks import deposit_power_law, sink_per_moment
+    the gas. With 'gas', all of it goes to the gas.
+
+    With ``Options.explosion_cascade`` the fragments that land in bins where they explode (their own mass-weighted
+    k dt > 1) are sunk again with the same rates over the same dt, and their fragments in turn, until those carry less
+    than ``CASCADE_TOL`` of the substep's exploded mass (CALIMA_GSD_dev studies/code_review_20261209 P4: otherwise the
+    cascade moves one generation per substep, and its transient depends on dt). Where no fragment lands on an
+    exploding grain the result is the single pass's, bit for bit."""
+    from .sinks import sink_per_moment
 
     if opt.explosion_route not in ("fragments", "gas"):
         raise ValueError("explosion_route must be 'fragments' or 'gas'")
-    la, lk = np.log(expl[0]), np.log(np.maximum(expl[1], 1e-300))
-    N, M, dN, dM = sink_per_moment(g, N, M, lambda a: np.exp(np.interp(np.log(a), la, lk)), dt, c.method,
-                                   active=np.arange(g.n_bins) >= c.molecular_bins)
+    if isinstance(expl, DisruptionSamples):
+        def k_of_a(a):
+            return expl.rate(a, _CATASTROPHIC)
+    else:
+        la, lk = np.log(expl[0]), np.log(np.maximum(expl[1], 1e-300))
+
+        def k_of_a(a):
+            return np.exp(np.interp(np.log(a), la, lk))
+    active = np.arange(g.n_bins) >= c.molecular_bins
+    N, M, dN, dM = sink_per_moment(g, N, M, k_of_a, dt, c.method, active=active)
     # At k dt ~ 1e-16 or less the surviving number fraction rounds to 1 while the mass fraction does not: mass removed
     # without number, a round-off artefact. It stays in its bin (exact conservation, no 0/0 below).
     lone = (dM > 0.0) & (dN <= 0.0)
@@ -701,17 +932,57 @@ def _explode(c, g, N, M, expl, dt, opt):
     if opt.explosion_route == "gas":
         return N, M, float(dM.sum())
     a_lo = float(g.a_edges[0] if c.a_frag_min is None else c.a_frag_min)
-    to_gas = 0.0
+    parts, to_gas = _fragments(g, dN, dM, a_lo, opt.alpha_frag)
+    if opt.explosion_cascade:
+        total = float(dM.sum())
+        for _ in range(CASCADE_MAX):
+            if not parts:
+                break
+            fN, fM = np.sum([p[0] for p in parts], axis=0), np.sum([p[1] for p in parts], axis=0)
+            sN, sM, xN, xM = sink_per_moment(g, fN, fM, k_of_a, dt, c.method, active=active)
+            hot = active & (fM > 0.0) & (sM < math.exp(-1.0) * fM)
+            if float(fM[hot].sum()) <= CASCADE_TOL * total:
+                break
+            # the fragments of the other bins and the survivors of the hot ones stay; the rest explode again
+            N, M = N + np.where(hot, sN, fN), M + np.where(hot, sM, fM)
+            xN, xM = np.where(hot, xN, 0.0), np.where(hot, xM, 0.0)
+            lone = (xM > 0.0) & (xN <= 0.0)
+            M, xM = np.where(lone, M + xM, M), np.where(lone, 0.0, xM)
+            parts, gas_part = _fragments(g, xN, xM, a_lo, opt.alpha_frag)
+            to_gas += gas_part
+    for fN, fM in parts:
+        N, M = N + fN, M + fM
+    return N, M, to_gas
+
+
+def _fragments(g, dN, dM, a_lo, alpha):
+    """The fragments of the grains exploded in each bin (dN, dM): a list of the bins' (dN, dM) shares of each bin's
+    a^-alpha fragments (``sinks.deposit_power_law``) from a_lo to the radius of half the exploded grains' mean mass, and
+    the mass below and above the grid (to the gas)."""
+    from .sinks import deposit_power_law
+
+    parts, to_gas = [], 0.0
     for i in np.flatnonzero(dM > 0.0):
         m_bar = min(max(dM[i] / dN[i], g.m_edges[i]), g.m_edges[i + 1])     # the exploded grains' mean mass
         a_hi = float(g.radius(0.5 * m_bar))
         if a_hi <= a_lo:
             to_gas += float(dM[i])
             continue
-        fN, fM, below, above = deposit_power_law(g, float(dM[i]), a_lo, a_hi, opt.alpha_frag)
-        N, M = N + fN, M + fM
+        fN, fM, below, above = deposit_power_law(g, float(dM[i]), a_lo, a_hi, alpha)
+        parts.append((fN, fM))
         to_gas += below + above
-    return N, M, to_gas
+    return parts, to_gas
+
+
+def _emission_speed(expl):
+    """da/dt(a) [cm s^-1] of ion field emission (``DisruptionSamples``): -nu_em m_atom R(a) / (4 pi a^2 rho) with
+    R(a) = k_{Z_top(a)+1}(a) where the channel at a is 'em' (``disruption.DisruptionLaw.emission_speed``). The
+    chain is reflecting at Z_top there, so R is the rate of steps past the top, each shedding nu_em atoms as ions;
+    grains keep their number and shrink, an erosion like sputtering's (CALIMA_GSD_dev
+    studies/disruption_law_20261208 sec. 2)."""
+    def adot(a):
+        return expl.law.emission_speed(a, expl.rate(a, _EMISSION), expl.rho)
+    return adot
 
 
 def _element_totals(compositions, gas):
