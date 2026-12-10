@@ -320,7 +320,10 @@ class UpdateResult:
       elements' relative changes in the gas, and of each composition's grain mass (the bins above
       ``molecular_bins`` plus ``overflow_M``; gsd_chain_duu, not bin by bin) and each molecular bin (the ODE's PAH
       bins) against its start plus ``X_TRACE`` times the mass the composition's scarcest element could make
-      (trace_reference_masses, with the element totals at the start);
+      (trace_reference_masses, with the element totals at the start). RAMSES leaves out of its grain and gas terms
+      the start mass of the spikes an erosion carries below the chain's lower edge (gsd_jump_m, gsd_jump_el: a
+      spike's crossing is a jump no shorter substep removes, and counting it rejected the substeps without end);
+      this value counts it, and no harness compares the two;
     - ``conservation``: the relative change of each element (dust + gas + overflow), which is round-off;
     - ``overflow_share``: each composition's overflow-bin share of its mass (0 without one);
     - ``d_stages``: per element, the change of each ion stage's density [cm^-3] over the substep (the exchange draws
