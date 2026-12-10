@@ -962,6 +962,82 @@ def electron_transmission(Zs, a, T, material):
     return P_tr, f_cool
 
 
+#: the sticking of impinging gas electrons: "ds79", WD01's low-energy sticking below the escape-length break and
+#: DS79's above it (``electron_sticking``); "wd01", WD01's at every energy (pyCALIMA before 2026-12-09)
+ELECTRON_STICKING = "ds79"
+ELECTRON_STICKINGS = ("ds79", "wd01")
+
+
+def sticking_break(material):
+    """E_s [eV]: WDB06's escape-length break (eqs. 12-13; 164 eV graphite, 211 eV silicate), below which an
+    electron inside the grain scatters inelastically within WD01's l_e = 10 A and above which its path grows as
+    its range, E^1.5. It is also where DS79's range law (eq. 11) reaches 10 A (163 and 204 eV)."""
+    return float(_material(material)["le_break"])
+
+
+def electron_sticking(Zs, a, T, material, s_low):
+    """(stick_n, stick_e): the sticking of thermal gas electrons with impact energy, relative to ``s_low``.
+
+    WD01's sticking (their eqs. 27-30), (1 - p_es)(1 - exp(-a/l_e)) = 0.5 (1 - exp(-a/l_e)) for Z > 0, is that of a
+    low-energy electron: p_es ~ 0.5 is its chance to reflect elastically at the surface, 1 - exp(-a/l_e) its chance
+    to scatter inelastically within l_e = 10 A. An electron reaching the grain with E above the escape-length break
+    E_s (``sticking_break``) goes deeper than l_e before it stops, and sticks unless it passes through the grain:
+    DS79's sticking, 1 minus their transmission (eq. 13), as they take it in hot gas. Here an electron with
+    impact energy E sticks with ``s_low`` (the material's low-energy sticking at Z > 0: WD01's, DustEM's for cm20)
+    for E < E_s and with 1 for E >= E_s, unless it is transmitted (``electron_transmission``: E > E_c); a
+    transmitted electron enters with the same probability and deposits E - E_2. Backscattering of keV electrons
+    (~5-20 % at normal incidence, more at grazing) is neglected, as in DS79.
+
+    Over the impact-energy distribution E exp(-E/kT), E > max(0, eU):
+
+    - stick_n: the captured electrons' mean sticking over ``s_low``, so that the capture rate is
+      arrival x s_e(Z) x (1 - P_tr) x stick_n;
+    - stick_e: the same weighted by the energy each removes from the gas (E - eU captured, E - E_2 transmitted),
+      so that the recombination cooling's f_cool becomes f_cool x stick_e.
+
+    Both are 1 where every arriving electron has E < E_s (T <~ 1e5 K and eU < E_s), and tend to 1 / s_low where all
+    have E > E_s (T >~ 1e7 K): twice WD01's capture or more in hot gas. ``s_low`` may be an array over Zs; where
+    it is 0 (Z <= Zmin) both are 1, since the capture is 0 there."""
+    from pycalima.models.dust_charge.shared_physics import KB_CGS
+
+    kT = KB_CGS * T / EV2ERG
+    Zs = np.atleast_1d(np.asarray(Zs, dtype=float))
+    s_low = np.broadcast_to(np.asarray(s_low, dtype=float), Zs.shape)
+    r = np.where(s_low > 0, 1.0 / np.where(s_low > 0, s_low, 1.0), 1.0)
+    eU = Zs * _e2_over_a(a)
+    L = np.maximum(eU, 0.0)
+    Ep = penetration_energy(a, material)
+    Ec = np.maximum((Ep ** 1.5 + L ** 1.5) ** (2.0 / 3.0), L)
+    Es = np.maximum(sticking_break(material), L)
+
+    # moments of E^n exp(-E/kT) above x, in units of kT^2 exp(-L/kT) (as electron_transmission)
+    def m1(x):
+        return np.exp(-(x - L) / kT) * (x + kT) / kT
+
+    def m2(x):
+        return np.exp(-(x - L) / kT) * (x * x + 2 * kT * x + 2 * kT * kT) / kT
+
+    def g(x):                                       # int_x^inf (E - eU) E e^{-E/kT}
+        return m2(x) - eU * m1(x)
+
+    def dep(x):                                     # int_x^inf (E - E_2) E e^{-E/kT}, E_2 the exit energy
+        E = x[:, None] + kT * _LAGUERRE_T[None, :]
+        E2 = np.maximum(E ** 1.5 - Ep ** 1.5, 0.0) ** (2.0 / 3.0)
+        wt = np.exp(-(x - L) / kT)[:, None] * _LAGUERRE_W[None, :] * E / kT
+        return np.sum(wt * (E - E2), axis=1)
+
+    y = np.minimum(Es, Ec)                          # captured below E_s: [L, y); above: [E_s, E_c)
+    high = Ec > Es
+    n_cap = m1(L) - m1(Ec)
+    n = (m1(L) - m1(y)) + r * np.where(high, m1(Es) - m1(Ec), 0.0)
+    stick_n = np.where(n_cap > 0, n / np.maximum(n_cap, TINY), 1.0)
+    d_c, d_s = dep(Ec), dep(np.maximum(Es, Ec))
+    e_ref = (g(L) - g(Ec)) + d_c                    # electron_transmission's e_stop + e_dep
+    e = (g(L) - g(y)) + r * np.where(high, g(Es) - g(Ec), 0.0) + d_c + (r - 1.0) * d_s
+    stick_e = np.where(e_ref > 0, e / np.maximum(e_ref, TINY), 1.0)
+    return stick_n, stick_e
+
+
 # Ion stopping as in the sputtering / collisional-cooling tables (nuclear plus
 # electronic stopping along the 4a/3 chord, dust_collisional_cooling), with the
 # material constants of export_collisional_cooling_bins.

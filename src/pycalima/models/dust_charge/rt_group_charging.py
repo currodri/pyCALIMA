@@ -15,8 +15,10 @@ change (SED updates) just reads off its current egy_g. The photoemission rate
 per grain is then  sum_g c_red N_g K_g(U), with no dependence on T or n_e.
 
 The collisional currents (electron and ion capture, DS87 focusing, WD01
-sticking) are analytic. The hot-gas terms (gas-electron secondaries and
-electron pass-through, Draine & Salpeter 1979) are tabulated in (T, U).
+sticking) are analytic. The hot-gas terms (gas-electron secondaries,
+electron pass-through, Draine & Salpeter 1979, and since format 5 the sticking
+of electrons above the escape-length break, ``wdb06_yields.electron_sticking``)
+are tabulated in (T, U).
 
 ``build_bin_table`` computes a bin's table, ``write_bin_table`` /
 ``read_bin_table`` store it in the text format RAMSES reads, and
@@ -118,8 +120,9 @@ from pycalima.models.dust_charge.shared_physics import (
     photodetachment_cross_section_vec,
 )
 
-FORMAT_VERSION = 3
-FORMAT_VERSION_STICKING = 4           # cm20 tables: format 3 plus the sticking coefficient s_e(U)
+FORMAT_VERSION = 5                    # format 3 plus stick_n, stick_e (the keV electrons' sticking); s_e for cm20
+FORMAT_VERSION_STICKING = 4           # cm20 tables before format 5: format 3 plus the sticking coefficient s_e(U)
+FORMAT_VERSION_KEV = 5                # the first format with stick_n and stick_e
 C_CGS = 2.99792458e10
 HABING_FLUX = 1.6e-3   # erg cm^-2 s^-1 in 6-13.6 eV: G0 = 1 (RAMSES advected_G0)
 E2_EV_CM = E_STATC ** 2 / EV2ERG      # e^2 in eV cm: U [V] = Z * E2_EV_CM / a
@@ -251,6 +254,8 @@ def _charge_bounds(material, a, U, L1):
 
 #: the tabulated (photon and hot-gas) arrays of a bin table, as opposed to its analytic limits
 TABULATED_KEYS = ("egy", "K", "H", "K_bg", "H_bg", "delta", "P_tr", "f_cool", "E_bar")
+#: the hot-gas arrays of format 5 (absent from the tables of electron_sticking="wd01" and of formats <= 4)
+KEV_KEYS = ("stick_n", "stick_e")
 
 
 def interpolate_bin_tables(t0, t1, w, material):
@@ -263,8 +268,11 @@ def interpolate_bin_tables(t0, t1, w, material):
     for k in ("a", "U", "L0", "L1", "log10_Ts", "log10_Thot"):
         if not np.allclose(t0[k], t1[k]):
             raise ValueError(f"tables differ in {k!r}")
-    out = {k: v for k, v in t0.items() if k not in TABULATED_KEYS}
-    for k in TABULATED_KEYS:
+    if any((k in t0) != (k in t1) for k in KEV_KEYS):
+        raise ValueError("tables differ in their electron sticking (stick_n, stick_e)")
+    keys = TABULATED_KEYS + tuple(k for k in KEV_KEYS if k in t0)
+    out = {k: v for k, v in t0.items() if k not in keys}
+    for k in keys:
         out[k] = (1.0 - w) * np.asarray(t0[k]) + w * np.asarray(t1[k])
     W, Zmin, Zmax = _charge_bounds(material, t0["a"], np.asarray(t0["U"]), np.asarray(t0["L1"]))
     out.update(material=material, W=float(W), Zmin=Zmin, Zmax=Zmax,
@@ -273,8 +281,16 @@ def interpolate_bin_tables(t0, t1, w, material):
 
 
 def build_bin_table(material, a, group_L0=DEFAULT_GROUP_L0, group_L1=DEFAULT_GROUP_L1,
-                    U=None, Ts=TS_GRID, T_hot=THOT_GRID, n_E=N_E_PER_GROUP, label=""):
-    """Table for one dust bin (dict of arrays; see ``write_bin_table``)."""
+                    U=None, Ts=TS_GRID, T_hot=THOT_GRID, n_E=N_E_PER_GROUP, label="",
+                    electron_sticking=None):
+    """Table for one dust bin (dict of arrays; see ``write_bin_table``).
+
+    ``electron_sticking`` (default ``wdb06_yields.ELECTRON_STICKING``): "ds79" tabulates stick_n and stick_e
+    (``wdb06_yields.electron_sticking``, format 5); "wd01" leaves them out, WD01's sticking at every energy, as the
+    tables before format 5 (format 3, or 4 for cm20, identical to those)."""
+    electron_sticking = wy.ELECTRON_STICKING if electron_sticking is None else electron_sticking
+    if electron_sticking not in wy.ELECTRON_STICKINGS:
+        raise ValueError(f"electron_sticking must be one of {wy.ELECTRON_STICKINGS}")
     material = wy._label(material)
     U = u_grid() if U is None else np.asarray(U, dtype=float)
     L0 = np.asarray(group_L0, dtype=float)
@@ -321,12 +337,17 @@ def build_bin_table(material, a, group_L0=DEFAULT_GROUP_L0, group_L1=DEFAULT_GRO
         P_tr[it], f_cool[it] = wy.electron_transmission(Zs, a, T, material)
         E_bar[it] = wy.gas_secondary_mean_energy(Zs, a, T, material)
 
-    tab = dict(version=FORMAT_VERSION, label=label, material=material, a=float(a), W=float(W),
+    tab = dict(version=3, label=label, material=material, a=float(a), W=float(W),
                Zmin=Zmin, Zmax=Zmax, L0=L0, L1=L1, U=U, log10_Ts=np.log10(Ts), egy=egy, K=K, H=H,
                log10_Thot=np.log10(T_hot), delta=delta, P_tr=P_tr, f_cool=f_cool, E_bar=E_bar,
                K_bg=K_bg, H_bg=H_bg, recomb_Zth=recombination_thresholds(material, a, W, Zmin, Zmax))
     if material == "cm20":
         tab.update(version=FORMAT_VERSION_STICKING, s_e=wy.cm20_sticking(Zs, a))
+    if electron_sticking == "ds79":
+        s_low = tab["s_e"] if material == "cm20" else 0.5 * (1.0 - np.exp(-a / wy.L_E_LOW))
+        stick = [wy.electron_sticking(Zs, a, T, material, s_low) for T in T_hot]
+        tab.update(version=FORMAT_VERSION_KEV, stick_n=np.array([s[0] for s in stick]),
+                   stick_e=np.array([s[1] for s in stick]))
     return tab
 
 
@@ -384,7 +405,11 @@ def recombination_thresholds(material, a, W, Zmin, Zmax):
 #   delta(1:nU), P_tr(1:nU), f_cool(1:nU), E_bar(1:nU) [eV], each for every T_hot
 #   K_bg(1:nU) [s^-1], H_bg(1:nU) [eV s^-1]: Mathis ISRF at G0 = 1 (format >= 2)
 #   recomb_Zth(1:nIons): case-A charge thresholds for RECOMB_IONS (format >= 3)
-#   s_e(1:nU): electron sticking coefficient at the U nodes (format 4, material 3 = cm20 only)
+#   s_e(1:nU): electron sticking coefficient at the U nodes (format >= 4, material 3 = cm20 only)
+#   stick_n(1:nU) for every T_hot, then stick_e(1:nU) for every T_hot (format >= 5): the sticking of
+#     the gas electrons above the escape-length break, relative to s_e (wdb06_yields.electron_sticking):
+#     electron capture = arrival x s_e x (1 - P_tr) x stick_n, recombination cooling ~ f_cool x stick_e;
+#     a reader of formats <= 4 that stops before them gets WD01's sticking at every energy
 # One record per line, values separated by spaces, 12 significant digits.
 
 def _line(v):
@@ -416,8 +441,12 @@ def write_bin_table(tab, path):
         fh.write(_line(tab["K_bg"]))
         fh.write(_line(tab["H_bg"]))
         fh.write(_line(tab["recomb_Zth"]))
-        if tab["version"] >= FORMAT_VERSION_STICKING:
+        if tab["version"] >= FORMAT_VERSION_STICKING and tab["material"] == "cm20":
             fh.write(_line(tab["s_e"]))
+        if tab["version"] >= FORMAT_VERSION_KEV:
+            for key in KEV_KEYS:
+                for it in range(tab["log10_Thot"].size):
+                    fh.write(_line(tab[key][it]))
     return path
 
 
@@ -444,8 +473,11 @@ def read_bin_table(path):
         tab["K_bg"] = tab["H_bg"] = np.zeros(nU)
     tab["recomb_Zth"] = vec() if version >= 3 else recombination_thresholds(
         tab["material"], a, W, Zmin, Zmax)
-    if version >= FORMAT_VERSION_STICKING:
+    if version >= FORMAT_VERSION_STICKING and tab["material"] == "cm20":
         tab["s_e"] = vec()
+    if version >= FORMAT_VERSION_KEV:
+        for key in KEV_KEYS:
+            tab[key] = np.array([vec() for _ in range(nTh)])
     return tab
 
 
@@ -523,6 +555,13 @@ class GroupChargingTable:
         return ((1 - v) * ((1 - w) * tab[k, i] + w * tab[k, i + 1])
                 + v * ((1 - w) * tab[k + 1, i] + w * tab[k + 1, i + 1]))
 
+    def _kev(self, key, i, w):
+        """stick_n or stick_e (format 5) at the cell's T and U node i + w, as _hot; 1 for tables without them."""
+        return self._hot(key, self.cell["T"], i, w) if key in self.t else 1.0
+
+    def _kev_dlnT(self, key, i, w):
+        return self._hot_dlnT(key, i, w) if key in self.t else 0.0
+
     def _sticking(self, Z):
         """WD01 eqs. 27-30 with the continuous extension used by the solver;
         the table's s_e(U), linear in the U-node index, where it has one (cm20)."""
@@ -559,7 +598,7 @@ class GroupChargingTable:
         c = self.cell
         a = self.a
         arrive_e = np.pi * a * a * c["ne"] * c["v_e"] * float(DS87_J_function_vec(Z, -1.0, a, c["T"]))
-        return arrive_e * self._sticking(Z) * (1.0 - self._hot("P_tr", c["T"], i, w))
+        return arrive_e * self._sticking(Z) * (1.0 - self._hot("P_tr", c["T"], i, w)) * self._kev("stick_n", i, w)
 
     def _rates(self, Z):
         i, w = self._u_index(Z * E2_EV_CM / self.a)
@@ -584,7 +623,7 @@ class GroupChargingTable:
         kT = KB_CGS * c["T"]
         ltil = float(_ds87_lambda(Z, -1.0, a, c["T"]))
         arrive = np.pi * a * a * c["ne"] * c["v_e"]
-        lam = arrive * self._sticking(Z) * ltil * kT * self._hot("f_cool", c["T"], i, w)
+        lam = arrive * self._sticking(Z) * ltil * kT * self._hot("f_cool", c["T"], i, w) * self._kev("stick_e", i, w)
         jt = float(DS87_J_function_vec(Z, -1.0, a, c["T"]))
         lam -= arrive * jt * self._hot("delta", c["T"], i, w) * self._hot("E_bar", c["T"], i, w) * EV2ERG
         return gamma, lam
@@ -623,7 +662,7 @@ class GroupChargingTable:
     def _down_arr(self, Z, i, w):
         c, a = self.cell, self.a
         arrive_e = np.pi * a * a * c["ne"] * c["v_e"] * DS87_J_function_vec(Z, -1.0, a, c["T"])
-        return arrive_e * self._sticking_arr(Z) * (1.0 - self._hot("P_tr", c["T"], i, w))
+        return arrive_e * self._sticking_arr(Z) * (1.0 - self._hot("P_tr", c["T"], i, w)) * self._kev("stick_n", i, w)
 
     def _g_arr(self, Z):
         Z = np.asarray(Z, float)
@@ -639,7 +678,7 @@ class GroupChargingTable:
                                          getattr(self, "_mHb", None), i, w)
         arrive = np.pi * a * a * c["ne"] * c["v_e"]
         lam = arrive * self._sticking_arr(Z) * _ds87_lambda_electron_arr(Z, a, c["T"]) * KB_CGS * c["T"] \
-            * self._hot("f_cool", c["T"], i, w)
+            * self._hot("f_cool", c["T"], i, w) * self._kev("stick_e", i, w)
         lam = lam - arrive * DS87_J_function_vec(Z, -1.0, a, c["T"]) * self._hot("delta", c["T"], i, w) \
             * self._hot("E_bar", c["T"], i, w) * EV2ERG
         return gamma, lam
@@ -1429,11 +1468,14 @@ class GroupChargingTable:
         pt, dpt = self._hot("P_tr", c["T"], i, w), self._hot_dlnT("P_tr", i, w)
         fc, dfc = self._hot("f_cool", c["T"], i, w), self._hot_dlnT("f_cool", i, w)
         eb, deb = self._hot("E_bar", c["T"], i, w), self._hot_dlnT("E_bar", i, w)
+        sn, dsn = self._kev("stick_n", i, w), self._kev_dlnT("stick_n", i, w)
+        se, dse = self._kev("stick_e", i, w), self._kev_dlnT("stick_e", i, w)
         kT = KB_CGS * c["T"]
         dup = dion + arr * je * (de * (0.5 + dje) + dde)
-        ddown = arr * je * st * ((1.0 - pt) * (0.5 + dje) - dpt)
-        lam = arr * (st * lt * kT * fc - je * de * eb * EV2ERG)
-        dlam = arr * (st * lt * kT * (fc * (1.5 + dlt) + dfc) - je * EV2ERG * (de * eb * (0.5 + dje) + dde * eb + de * deb))
+        ddown = arr * je * st * ((1.0 - pt) * sn * (0.5 + dje) - dpt * sn + (1.0 - pt) * dsn)
+        lam = arr * (st * lt * kT * fc * se - je * de * eb * EV2ERG)
+        dlam = arr * (st * lt * kT * (fc * se * (1.5 + dlt) + dfc * se + fc * dse)
+                      - je * EV2ERG * (de * eb * (0.5 + dje) + dde * eb + de * deb))
         return up, dup, down, ddown, lam, dlam
 
     def _dlnT_discrete(self, out):

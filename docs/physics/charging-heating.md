@@ -88,6 +88,20 @@ $N_{\rm C}=468\,(a/1\,{\rm nm})^3$, and it is zero at or below $Z_{\rm min}$
 (`models/dust_charge/shared_physics.py:54`–`65`). Ions have no sticking factor
 in the charging currents ($s_i = 1$).
 
+This $s_e$ is the sticking of a low-energy electron: $p_{\rm es}\approx\tfrac12$ is its chance to
+reflect at the surface, and $1-e^{-a/l_e}$ its chance to scatter inelastically within
+$l_e = 1$ nm. In the WDB06 model and its tables, an electron that arrives above WDB06's
+escape-length break $E_s$ (164 eV for graphite, 211 eV for silicate, `wdb06_yields.sticking_break`)
+goes deeper than $l_e$ before it stops. It therefore sticks with probability 1, unless it passes
+through the grain, as Draine & Salpeter (1979) take it. This is `electron_sticking="ds79"`,
+the default; `"wd01"` keeps $s_e$ at every energy. Over the thermal impact energies this gives two
+factors, `wdb06_yields.electron_sticking`: one on the electron capture rate and one on the
+recombination cooling. Both are 1 where every electron arrives below $E_s$, that is below about
+$10^5$ K on a grain whose potential is below $E_s/e$. In hot gas they reach up to $1/s_e$, which
+halves the potential of a 10 nm grain at $10^7$ K. On a grain charged above $E_s/e$ (AGN-lit gas),
+every captured electron arrives above $E_s$ and sticks with 1. The sticking steps from $s_e$ to 1 at
+$E_s$, so in cold gas the capture doubles where $eU$ crosses $E_s$.
+
 :::{note}
 The same $\theta_\nu$ expression appears in $\tilde\lambda$
 (`models/dust_charge/shared_physics.py:104`). The module

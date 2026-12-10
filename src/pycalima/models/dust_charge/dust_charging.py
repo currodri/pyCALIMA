@@ -805,7 +805,11 @@ def _wdb06_solver_params(yield_params, a, n_e, T_e, material):
     photodetachment threshold and, unless switched off, secondary emission by
     impinging gas electrons (``include_gas_secondaries``, WDB06 eq. 26) and the
     transmission of fast electrons through the grain (``include_electron_
-    transmission``, DS79), which removes them from the sticking."""
+    transmission``, DS79), which removes them from the sticking. With the
+    transmission, ``electron_sticking`` (default ``wdb06_yields.ELECTRON_STICKING``)
+    "ds79" makes the electrons above the escape-length break stick as DS79's
+    (``wdb06_yields.electron_sticking``, relative to WD01's 0.5 (1 - e^{-a/l_e}));
+    "wd01" keeps WD01's sticking at every energy."""
     params = dict(yield_params)
     params.setdefault('photodetachment_func',
                       lambda Z, a_: wdb06_yields.photodetachment_energy(Z, a_, material))
@@ -815,9 +819,25 @@ def _wdb06_solver_params(yield_params, a, n_e, T_e, material):
     if params.get('include_electron_transmission', True):
         base = params.get('s_e_func', electron_sticking_coefficient_graphite if material == 'graphite'
                           else electron_sticking_coefficient_silicate)
-        params['s_e_func'] = lambda Zs, a_: base(Zs, a_) * (
-            1.0 - wdb06_yields.electron_transmission(Zs, a, T_e, material)[0])
+        if _electron_sticking(params) == 'ds79':
+            params['s_e_func'] = lambda Zs, a_: base(Zs, a_) * (
+                1.0 - wdb06_yields.electron_transmission(Zs, a, T_e, material)[0]) * _stick(Zs, a, T_e, material)[0]
+        else:
+            params['s_e_func'] = lambda Zs, a_: base(Zs, a_) * (
+                1.0 - wdb06_yields.electron_transmission(Zs, a, T_e, material)[0])
     return params
+
+
+def _electron_sticking(params):
+    mode = params.get('electron_sticking', wdb06_yields.ELECTRON_STICKING)
+    if mode not in wdb06_yields.ELECTRON_STICKINGS:
+        raise ValueError(f"electron_sticking must be one of {wdb06_yields.ELECTRON_STICKINGS}")
+    return mode
+
+
+def _stick(Zs, a, T_e, material):
+    """wdb06_yields.electron_sticking relative to WD01's low-energy sticking of a positive grain."""
+    return wdb06_yields.electron_sticking(Zs, a, T_e, material, 0.5 * (1.0 - np.exp(-a / wdb06_yields.L_E_LOW)))
 
 
 def _wdb06_heating(Zs, a, nu, J_nu, C_abs_nu, yield_params, material):
@@ -1137,6 +1157,9 @@ def compute_equilibrium_charge_distribution_vectorized(
         if yield_params.get('include_electron_transmission', True):
             # transmitted electrons remove only the energy they deposit
             Recomb_Z = Recomb_Z * wdb06_yields.electron_transmission(Zs, a, T_e, material)[1]
+            if _electron_sticking(yield_params) == 'ds79':
+                # and the electrons above the escape-length break stick as DS79's
+                Recomb_Z = Recomb_Z * _stick(Zs, a, T_e, material)[1]
         if yield_params.get('include_gas_secondaries', True):
             # WDB06 eq. 28: gas-excited secondaries return energy to the gas
             Recomb_Z = Recomb_Z - (wdb06_yields.gas_secondary_rate(Zs, a, n_e, T_e, material)

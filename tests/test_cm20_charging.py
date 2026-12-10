@@ -60,15 +60,23 @@ def test_table_round_trip_carries_the_sticking_and_graphite_is_unchanged(themis_
 
     kw = dict(U=rg.u_grid(n=121), Ts=np.geomspace(3e3, 3e6, 5), T_hot=np.geomspace(1e3, 1e9, 5))
     tab = rg.build_bin_table("cm20", 1e-6, (5.6,), (13.6,), **kw)
-    assert tab["version"] == rg.FORMAT_VERSION_STICKING
+    assert tab["version"] == rg.FORMAT_VERSION_KEV         # the keV electrons' sticking (stick_n, stick_e) too
     back = rg.read_bin_table(rg.write_bin_table(tab, tmp_path / "cm20.dat"))
     assert back["material"] == "cm20" and back["W"] == 4.75
-    np.testing.assert_allclose(back["s_e"], tab["s_e"], rtol=1e-11)
+    for key in ("s_e", *rg.KEV_KEYS):
+        np.testing.assert_allclose(back[key], tab[key], rtol=1e-11)
     Z = tab["U"] * 1e-6 / rg.E2_EV_CM
     s = tab["s_e"][Z > tab["Zmin"]]
     assert np.all((s > 0) & (s <= 0.5)) and np.all(tab["s_e"][Z <= tab["Zmin"]] == 0)
+    old = rg.build_bin_table("cm20", 1e-6, (5.6,), (13.6,), electron_sticking="wd01", **kw)
+    assert old["version"] == rg.FORMAT_VERSION_STICKING and not any(k in old for k in rg.KEV_KEYS)
+    back = rg.read_bin_table(rg.write_bin_table(old, tmp_path / "cm20_wd01.dat"))
+    assert back["version"] == rg.FORMAT_VERSION_STICKING
+    np.testing.assert_allclose(back["s_e"], tab["s_e"], rtol=1e-11)
     gra = rg.build_bin_table("graphite", 1e-6, (5.6,), (13.6,), **kw)
-    assert gra["version"] == rg.FORMAT_VERSION and "s_e" not in gra
+    assert gra["version"] == rg.FORMAT_VERSION_KEV and "s_e" not in gra
+    gra = rg.build_bin_table("graphite", 1e-6, (5.6,), (13.6,), electron_sticking="wd01", **kw)
+    assert gra["version"] == 3 and "s_e" not in gra and not any(k in gra for k in rg.KEV_KEYS)
 
 
 @pytest.mark.parametrize("a_nm", [9.22, 44.3, 144.0])

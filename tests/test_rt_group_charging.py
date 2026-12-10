@@ -585,3 +585,41 @@ def test_solve_cell_fits_only_the_bins_that_carry_the_recombination(tables):
         assert res[1]["refined"] is expect
         if expect:
             np.testing.assert_allclose(res[1]["alpha_rec"], gts[1].solve(*args)["alpha_rec"], rtol=1e-12)
+
+
+def test_keV_sticking_rows_round_trip_and_change_only_hot_gas(tables, tmp_path):
+    """Format 5 carries stick_n and stick_e (the keV electrons' sticking, wdb06_yields.electron_sticking) for every
+    T_hot; electron_sticking='wd01' writes the format-3 table, WD01's sticking at every energy. Below ~3e4 K, at
+    potentials far below E_s/e, the two solve to the bit (every electron arrives below the escape-length break E_s);
+    in hot gas DS79's sticking above it
+    captures more electrons and halves the potential at 1e7 K (DS79 Table 2's 10 nm graphite: 16.2 V)."""
+    from pycalima.models.dust_charge import rt_group_charging as rg
+
+    tab, path = tables["graphite", 1e-6]
+    back = rg.read_bin_table(path)
+    assert tab["version"] == back["version"] == rg.FORMAT_VERSION == rg.FORMAT_VERSION_KEV
+    for key in rg.KEV_KEYS:
+        assert back[key].shape == (tab["log10_Thot"].size, tab["U"].size)
+        np.testing.assert_allclose(back[key], tab[key], rtol=1e-11, atol=0)
+    old = rg.build_bin_table("graphite", 1e-6, U=rg.u_grid(n=241), Ts=np.geomspace(3e3, 3e6, 13),
+                             T_hot=np.geomspace(1e3, 1e9, 13), electron_sticking="wd01")
+    assert old["version"] == 3 and not any(k in old for k in rg.KEV_KEYS)
+    old_back = rg.read_bin_table(rg.write_bin_table(old, tmp_path / "wd01.dat"))
+    assert not any(k in old_back for k in rg.KEV_KEYS)
+    for key in rg.TABULATED_KEYS:
+        np.testing.assert_array_equal(old[key], tab[key])
+    with pytest.raises(ValueError):
+        rg.interpolate_bin_tables(tab, old, 0.5, "graphite")
+    with pytest.raises(ValueError):
+        rg.build_bin_table("graphite", 1e-6, electron_sticking="one")
+    new_gt, old_gt = rg.GroupChargingTable(back), rg.GroupChargingTable(old_back)
+    N, _, _ = _bb_cell(4e4, 3.0, tab["L0"], tab["L1"])
+    for T in (8e3, 3e4):
+        r_new = new_gt.solve(N, C, T, 30.0, [(30.0, 1.0, M_P)], dlnT=1e-5)
+        r_old = old_gt.solve(N, C, T, 30.0, [(30.0, 1.0, M_P)], dlnT=1e-5)
+        for key in ("Zmean", "Zsigma", "Gamma", "Lambda", "dLambda_dlnT"):
+            assert r_new[key] == r_old[key]
+    ions = [(1.0, 1.0, M_P), (0.1, 2.0, 4.0 * M_P)]
+    z_new = new_gt.solve(np.zeros(tab["L0"].size), C, 1e7, 1.2, ions, recomb=None)["Zmean"]
+    z_old = old_gt.solve(np.zeros(tab["L0"].size), C, 1e7, 1.2, ions, recomb=None)["Zmean"]
+    assert 0.4 < z_new / z_old < 0.6
