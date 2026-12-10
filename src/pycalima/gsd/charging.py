@@ -547,11 +547,24 @@ class ChargeState:
         self.Zsigma = np.array([r["Zsigma"] for r in results])
         self.discrete = np.array([r["discrete"] for r in results])
         self.Gamma = np.array([r["Gamma"] for r in results])        # photoelectric heating [erg/s]
-        self.Lambda = np.array([r["Lambda"] + r["Lambda_auto"] for r in results])   # recombination cooling [erg/s]
+        self._Lambda = None                   # recombination cooling [erg/s]: ``Lambda``, from the results when read
         al = [r.get("alpha_rec") for r in results]
         self.alpha = None if not al or any(x is None for x in al) else np.array(al, float)
         self.z_top = None                     # the charge cap of ``capped`` (None: the solve's P(Z))
         self._capped = frozenset()
+
+    @property
+    def Lambda(self):
+        """The recombination cooling per grain [erg/s] at each radius: the solve's Lambda + Lambda_auto, or the capped
+        one (``capped``). Read from the results on first use, so a state built from results without them (a stub
+        that only charges) still works."""
+        if self._Lambda is None:
+            self._Lambda = np.array([r["Lambda"] + r["Lambda_auto"] for r in self.results])
+        return self._Lambda
+
+    @Lambda.setter
+    def Lambda(self, value):
+        self._Lambda = value
 
     def _interp(self, y, a):
         return np.interp(np.log(np.asarray(a, float)), np.log(self.a), y)
