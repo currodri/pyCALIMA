@@ -263,7 +263,7 @@ def test_an_empty_bin_whose_node_has_a_rate_refines_the_filled_bin_above(silicat
 
 def test_the_field_emission_conserves_mass_and_number_and_has_the_law_s_speed(silicate):
     """Emission alone in hot gas: the speed at the samples is -nu m R / (4 pi a^2 rho) of their rate (1e-12); update's
-    bins are the remap along it (``EMISSION_TABLE_POINTS``); grains plus gas conserve silicon to 1e-12, and the number
+    bins are the remap along it (``EMISSION_TABLE_POINTS``, walked cell by cell); grains plus gas conserve silicon to 1e-12, and the number
     changes only by the grains that shrink below the grid."""
     from pycalima.gsd.cell import EMISSION_TABLE_POINTS, Options, _emission_speed, precool, update
     from pycalima.gsd.remap import advance, remap, velocity_table
@@ -283,11 +283,33 @@ def test_the_field_emission_conserves_mass_and_number_and_has_the_law_s_speed(si
     res = update([c], inp, pre, dt, Options(processes=frozenset({"emission"})))
     assert abs(res.conservation["Si"]) < 1e-12
     table = velocity_table(_emission_speed(s), grid.a_edges[0] * 0.3, grid.a_edges[-1] * 3.0, EMISSION_TABLE_POINTS)
-    N1, M1, lost, oN, oM = remap(grid, N0, M0, lambda a: advance(table, a, dt))
+    N1, M1, lost, oN, oM = remap(grid, N0, M0, lambda a: advance(table, a, dt, walk=True))
     np.testing.assert_array_equal(c.N, N1)
     assert lost > 0.0 and oN < 1e-15 * N0.sum() and N1.sum() + lost + oN == pytest.approx(N0.sum(), rel=1e-12)
     assert c.M.sum() < M0.sum()
     assert res.gas["Si"] - inp.gas["Si"] == pytest.approx((M0.sum() - c.M.sum()) * PER_GRAM_SI, rel=1e-9)
+
+
+def test_the_emission_erosion_walks_the_characteristics_cell_by_cell():
+    """The field emission's velocity spans hundreds of decades (a sample without a rate gives 1e-300 s^-1, a subnormal
+    velocity), where the tabled advance's cumulative crossing times overflow and lose the fast cells' times against the
+    slow ones' (RAMSES's L2 op 33 found bins emptied). The walk (``sputter(walk=True)``, the emission's) is
+    ``advance_one`` cell by cell, as RAMSES's gsd_advance: above a subnormal region, grains move by the exact
+    a e^(-k t) of a velocity -k a."""
+    from pycalima.gsd import _kernels as K
+    from pycalima.gsd.remap import advance, velocity_table
+
+    a_split, k, dt = 1e-6, 1e-7, 1e6
+
+    def v(a):
+        a = np.asarray(a, float)
+        return np.where(a < a_split, -1e-311, -k * a)
+
+    table = velocity_table(v, 1e-8, 1e-4, 20000)
+    x = np.geomspace(1.3e-6, 5e-5, 50)
+    walk = advance(table, x, dt, walk=True)
+    np.testing.assert_array_equal(walk, [K.advance_one(*table, float(xi), dt) for xi in x])
+    np.testing.assert_allclose(walk, x * math.exp(-k * dt), rtol=1e-12)
 
 
 def test_without_the_emission_process_the_law_only_explodes(silicate):

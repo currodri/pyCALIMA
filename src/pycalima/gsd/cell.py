@@ -690,7 +690,8 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             if adots:                                       # one remap for both erosions
                 adot = adots[0] if len(adots) == 1 else (lambda a, f=adots[0], h=adots[1]: f(a) + h(a))
                 if emitting:
-                    N, M, dM = sputter(g, N, M, adot, dt, table_points=EMISSION_TABLE_POINTS, method=c.method)
+                    N, M, dM = sputter(g, N, M, adot, dt, table_points=EMISSION_TABLE_POINTS, method=c.method,
+                                       walk=True)
                 else:
                     N, M, dM = sputter(g, N, M, adot, dt, method=c.method)
                 _to_gas(gas, d_st, c, dM, inputs)
@@ -891,7 +892,11 @@ CASCADE_TOL = 1e-8
 CASCADE_MAX = 100
 #: the remap's velocity table with the field emission (``sputtering.sputter``'s table_points; 2000 without it): its
 #: rate is a sawtooth in a, one tooth per step of Z_top (0.1 % wide in a at Z_top ~ 500), which 2000 points over the
-#: table's 5.6 decades alias by up to 7 % in a bin's mass (graphite, 1e7 K); 20000 keep it within 0.14 % of 2e5 points
+#: table's 5.6 decades alias by up to 7 % in a bin's mass (graphite, 1e7 K); 20000 keep it within 0.14 % of 2e5 points.
+#: The characteristics are walked cell by cell (``sputter(walk=True)``, as RAMSES's gsd_advance): the rate spans hundreds
+#: of decades (a sample without a rate gives 1e-300, a subnormal velocity), where the tabled advance's cumulative
+#: crossing times overflow and lose the fast cells' times against the slow ones' (CALIMA_GSD_dev
+#: studies/disruption_law_b_20261209, RAMSES L2 op 33: whole bins emptied)
 EMISSION_TABLE_POINTS = 20000
 
 

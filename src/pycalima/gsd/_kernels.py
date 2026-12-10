@@ -213,6 +213,17 @@ def advance(ta, tf, xs, dt):
 
 
 @njit(cache=True)
+def advance_walk(ta, tf, xs, dt):
+    """``advance`` cell by cell (``advance_one``, RAMSES's gsd_advance): exact where the crossing times span more
+    than the doubles' 16 digits along a run of cells (the tabled form's cumulative sums then lose the fast cells'
+    times against the slow ones', and overflow for subnormal velocities)."""
+    out = np.empty_like(xs)
+    for i in range(xs.size):
+        out[i] = advance_one(ta, tf, xs[i], dt)
+    return out
+
+
+@njit(cache=True)
 def _int_pow(lam, u1, u2):
     p = lam + 1.0
     if abs(p) < 1e-12:

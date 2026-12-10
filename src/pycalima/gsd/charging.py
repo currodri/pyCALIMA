@@ -621,7 +621,7 @@ class ChargeState:
     def ion_focusing(self, z_ion=1.0, model=False, cap=None):
         """Coulomb factor of ion capture, <J~(Z, z_ion)> over the exact P(Z) (``model``: the solve's own model of it,
         ``model_distribution``) (DS87, with the image potential), at every grid radius. ``cap``: a P(Z) on more than
-        cap charges takes instead staging's Gaussian WD99 factor at the solve's <Z>, sigma
+        cap charges takes instead staging's Gaussian WD99 factor at this state's <Z>, sigma (``capped``'s where capped)
         (``coulomb_focusing.coulomb_factors``), as RAMSES does above GSD_NPZ (``NPZ_CAP``, the cell operator's)."""
         from pycalima.models.dust_charge.coulomb_focusing import coulomb_factors
 
@@ -630,8 +630,10 @@ class ChargeState:
         for k in range(self.a.size):
             Z, P = self.model_distribution(k) if model else self.exact_distribution(k)
             if cap is not None and Z[-1] - Z[0] + 1 > cap:
-                r, j = self.results[k], int(round(z_ion))
-                out[k] = coulomb_factors(float(r["Zmean"]), float(r["Zsigma"]), float(T), float(self.a[k]), j)[1 + j]
+                # this state's <Z>, sigma: the solve's, or the capped ones (``capped``), as RAMSES's Z_dust, Z_sigma
+                j = int(round(z_ion))
+                out[k] = coulomb_factors(float(self.Zmean[k]), float(self.Zsigma[k]), float(T), float(self.a[k]),
+                                         j)[1 + j]
                 continue
             out[k] = float(P @ DS87_J_function_vec(Z, z_ion + 0 * Z, self.a[k] + 0 * Z, T + 0 * Z))
         return out

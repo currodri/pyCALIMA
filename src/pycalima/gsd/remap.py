@@ -38,11 +38,13 @@ def velocity_table(adot, a_lo, a_hi, n=4000):
     return ta, np.asarray(adot(ta), dtype=float)
 
 
-def advance(table, a, dt):
-    """Radii after dt along the characteristics of a velocity table."""
+def advance(table, a, dt, walk=False):
+    """Radii after dt along the characteristics of a velocity table. ``walk``: cell by cell (``_kernels.advance_walk``),
+    for velocities spanning many decades (the field emission's); else by the cumulative crossing times."""
     ta, tf = table
     a = np.asarray(a, dtype=float)
-    return K.advance(ta, tf, a.ravel(), float(dt)).reshape(a.shape)
+    k = K.advance_walk if walk else K.advance
+    return k(ta, tf, a.ravel(), float(dt)).reshape(a.shape)
 
 
 def flow_map(adot, a, dt, n_table=8000, span=1e3):
