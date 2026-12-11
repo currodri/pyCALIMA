@@ -48,7 +48,9 @@ decided default:
   cell by the least area-weighted arrival per stoichiometric unit,
   G_k = (V_F / nu_k) alpha_k s_ice v_k sum_z x_k,z D_z(a) / 4 over the ion
   stages z of k (each with its Coulomb factor D_z at the grains' charge), and
-  E the laboratory sublimation with the Kelvin term; 'lebourlot12', RAMSES's
+  E the laboratory sublimation with the Kelvin term, per formula unit (each
+  evaporated unit takes one formula unit V_F of the grain: the user's decision
+  of 2026-12-10, review P5); 'lebourlot12', RAMSES's
   classic law (Le Bourlot+12 S(T) x the ice factor, the element totals,
   RAMSES's flux rule for the key, the rate cap); 'gd89', the law above
   (``Population``) for parity.
@@ -461,7 +463,8 @@ def sticking(opt: GrowthOptions, growth, vapour, element: str, T_gas, T_d, scale
     """alpha_e(T, T_d) of 'reactants': ``low_sticking`` up to ``growth.T_lo`` (times the material's ``scale``, capped at
     1: ``GrowthOptions.scale``), the vapour's flux-weighted evaporation coefficient
     (``SublimationModel.condensation_alpha``) from ``growth.T_hi``, log-linear in T_d between. At T_d >= T_hi growth
-    and sublimation then balance at the vapour's saturation (detailed balance)."""
+    and sublimation then balance at the vapour's saturation (detailed balance; with the sublimation per formula unit,
+    ``CellLaw.E``, for every material whose vapour unit carries one key atom, silicate included)."""
     T_d = np.asarray(T_d, float)
     lo = np.array(np.broadcast_to(low_sticking(opt, element, T_gas), T_d.shape), float)
     if scale != 1.0:
@@ -566,12 +569,23 @@ def available_gas(gas: dict, opt: GrowthOptions, n_H: float, n_CO: Optional[floa
 
 
 @functools.lru_cache(maxsize=64)
-def sublimation_gate(model, a: float = GATE_RADIUS, t: float = GATE_TIME) -> float:
+def formula_unit_kelvin(vapour, V_F: float) -> float:
+    """theta_F [K], the Kelvin term's constant per formula unit of volume V_F [cm^3]: theta (V_F / V_u)^(2/3) from the
+    vapour's theta per unit of volume V_u (theta ~ V^(2/3) sigma: theta_F N_F^-1/3 = (V_F / V_u) theta N_u^-1/3, the
+    Kelvin term 2 V_F sigma / (k a))."""
+    return float(vapour.theta) * (float(V_F) / float(vapour.unit_volume_cm3)) ** (2.0 / 3.0)
+
+
+def sublimation_gate(model, a: float = GATE_RADIUS, t: float = GATE_TIME, V: Optional[float] = None,
+                     theta: Optional[float] = None) -> float:
     """The T_d [K] at which a grain of radius ``a`` [cm] sublimates at the rate a / t [cm/s] (``model``'s flux with the
-    Kelvin term, as ``CellLaw.E``). The rate grows with T_d and falls with radius, so below this T_d no grain of radius
-    >= a loses more than a in t: skipping the sublimation there is exact to that tolerance."""
-    V = model.unit_volume_cm3
-    c = model.theta * max(4.0 / 3.0 * math.pi * a ** 3 / V, 1.0) ** (-1.0 / 3.0)
+    Kelvin term, as ``CellLaw.E``: per unit of volume ``V`` [cm^3] with the constant ``theta`` [K], by default the
+    model's own; ``CellLaw`` gives the formula unit's, V_F and ``formula_unit_kelvin``). The rate grows with T_d and
+    falls with radius, so below this T_d no grain of radius >= a loses more than a in t: skipping the sublimation there
+    is exact to that tolerance."""
+    V = model.unit_volume_cm3 if V is None else float(V)
+    th = model.theta if theta is None else float(theta)
+    c = th * max(4.0 / 3.0 * math.pi * a ** 3 / V, 1.0) ** (-1.0 / 3.0)
     target = math.log(a / t / V)
 
     def f(T):
@@ -608,9 +622,13 @@ class CellLaw:
     Every per-bin quantity is computed once: the sticking alpha_e and the ice factor s per bin (at the bin's T_d), and
     the node values G_e,b = (V_F / nu_e) alpha_e,b s_b v_e sum_z x_e,z D_z,b / 4 ('lebourlot12': S(T) S_ice,b
     V_F v_e / (4 nu_e), the element totals). Between the nodes G_k is interpolated log-log in a, constant beyond the end
-    nodes, as the mirror's ion focusing. E(a) = V_u J(T_d(a)) exp(min(theta N_u^-1/3 / T_d, 700)) is the vapour's
-    sublimation (the material's ``GrowthData.vapour``) with T_d linear in ln a through the bins' geometric centres,
-    and zero where every bin lies below ``sublimation_gate``. ``table`` caches G_k and E on the velocity table.
+    nodes, as the mirror's ion focusing. E(a) = V_F J(T_d(a)) exp(min(theta_F N_F^-1/3 / T_d, 700)) is the vapour's
+    sublimation (the material's ``GrowthData.vapour``) per formula unit (the user's decision of 2026-12-10, review
+    P5): each unit the vapour's flux J carries away takes one formula unit V_F = m_F / rho of the grain, N_F =
+    max(4/3 pi a^3 / V_F, 1), theta_F = ``formula_unit_kelvin`` (before: per vapour unit V_u, so that silicate, whose
+    unit Mg2SiO4 is smaller than its formula unit MgFeSiO4, balanced growth at V_u / V_F = 0.82 of its saturation). It
+    has T_d linear in ln a through the bins' geometric centres, and is zero where every bin lies below
+    ``sublimation_gate`` (of V_F, theta_F). ``table`` caches G_k and E on the velocity table.
 
     The key k: 'reactants', the least area-weighted arrival per stoichiometric unit, argmin_e n_e sum_b area_b G_e,b;
     'lebourlot12', RAMSES's ``limit_rate``, argmin_e n_e / (nu_e sqrt(m_e)) over the element totals."""
@@ -637,6 +655,7 @@ class CellLaw:
         self.elements, self.nu = g.elements, g.nu
         self.per_gram = g.atoms_per_gram()
         self.V_F = g.unit_mass_amu * _AMU / grid.rho
+        self.theta_F = formula_unit_kelvin(self.vapour, self.V_F)
         self.n = {e: float(gas[e]) for e in self.elements}
         self.x = {e: stage_fractions(stages, e) for e in self.elements}
         self.area = np.asarray(area, float)
@@ -657,7 +676,7 @@ class CellLaw:
                        for e in self.elements}
         self.key = self._key(ELEMENT_AMU)
         self.per_gram_key = self.per_gram[self.key]
-        self.T_gate = sublimation_gate(self.vapour)
+        self.T_gate = sublimation_gate(self.vapour, V=self.V_F, theta=self.theta_F)
         self.gated = bool(np.max(self.T_d) < self.T_gate)
         self._la_node = np.log(self.a_node)
         self._lG = np.log(np.maximum(self.G_node[self.key], 1e-300))
@@ -700,11 +719,10 @@ class CellLaw:
         a = np.asarray(a, float)
         if self.gated:
             return np.zeros(a.shape)
-        m = self.vapour
-        V = m.unit_volume_cm3
+        V = self.V_F
         T = np.interp(np.log(np.maximum(a, 1e-30)), np.log(self.grid.a_centres), self.T_d)
-        N_u = np.maximum((4.0 / 3.0) * np.pi * np.maximum(a, 1e-30) ** 3 / V, 1.0)
-        return V * m.flux(T) * np.exp(np.minimum(m.theta * N_u ** (-1.0 / 3.0) / T, 700.0))
+        N_F = np.maximum((4.0 / 3.0) * np.pi * np.maximum(a, 1e-30) ** 3 / V, 1.0)
+        return V * self.vapour.flux(T) * np.exp(np.minimum(self.theta_F * N_F ** (-1.0 / 3.0) / T, 700.0))
 
     def _growth(self, n, a, G):
         grow = n * G

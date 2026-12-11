@@ -8,7 +8,8 @@ One small text file per chain (under 1 kB), in the order of RAMSES's dust chemty
 - the vapour of the 'reactants' and 'lebourlot12' laws: its unit mass, theta and its channels
   (A10, B10, mass, units per molecule, alpha0, alpha_T), J = sum_c n_c alpha_c P_c / sqrt(2 pi m_c k T);
 - the GD89 constants of the 'gd89' law (P0, B, alpha, theta, unit mass);
-- the sublimation gate's T_d.
+- the sublimation gate's T_d, of the sublimation per formula unit (``exchange.CellLaw.E``: V_F and theta_F; the
+  user's decision of 2026-12-10). RAMSES computes theta_F from the vapour's theta and its V_F, V_u.
 
 The rest of each law is in closed form in the code (S(T), the ice coverage, the CO cut). Every file records the
 pyCALIMA commit that wrote it. ``--rho`` sets a chain's grain density where the run's (RAMSES ``sgrain``) differs from
@@ -27,7 +28,7 @@ from pathlib import Path
 from pycalima import _paths
 from pycalima._provenance import provenance_string
 
-from .exchange import sublimation_gate
+from .exchange import _AMU, formula_unit_kelvin, sublimation_gate
 from .materials import ELEMENT_AMU, ESMERIAN26, ESMERIAN26_PROXY, ESMERIAN26_T, get_material
 
 
@@ -64,8 +65,14 @@ def chain_lines(material: str, rho=None) -> list:
     lines += [f"{_f(c.A10)} {_f(c.B10_K)} {_f(c.mass_amu)} {int(c.units_per_molecule)} {_f(c.alpha0)} "
               f"{_f(c.alpha_T_K)}" for c in vap.channels]
     lines += [f"gd89 {_f(gd.P0_cm2s)} {_f(gd.B_K)} {_f(gd.alpha_gd89)} {_f(gd.theta)} {_f(gd.unit_mass_amu)}",
-              f"gate {_f(sublimation_gate(vap))}"]
+              f"gate {_f(_gate(vap, g, mat.rho if rho is None else rho))}"]
     return lines
+
+
+def _gate(vap, g, rho):
+    """The sublimation gate of the law's E per formula unit (``CellLaw``: V_F = m_F / rho, theta_F)."""
+    V_F = g.unit_mass_amu * _AMU / float(rho)
+    return sublimation_gate(vap, V=V_F, theta=formula_unit_kelvin(vap, V_F))
 
 
 def write_chain(material: str, path, rho=None) -> Path:

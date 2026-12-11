@@ -328,6 +328,44 @@ def test_lebourlot12_is_ramses_k0_acc_form_at_the_area_node():
     assert law.key == "Fe"                                           # the flux rule over the element totals
 
 
+def test_the_sublimation_per_formula_unit_balances_silicate_at_its_saturation():
+    """The user's decision of 2026-12-10 (review P5): E = V_F J exp(theta_F N_F^-1/3 / T_d), each evaporated unit taking
+    one formula unit V_F, theta_F = theta (V_F / V_u)^(2/3). Above T_hi the balance n_k G_k = E is then the vapour's
+    flat-surface saturation (dust_sublimation, an independent formula) times the Kelvin factor per formula unit, for
+    silicate with its key Si (one per vapour unit Mg2SiO4) as for carbon; per vapour unit it was V_u / V_F = 0.817 of
+    it for silicate. The Kelvin term is 2 V_F sigma / (k a), so theta_F N_F^-1/3 = (V_F / V_u) theta N_u^-1/3."""
+    from pycalima.gsd.exchange import formula_unit_kelvin
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.gsd.materials import ELEMENT_AMU
+    from pycalima.models.dust_radiation import dust_sublimation as ds
+
+    for name, T, gas in (("silicate", 1500.0, {"O": 1e9, "Mg": 1e8, "Si": 1.0, "Fe": 1e8}),
+                         ("themis_ac", 2300.0, {"C": 1.0})):
+        grid = MassGrid.from_radii(3e-6, 3e-5, 8.0, 3.3 if name == "silicate" else 1.6)
+        a = grid.a_centres
+        N = np.exp(-np.log(a / 1e-5) ** 2 / (2 * 0.1 ** 2))
+        M = N * np.sqrt(grid.m_edges[:-1] * grid.m_edges[1:])
+        law, grid, N, M = _law(name, n_H=1e10, T=T, T_d=T, grid=grid, N=N, M=M, gas=gas)
+        assert law.key == ("Si" if name == "silicate" else "C") and not law.gated
+        vap = law.vapour
+        V_u = vap.unit_volume_cm3
+        assert law.theta_F == pytest.approx(vap.theta * (law.V_F / V_u) ** (2 / 3), rel=1e-15)
+        assert law.theta_F == formula_unit_kelvin(vap, law.V_F)
+        for r in (3e-6, 1e-5, 3e-5, 1e-3):
+            n_bal = float(law.E(r) / law.G(r))
+            # the vapour's saturation per unit V_u (its Kelvin term; GD89's microcanonical factor removed), made flat
+            kel_u = math.exp(vap.theta * max(4 / 3 * math.pi * r ** 3 / V_u, 1.0) ** (-1 / 3) / T)
+            flat = float(ds.saturated_key_density(vap, r, T, T) / ds.correction_factor(vap, r, T)) / kel_u
+            kel_F = math.exp(law.theta_F * max(4 / 3 * math.pi * r ** 3 / law.V_F, 1.0) ** (-1 / 3) / T)
+            # (the law's arrival speed takes ELEMENT_AMU's key mass, dust_sublimation the vapour's key_mass_amu:
+            # 28.0855 and 28.086 for Si)
+            assert n_bal == pytest.approx(flat * kel_F * math.sqrt(ELEMENT_AMU[law.key] / vap.key_mass_amu), rel=1e-12)
+        if name == "silicate":
+            assert V_u / law.V_F == pytest.approx(0.8169, abs=1e-4)      # the old law's balance, now 1
+        else:
+            assert law.V_F == pytest.approx(V_u, rel=1e-12)              # carbon: unchanged
+
+
 def test_the_sublimation_gate_is_exact_to_its_tolerance():
     """At the gate a 1 nm grain sublimates by 1 nm in 10 Gyr. Just below it the law skips sublimation, and the
     ungated rate of every grain >= 1 nm is within that bound; an exchange step over 1 Gyr then differs from the
@@ -337,7 +375,8 @@ def test_the_sublimation_gate_is_exact_to_its_tolerance():
 
     for name, rho in (("silicate", 3.3), ("themis_ac", 1.6)):
         law, grid, N, M = _law(name)
-        Tg = sublimation_gate(law.vapour)
+        Tg = sublimation_gate(law.vapour, V=law.V_F, theta=law.theta_F)      # the law's (per formula unit)
+        assert Tg == law.T_gate
         law.gated, law.T_d[:] = False, Tg
         assert float(law.E(GATE_RADIUS)) * GATE_TIME / GATE_RADIUS == pytest.approx(1.0, rel=1e-9)
         below, *_ = _law(name, T_d=Tg * (1.0 - 1e-9))
@@ -536,11 +575,11 @@ def test_a_silicate_box_relaxes_to_the_saturated_key_density(law_name):
         for e in pg:
             gas[e] += res.d_gas[e]
             assert abs(gas[e] + (M.sum() + over) * pg[e] - tot0[e]) <= 1e-14 * tot0[e]
-    # the gas sits at the saturated density of the grains present (their Kelvin terms spread it by ~1 % over
-    # 30-300 nm) and no longer moves
+    # the gas sits at the saturated density of the grains present (their Kelvin terms spread it by a few % over
+    # 60-160 nm: 2 V_F sigma / (k a) per formula unit, since 2026-12-10) and no longer moves
     filled = grid.a_centres[N > 1e-6 * N.max()]
     assert sat(filled[-1]) * (1 - 1e-3) <= gas["Si"] <= sat(filled[0]) * (1 + 1e-3)
-    assert gas["Si"] == pytest.approx(n_sat, rel=1e-2)
+    assert gas["Si"] == pytest.approx(n_sat, rel=5e-2)
     assert abs(res.d_gas["Si"]) < 1e-3 * gas["Si"]                    # (slow Ostwald ripening remains)
     assert (tot0["Fe"] - gas["Fe"]) == pytest.approx(tot0["Si"] - gas["Si"], rel=1e-9)
 
@@ -807,7 +846,7 @@ def test_the_exchange_constants_file_round_trips_under_1_kB(tmp_path):
     """gsd_exchange_Chain_NN.dat per chain, in the given order: under 1 kB, with the pyCALIMA commit in its header,
     and every constant read back equal to the law's."""
     from pycalima._provenance import get_provenance
-    from pycalima.gsd.exchange import sublimation_gate
+    from pycalima.gsd.exchange import formula_unit_kelvin, sublimation_gate
     from pycalima.gsd.export_exchange import export
     from pycalima.gsd.materials import ESMERIAN26, ELEMENT_AMU, get_material
 
@@ -837,7 +876,8 @@ def test_the_exchange_constants_file_round_trips_under_1_kB(tmp_path):
             assert list(map(float, next(it))) == [c.A10, c.B10_K, c.mass_amu, c.units_per_molecule, c.alpha0,
                                                   c.alpha_T_K]
         assert list(map(float, next(it)[1:])) == [gd.P0_cm2s, gd.B_K, gd.alpha_gd89, gd.theta, gd.unit_mass_amu]
-        assert float(next(it)[1]) == sublimation_gate(vap)
+        V_F = g.unit_mass_amu * AMU / mat.rho                             # the law's gate: per formula unit
+        assert float(next(it)[1]) == sublimation_gate(vap, V=V_F, theta=formula_unit_kelvin(vap, V_F))
 
 
 def test_the_exchange_constants_file_takes_a_density_override(tmp_path):
@@ -847,7 +887,7 @@ def test_the_exchange_constants_file_takes_a_density_override(tmp_path):
     density per material, each > 0."""
     from dataclasses import replace
 
-    from pycalima.gsd.exchange import sublimation_gate
+    from pycalima.gsd.exchange import formula_unit_kelvin, sublimation_gate
     from pycalima.gsd.export_exchange import export, main
     from pycalima.gsd.materials import get_material
 
@@ -868,7 +908,8 @@ def test_the_exchange_constants_file_takes_a_density_override(tmp_path):
         row = {line.split()[0]: line.split("#")[0].split() for line in lines if line.startswith(dens[2:])}
         assert float(row["vapour"][3]) == vap.theta
         assert float(row["gd89"][4]) == gd.theta
-        assert float(row["gate"][1]) == sublimation_gate(vap)
+        V_F = mat.growth.unit_mass_amu * AMU / rho
+        assert float(row["gate"][1]) == sublimation_gate(vap, V=V_F, theta=formula_unit_kelvin(vap, V_F))
         theta0 = mat.sublimation_model(mat.growth.vapour).theta
         assert vap.theta == pytest.approx(theta0 * (mat.rho / rho) ** (2.0 / 3.0), rel=1e-12)
     # themis_ac at 2.2 instead of its 1.6 (the review's case): theta ~14214 K, not 17576; the gate ~1127 K, not 1113
