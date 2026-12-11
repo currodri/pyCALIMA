@@ -55,6 +55,7 @@ from .exchange import GrowthOptions, StepRejected
 from .grid import MassGrid
 
 C_CGS = 2.99792458e10                # [cm/s], the photon rates' default speed of light (``CellInputs.c_red``)
+SMALL_NP = 1e-50                     # [cm^-3]: a photon group at or below this is empty (RAMSES's dinfo%smallNp; F22)
 X_TRACE = 1e-6                       # dUU's trace floor in units of the element mass (RAMSES dust_commons x_trace)
 
 #: the processes ``update`` knows; ``Options.processes`` switches them
@@ -214,7 +215,9 @@ class CellInputs:
       optics' absorption; RAMSES-RT's reduced c, its local_c). None: c.
     - ``T_cmb`` [K]: the CMB temperature, 2.725/aexp (RAMSES's DustChemistryInfo%T_cmb, set by RTZ). The grains absorb
       its power, their emission at T_cmb per gram (``optics.cmb_power``: Kirchhoff, T^(4+beta) below the lowest node),
-      in the dust temperature (review P1, 2026-12-09). None: no CMB."""
+      in the dust temperature (review P1, 2026-12-09). None: no CMB.
+
+    A cell without photons (``photon_free``: no RT photons and no UV background) has no photoprocess (F22)."""
 
     T: float
     n_H: float
@@ -236,6 +239,16 @@ class CellInputs:
     x_ion: float | None = None
     c_red: float | None = None
     T_cmb: float | None = 2.725
+
+    @property
+    def photon_free(self) -> bool:
+        """F22 (the user's decision of 2026-12-10): no RT photons (``photons`` None, or every N_g at or below
+        ``SMALL_NP``) and no UV background (``G0_bg`` <= 0). Such a cell has no photoprocess (``precool``): its charge
+        is collisional only (the solve with no photons: no photoemission, Gamma = 0), the explosion samples take no
+        photons, the covalent bins' band gaps no UV (no photo-dehydrogenation) and the bare fraction no
+        photodesorption (``bare_fraction``). The dust temperature keeps the CMB and the groups' absorbed power."""
+        no_rt = self.photons is None or bool(np.all(np.asarray(self.photons.N, float) <= SMALL_NP))
+        return no_rt and float(self.G0_bg) <= 0.0
 
     @property
     def c_photons(self) -> float:
@@ -361,7 +374,10 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
     gsd_growth): an ion that hits a grain sticks or recombines, never both (review P3, 2026-12-09), so the grain
     recombination of an ion whose element a composition's grains take up is scaled, on its grain bins, by the release
     fraction 1 - alpha s (``exchange.growth_stick`` at each bin's T_d and bare fraction; the molecular bins and the
-    other ions unscaled). The law 'gd89' (mirror-only) and compositions without growth data are left unscaled."""
+    other ions unscaled). The law 'gd89' (mirror-only) and compositions without growth data are left unscaled.
+
+    A cell without photons (``CellInputs.photon_free``, F22) has no photoprocess: the charge and the explosion samples
+    take no photons, the band gaps no UV and the bare fraction no photodesorption."""
     from .charging import PhotonGroups
     from .closures import area_node
 
@@ -377,6 +393,8 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
             if ph is None:
                 L0, L1 = c.charging.L0, c.charging.L1
                 ph = PhotonGroups(L0, L1, np.zeros(L0.size), np.sqrt(L0 * L1))
+            elif inputs.photon_free:
+                ph = PhotonGroups(ph.L0, ph.L1, np.zeros(np.asarray(ph.L0).size), ph.egy)
             gaps = None
             if gap is not None and c.charging.gap_bins.size:
                 if not np.array_equal(c.charging.gap_bins, c.optics.gap_bins):
@@ -449,12 +467,14 @@ def bare_fraction(c, inputs, t_d):
     """The ice-free fraction of each bin's grain surface [0-1], for the exchange's ice factor. Until the effective ice
     model (Phase 2b, I2) replaces this hook it is the Hollenbach+09 coverage of RAMSES's routine
     (``exchange.bare_fraction_h09``) at each bin's T_d, from the gas O not in CO, the gas temperature and the local
-    field (``CellInputs.G0``, else ``G0_bg``). Without O in ``gas`` there is no ice (f_bare = 1)."""
+    field (``CellInputs.G0``, else ``G0_bg``). Without O in ``gas`` there is no ice (f_bare = 1). A cell without
+    photons (``CellInputs.photon_free``, F22) has no photodesorption: no ice-free surface below 100 K."""
     from .exchange import bare_fraction_h09
 
     n_O = max(float(inputs.gas.get("O", 0.0)) - float(inputs.n_CO or 0.0), 0.0)
     G0 = inputs.G0_bg if inputs.G0 is None else inputs.G0
-    return np.asarray(bare_fraction_h09(n_O, float(inputs.T), float(G0), np.asarray(t_d, float)), float)
+    return np.asarray(bare_fraction_h09(n_O, float(inputs.T), float(G0), np.asarray(t_d, float),
+                                        dark=inputs.photon_free), float)
 
 
 K_EXPLODE_MIN = 1e-20     # [s^-1]: an explosion rate below this (once per 3 Gyr) is negligible (``_explosion_samples``)
@@ -875,7 +895,9 @@ def _optics_parts(c, inputs):
     if po.gap is not None:
         if c.hydrogen is None or len(c.hydrogen) != po.gap_bins.size:
             raise ValueError("a composition with covalent bins needs their BinHydrogen (Composition.hydrogen)")
-        uv = po.uv_photons(s, inputs.photons, inputs.G0_bg, inputs.c_photons) * _M_CARBON   # photons per C per s
+        # (F22: a cell without photons has no UV, so no photo-dehydrogenation)
+        uv = po.uv_photons(s, None if inputs.photon_free else inputs.photons, inputs.G0_bg,
+                           inputs.c_photons) * _M_CARBON   # photons per C per s
         kh = k_h(inputs.n_H if inputs.n_HI is None else inputs.n_HI, inputs.T)
         gap = np.array([equilibrium_gap(bh, Y_CH * np.interp(bh.e_grid, po.gap_nodes, uv[j]), kh)[1]
                         for j, bh in enumerate(c.hydrogen)])

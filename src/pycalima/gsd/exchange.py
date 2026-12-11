@@ -506,7 +506,7 @@ def growth_stick(material, opt: GrowthOptions, T_gas, T_d, f_bare) -> dict:
     return {e: np.full(T_d.shape, s_lb) * s for e in g.elements}
 
 
-def bare_fraction_h09(n_O, T, G0, T_d):
+def bare_fraction_h09(n_O, T, G0, T_d, dark=False):
     """The ice-free fraction of the grain surface, until the effective ice model replaces it (the ``f_bare`` hook of
     ``cell.precool``).
 
@@ -514,8 +514,17 @@ def bare_fraction_h09(n_O, T, G0, T_d):
     f_s = n_O v_O / (G0 F0 Y), with Y = 3e-3 and F0 = 1e8 cm^-2 s^-1 (G0 the local field in Habing units). RAMSES's
     ``Hollenbach2009_icemodel`` takes N = f_s / 0.5 monolayers (the mantle half H2O), the bare fraction exp(-N) and no
     ice at T_d >= 100 K. This is that routine without its 0.1 floor, which has no source (decided 2026-11-28,
-    lit/REPORT.md L5). Per value of T_d [K]; n_O [cm^-3] is the O available in the gas, T [K] the gas temperature."""
+    lit/REPORT.md L5). Per value of T_d [K]; n_O [cm^-3] is the O available in the gas, T [K] the gas temperature.
+
+    ``dark``: a cell without photons (F22, the user's decision of 2026-12-10; ``cell.CellInputs.photon_free``) has no
+    photodesorption, so no ice-free surface below 100 K where there is O to freeze out (0; the G0 floor 1e-5 is not
+    applied; without O, 1 as without dark). H09 is an equilibrium
+    coverage: without photodesorption it puts a full mantle even where the freeze-out would take longer than a Hubble
+    time (low-density gas before reionisation), a known limit of this ice default, kept until process 9 (the effective
+    ice model). RAMSES: gsd_bare_fraction(..., dark)."""
     T_d = np.asarray(T_d, float)
+    if dark and n_O > 0.0:
+        return np.where(T_d >= H09_T_ICE, 1.0, 0.0)
     N = H09_LAYERS * n_O * (H09_V_O * math.sqrt(T)) / (max(G0, 1e-5) * H09_F0_Y)
     return np.where(T_d >= H09_T_ICE, 1.0, math.exp(-N))
 

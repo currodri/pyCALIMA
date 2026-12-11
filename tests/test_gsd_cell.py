@@ -662,3 +662,48 @@ def test_sticking_plus_release_is_the_capture_rate(silicate_charging):
         rest = (1.0 - als) * (C - C_rec[:, j])                 # neither stick nor recombine
         np.testing.assert_allclose(S + R[:, j] + rest, C, rtol=1e-12)
         assert np.all(R[:, j] < C_rec[:, j]) and np.all(als > 0.0)
+
+
+def test_a_cell_without_photons_has_no_photoprocess(silicate_charging):
+    """F22 (the user's decision of 2026-12-10): no RT photons (every N_g <= SMALL_NP) and no UV background. The charge is
+    the collisional one (the solve with no photons: Gamma = 0, the same charge as photons=None), the explosion samples
+    are those of no photons, and the bare fraction has no photodesorption (0 below 100 K, 1 above). With a UV background
+    or photons above SMALL_NP the cell is not F22 and keeps the bare fraction's G0 floor."""
+    import dataclasses
+
+    from pycalima.gsd.cell import SMALL_NP, CellInputs, precool
+
+    grid, ch = silicate_charging
+    ph = _isrf_photons(ch.L0, ch.L1)
+    trace = dataclasses.replace(ph, N=np.full(ph.N.size, SMALL_NP))
+    above = dataclasses.replace(ph, N=np.full(ph.N.size, 1e-40))
+    kw = dict(T=50.0, n_H=10.0, n_e=1e-3, gas={"Si": 1e-5, "O": 3e-3}, T_d=15.0)
+    assert CellInputs(**kw).photon_free and CellInputs(**kw, photons=trace).photon_free
+    assert not CellInputs(**kw, photons=above).photon_free
+    assert not CellInputs(**kw, photons=trace, G0_bg=1.0).photon_free
+    c = _silicate_composition(grid, ch, 10.0)
+    p0 = precool([c], CellInputs(**kw))
+    p1 = precool([c], CellInputs(**kw, photons=trace, G0=1e-50))
+    np.testing.assert_array_equal(p1.states[0].Zmean, p0.states[0].Zmean)
+    np.testing.assert_array_equal(p1.heating[0], 0.0)
+    np.testing.assert_array_equal(p1.explosion[0].a, p0.explosion[0].a)
+    np.testing.assert_array_equal(p1.explosion[0].k, p0.explosion[0].k)
+    assert np.all(p1.cooling[0] > 0.0) and np.all(p1.states[0].Zmean < 0.0)
+    # the bare fraction: no photodesorption in the F22 cell (the G0 floor 1e-5 gives exp(-N) > 0 here)
+    np.testing.assert_array_equal(p1.f_bare[0], 0.0)
+    pb = precool([c], CellInputs(**kw, photons=trace, G0_bg=1e-6))
+    assert np.all(pb.f_bare[0] > 0.0) and np.all(pb.f_bare[0] < 1.0)
+
+
+def test_the_bare_fraction_without_photons_is_ice_below_100_k():
+    """bare_fraction_h09(dark=True), F22: no photodesorption, so 0 below T_ice = 100 K and 1 at or above it, whatever
+    G0 (1 without O: nothing freezes out); dark=False is unchanged (the floor G0 = 1e-5)."""
+    from pycalima.gsd.exchange import bare_fraction_h09
+
+    Td = np.array([10.0, 50.0, 99.9, 100.0, 300.0])
+    for G0 in (0.0, 1e-8, 1.7):
+        np.testing.assert_array_equal(bare_fraction_h09(1e-4, 100.0, G0, Td, dark=True), [0, 0, 0, 1, 1])
+    np.testing.assert_array_equal(bare_fraction_h09(0.0, 100.0, 0.0, Td, dark=True), 1.0)    # no O: no ice
+    f = bare_fraction_h09(1e-4, 100.0, 0.0, Td)
+    np.testing.assert_array_equal(f, bare_fraction_h09(1e-4, 100.0, 1e-5, Td))
+    assert np.all((f[:3] > 0.0) & (f[:3] < 1.0)) and np.all(f[3:] == 1.0)
