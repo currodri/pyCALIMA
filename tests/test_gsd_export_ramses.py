@@ -27,6 +27,40 @@ def test_chain_radii_share_the_bin_edges():
     assert np.all(np.diff(r) > 0)
 
 
+def test_the_radii_per_bin_default_to_3_and_a_chain_can_carry_its_own():
+    """The user's decision of 2026-12-10: 3 radii per bin by default (AreaNodeCharging, Chain, --radii); a chain's
+    fourth field material:rho:edges:r (one count, or r1/r2/... per bin) overrides --radii for that chain, so the
+    silicate s14 grid goes at 2 and the carbon7 grain bins at 3 in one export."""
+    import inspect
+
+    from pycalima.gsd import export_ramses as ex
+    from pycalima.gsd.charging import AreaNodeCharging
+
+    assert inspect.signature(AreaNodeCharging).parameters["radii_per_bin"].default == 3
+    assert ex.Chain("silicate", 3.3, np.array([1e-7, 1e-6])).radii_per_bin == 3
+    ch, own = ex._parse_chain("silicate:3.3:1e-7,1e-6,1e-5:2")
+    assert own == [2] and ch.counts().tolist() == [2, 2]
+    ch, own = ex._parse_chain("graphite:2.2:1e-7,1e-6,1e-5:3/4")
+    assert own == [3, 4] and ch.counts().tolist() == [3, 4]
+    ch, own = ex._parse_chain("graphite:2.2:1e-7,1e-6,1e-5")
+    assert own is None and ch.counts().tolist() == [3, 3]
+    with pytest.raises(ValueError):
+        ex._parse_chain("graphite:2.2:1e-7,1e-6,1e-5:3/4/5")
+    seen = {}
+
+    def fake_export(out, chains, *args, **kw):
+        seen["counts"] = [c.counts().tolist() for c in chains]
+        return []
+
+    import unittest.mock as um
+    with um.patch.object(ex, "export", fake_export):
+        ex.main(["out", "--chain", "silicate:3.3:1e-7,1e-6,1e-5:2", "--chain", "graphite:2.2:1e-7,1e-6,1e-5"])
+        assert seen["counts"] == [[2, 2], [3, 3]]
+        ex.main(["out", "--chain", "silicate:3.3:1e-7,1e-6,1e-5:2", "--chain", "graphite:2.2:1e-7,1e-6,1e-5",
+                 "--radii", "4,5"])
+        assert seen["counts"] == [[2, 2], [4, 5]]
+
+
 def test_mie_per_gram_is_the_single_grain_cross_section_over_its_mass():
     from pycalima.gsd.export_ramses import mie_per_gram
 

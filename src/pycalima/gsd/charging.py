@@ -341,7 +341,9 @@ class AreaNodeCharging:
     """One charge solve per bin at its area node, the grain-rate method of RAMSES (decided 2026-11-18).
 
     Each bin's tables are built at ``radii_per_bin`` radii, spaced geometrically from the bin's lower edge to its
-    upper edge and cached on disk. One count applies to every bin, or a list gives one per bin.
+    upper edge and cached on disk. One count applies to every bin, or a list gives one per bin. The default is 3 (the
+    user's decision of 2026-12-10; it was 5): the silicate s14 grid is exported at 2, the carbon7 grain bins at 3
+    (``export_ramses``).
 
     Per cell, each bin's table at its area node a* (``closures.area_node``) is blended from the two bracketing radii
     (``blend_table``) and solved once, with LG5 by default as in ``ChargingModel``. A bin's area-like rates are its
@@ -364,7 +366,7 @@ class AreaNodeCharging:
     refined by the fit for the wide bins that carry more than ``rt_group_charging.RECOMB_IMPORTANT`` of the cell's
     rate of some ion (``rt_group_charging.solve_cell``'s gate, the bins weighted by w)."""
 
-    def __init__(self, material, grid, radii_per_bin=5, groups=AGN_GROUPS, cache=True, lattice=True, method=None,
+    def __init__(self, material, grid, radii_per_bin=3, groups=AGN_GROUPS, cache=True, lattice=True, method=None,
                  gap_bins=(), gap_nodes=ACX_GAP_NODES, u_grid=None, wide="gh3"):
         counts = np.broadcast_to(np.asarray(radii_per_bin, int), (grid.n_bins,))
         if np.any(counts < 2):

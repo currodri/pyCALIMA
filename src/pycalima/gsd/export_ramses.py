@@ -23,7 +23,14 @@ density). For chain NN (in the run's order, from 01) and its bins, numbered as R
 - ``VERSION_gsd_p5.txt``: the code, its commit, the chains, the radii.
 
     python -m pycalima.gsd.export_ramses OUTDIR --chain graphite:2.2:4e-7,3e-6,1e-4 --chain silicate:3.3:1e-7,2e-6,1e-4
-        [--radii 5 | --radii 5,9 (per bin)] [--u-grid ramses|default] [--n-pseudo 5] [--n-nodes 64]
+        [--radii 3 | --radii 3,5 (per bin)] [--u-grid ramses|default] [--n-pseudo 5] [--n-nodes 64]
+
+The radii per bin: 3 by default (``--radii``, ``Chain.radii_per_bin``; it was 5 until the user's decision of
+2026-12-10). A chain can carry its own as a fourth field, ``material:rho:edges:r`` (one count for its bins, or
+``r1/r2/...`` one per bin), which overrides ``--radii`` for that chain. The decided set: the silicate s14 grid at 2
+and the carbon7 grain bins at 3 (CALIMA_GSD_dev studies/ramses_p5_20261130, the table check of run 6: s14 at r = 2
+within 0.62 of the rule, carbon7 at r = 2 failing it at 1.21), e.g. ``--chain silicate:3.3:<s14 edges>:2 --chain
+graphite:2.2:<carbon7 edges>:3``. RAMSES infers each bin's count from the radius tables, so the chains may differ.
 
 The groups are RAMSES's 8 (``rt_group_charging.DEFAULT_GROUP_L0/L1``) unless ``--groups`` gives a JSON pair.
 """
@@ -51,7 +58,7 @@ class Chain:
     material: str
     rho: float
     a_edges: np.ndarray
-    radii_per_bin: object = 5
+    radii_per_bin: object = 3
 
     def grid(self):
         from .grid import MassGrid
@@ -206,8 +213,20 @@ def export(out, chains, groups=None, u_grid=None, n=5, n_nodes=64, cache=True):
 
 
 def _parse_chain(text):
-    mat, rho, edges = text.split(":")
-    return Chain(mat, float(rho), np.array([float(x) for x in edges.split(",")]))
+    """'material:rho:edges' or 'material:rho:edges:r' (r one count, or r1/r2/... per bin) -> (Chain, its own radii
+    per bin or None)."""
+    parts = text.split(":")
+    if len(parts) not in (3, 4):
+        raise ValueError(f"a chain is material:rho:edges[:r], got {text!r}")
+    ch = Chain(parts[0], float(parts[1]), np.array([float(x) for x in parts[2].split(",")]))
+    own = None
+    if len(parts) == 4:
+        own = [int(x) for x in parts[3].split("/")]
+        nb = ch.a_edges.size - 1
+        if len(own) not in (1, nb):
+            raise ValueError(f"chain {text!r}: {len(own)} radii counts for {nb} bins")
+        ch.radii_per_bin = own[0] if len(own) == 1 else own
+    return ch, own
 
 
 def main(argv=None):
@@ -215,23 +234,29 @@ def main(argv=None):
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("out")
-    ap.add_argument("--chain", action="append", required=True, help="material:rho:a_edge0,a_edge1,... [cm]")
-    ap.add_argument("--radii", default="5", help="radii per bin: one count, or a comma list per bin of every chain")
+    ap.add_argument("--chain", action="append", required=True,
+                    help="material:rho:a_edge0,a_edge1,... [cm][:r] (r: this chain's radii per bin, or r1/r2/... per bin)")
+    ap.add_argument("--radii", default="3", help="radii per bin of the chains without their own: one count, or a comma "
+                    "list per bin of those chains")
     ap.add_argument("--u-grid", choices=("ramses", "default"), default="ramses")
     ap.add_argument("--groups", default=None, help="JSON [L0, L1] [eV]")
     ap.add_argument("--n-pseudo", type=int, default=5)
     ap.add_argument("--n-nodes", type=int, default=64)
     a = ap.parse_args(argv)
-    chains = [_parse_chain(c) for c in a.chain]
+    parsed = [_parse_chain(c) for c in a.chain]
+    chains = [ch for ch, _ in parsed]
+    rest = [ch for ch, own in parsed if own is None]
     counts = [int(x) for x in a.radii.split(",")]
     if len(counts) > 1:
+        if len(counts) != sum(ch.a_edges.size - 1 for ch in rest):
+            raise ValueError("--radii as a list needs one count per bin of the chains without their own")
         k = 0
-        for ch in chains:
+        for ch in rest:
             nb = ch.a_edges.size - 1
             ch.radii_per_bin = counts[k:k + nb]
             k += nb
     else:
-        for ch in chains:
+        for ch in rest:
             ch.radii_per_bin = counts[0]
     groups = None if a.groups is None else tuple(json.loads(a.groups))
     files = export(a.out, chains, groups, RAMSES_U_GRID if a.u_grid == "ramses" else U_GRID, a.n_pseudo, a.n_nodes)
