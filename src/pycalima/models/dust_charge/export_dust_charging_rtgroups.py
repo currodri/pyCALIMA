@@ -9,10 +9,10 @@ The group edges must match the RAMSES ``groupL0``/``groupL1`` namelist (RAMSES
 checks them against the file header). Set them in the configuration under
 ``export_parameters.dust_charging_rtgroups`` or with ``--group-L0/--group-L1``.
 
-The keV electrons' sticking (``electron_sticking``: config key or ``--electron-sticking``, default
-``wdb06_yields.ELECTRON_STICKING``): "ds79" writes format 5, whose ``stick_n`` and ``stick_e`` rows a RAMSES reader
-of format <= 4 does not read (it would charge with WD01's sticking at every energy); "wd01" writes the tables of
-before (format 3).
+The electrons' sticking with impact energy (``electron_sticking``: config key or ``--electron-sticking``, default
+``wdb06_yields.ELECTRON_STICKING``): "smooth" or "step" writes format 5, whose ``stick_n`` and ``stick_e`` rows a
+RAMSES reader of format <= 4 does not read (it would charge with WD01's sticking at every energy); "wd01" writes the
+tables of before (format 3).
 """
 import argparse
 
@@ -70,6 +70,6 @@ if __name__ == '__main__':
     ap.add_argument('--group-L1', type=float, nargs='+', default=None, help='group upper edges [eV]')
     ap.add_argument('--output-dir', default=None, help='default: <model_data>/dust_charging_rtgroups_data')
     ap.add_argument('--electron-sticking', choices=wy.ELECTRON_STICKINGS, default=None,
-                    help='the keV electrons\' sticking (default: the config\'s, else ds79)')
+                    help='the electrons\' sticking with impact energy (default: the config\'s, else smooth)')
     args = ap.parse_args()
     main(args.config, args.group_L0, args.group_L1, args.output_dir, args.electron_sticking)

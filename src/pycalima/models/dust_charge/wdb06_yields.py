@@ -962,10 +962,21 @@ def electron_transmission(Zs, a, T, material):
     return P_tr, f_cool
 
 
-#: the sticking of impinging gas electrons: "ds79", WD01's low-energy sticking below the escape-length break and
-#: DS79's above it (``electron_sticking``); "wd01", WD01's at every energy (pyCALIMA before 2026-12-09)
-ELECTRON_STICKING = "ds79"
-ELECTRON_STICKINGS = ("ds79", "wd01")
+#: the sticking of impinging gas electrons (``electron_sticking``): "smooth" (the default), the electron's reflection
+#: at the surface and its passage through the grain as functions of its impact energy, from WD01's low-energy sticking
+#: to DS79's keV sticking with no step (``smooth_sticking_at``); "step", WD01's low-energy sticking below the
+#: escape-length break and DS79's above it (pyCALIMA 2026-12-09); "wd01", WD01's at every energy (pyCALIMA before)
+ELECTRON_STICKING = "smooth"
+ELECTRON_STICKINGS = ("smooth", "step", "wd01")
+
+#: the smooth sticking's reflection (CALIMA_GSD_dev studies/kev_sticking_lit_20261210 sec. 7, kev_sticking_smooth_
+#: 20261210): WD01's elastic reflection p_es of a low-energy electron; eta, the backscatter coefficient of primaries
+#: above ~100 eV for isotropic incidence (carbon 0.16-0.21 at 0.1-20 keV; Al, as a proxy for silicate, 0.25-0.28:
+#: cosine-weighted averages of measured angular data; the a-C materials take graphite's); E_r [eV], the energy over
+#: which the elastic reflection gives way to it (the literature places it at 10-70 eV)
+STICKING_P_ES = 0.5
+STICKING_ETA = {"graphite": 0.17, "silicate": 0.28}
+STICKING_E_R = 30.0
 
 
 def sticking_break(material):
@@ -975,33 +986,165 @@ def sticking_break(material):
     return float(_material(material)["le_break"])
 
 
-def electron_sticking(Zs, a, T, material, s_low):
+def smooth_sticking_at(E, Z, a, material, E_r=None, l_low=None):
+    """(s, e): the chance that a gas electron reaching a grain of charge Z with impact energy E [eV] stays on it, and
+    the energy [eV] it removes from the gas, in the "smooth" sticking (``electron_sticking``). E and Z broadcast;
+    E >= L = max(eU, 0), U = Z e / a.
+
+    The electron passes through the grain and escapes with P = Q(n, x/l), Q the regularised upper incomplete gamma
+    function. Its path to the energy it needs to escape, R(E) - R(L) (R: DS79's range, eq. 11, as
+    ``penetration_energy``), is taken as n = max(1, (R(E) - R(L))/l) exponential steps of mean l, the material's
+    low-energy step length ``l_low`` (default WD01's l_e = 10 A), against the chord x = a (1 + (1 - 1/n)/3). At n = 1
+    (for L = 0 and l = 10 A: below WDB06's escape-length break) this is WD01's exp(-a/l_e); for n >> 1 it is DS79's
+    transmission (escape if R(E) > 4a/3 + R(L), i.e. E > E_c of ``electron_transmission``), its edge spread over
+    ~E_c / sqrt(n). It removes E - E_2, with R(E_2) = R(E) - j l and j = y Q(n - 1, y) / Q(n, y) (y = x/l), the
+    mean number of steps of those that pass: E_2 = E at n = 1, DS79's E_2 for n >> 1. One that does not escape
+    this way is captured, unless, if it does not pass (1 - P), it comes back out of the surface it entered:
+
+    - reflected elastically with p_el = p_es g, g = exp(-(E/E_r)^2) (``STICKING_P_ES``, ``STICKING_E_R``): it keeps
+      E and escapes, removing nothing;
+    - backscattered after losses with p_in = eta (1 - g) (``STICKING_ETA``, a bulk coefficient, which the factor
+      1 - P scales down for grains thin to the electron): it escapes if it lost less than its energy at infinity,
+      E - eU. With losses uniform on [0, E] that is a fraction F = min(1, (E - eU)/E), which removes (E - eU)/2 on
+      average (E/2 if eU <= 0); the rest fall back and are captured.
+
+    So s = (1 - P)(1 - p_el - p_in F), and the captured electrons remove E - eU. Where no barrier holds the
+    backscattered electrons (eU <= 0, or E - eU >> eU: F = 1) this is (1 - p_ref)(1 - P), p_ref = p_el + p_in =
+    eta + (p_es - eta) g. As E -> 0, s is (1 - p_es)(1 - exp(-a/l)): WD01's sticking for Z > 0 (DustEM's for cm20
+    with its ``cm20_sticking_length``); with eta = 0 and n >> 1 it is DS79's 1 - transmission."""
+    from scipy.special import gammaincc
+
+    E = np.asarray(E, dtype=float)
+    Z = np.asarray(Z, dtype=float)
+    E_r = STICKING_E_R if E_r is None else float(E_r)
+    l_st = L_E_LOW if l_low is None else np.asarray(l_low, dtype=float)
+    eta = STICKING_ETA["silicate" if _label(material) == "silicate" else "graphite"]
+    eU = Z * _e2_over_a(a)
+    L = np.maximum(eU, 0.0)
+    R_keV = 300.0 * ANGSTROM * _ds79(material)["rho_gcm3"] ** -0.85      # R at 1 keV, as penetration_energy
+
+    g = np.exp(-(E / E_r) ** 2)
+    p_el = STICKING_P_ES * g
+    p_in = eta * (1.0 - g)
+    E_inf = E - eU
+    F = np.where(eU > 0, np.clip(E_inf / np.maximum(E, TINY), 0.0, 1.0), 1.0)
+    in_dep = 0.5 * np.minimum(E, E_inf)
+
+    R = R_keV * (E / 1e3) ** 1.5
+    n = np.maximum(1.0, (R - R_keV * (L / 1e3) ** 1.5) / l_st)
+    y = a * (1.0 + (1.0 - 1.0 / n) / 3.0) / l_st
+    y, n = np.broadcast_arrays(y, n)
+    P, Pm = np.array(np.exp(-y)), np.zeros(n.shape)                 # Q(n, y), Q(n - 1, y) at n = 1
+    hi = n > 1.0
+    P[hi], Pm[hi] = gammaincc(n[hi], y[hi]), gammaincc(n[hi] - 1.0, y[hi])
+    j = np.where(P > 0, y * Pm / np.maximum(P, TINY), 0.0)
+    E2 = 1e3 * (np.maximum(R - j * l_st, 0.0) / R_keV) ** (2.0 / 3.0)
+
+    s = (1.0 - P) * (1.0 - p_el - p_in * F)
+    e = P * (E - E2) + (1.0 - P) * ((1.0 - p_el - p_in * F) * E_inf + p_in * F * in_dep)
+    return s, e
+
+
+# Gauss-Legendre nodes for the smooth sticking's average over impact energies
+_GL_T, _GL_W = np.polynomial.legendre.leggauss(6)
+
+
+def _impact_quadrature(L, kT, breaks):
+    """Nodes E [eV] (nZ, nq) and weights over the impact-energy distribution E exp(-E/kT), E > L (a row per L), in
+    electron_transmission's units (they sum to (L + kT)/kT): 6-point Gauss-Legendre on panels of E - L, log-spaced
+    at 5 per decade from 1e-3 min(kT, 1 eV) to 45 kT and split at ``breaks`` (nZ, k) [eV]."""
+    u_lo, u_hi = 1e-3 * min(kT, 1.0), 45.0 * kT
+    base = np.geomspace(u_lo, u_hi, int(np.ceil(5.0 * np.log10(u_hi / u_lo))) + 1)
+    edges = np.sort(np.concatenate([np.zeros((L.size, 1)), np.broadcast_to(base, (L.size, base.size)),
+                                    np.clip(breaks - L[:, None], 0.0, u_hi)], axis=1), axis=1)
+    du = np.diff(edges, axis=1)[..., None]
+    u = edges[:, :-1, None] + 0.5 * du * (1.0 + _GL_T)
+    E = L[:, None, None] + u
+    w = 0.5 * du * _GL_W * E * np.exp(-u / kT) / kT ** 2
+    return E.reshape(L.size, -1), w.reshape(L.size, -1)
+
+
+def electron_sticking(Zs, a, T, material, s_low, model=None, E_r=None, l_low=None):
     """(stick_n, stick_e): the sticking of thermal gas electrons with impact energy, relative to ``s_low``.
 
     WD01's sticking (their eqs. 27-30), (1 - p_es)(1 - exp(-a/l_e)) = 0.5 (1 - exp(-a/l_e)) for Z > 0, is that of a
     low-energy electron: p_es ~ 0.5 is its chance to reflect elastically at the surface, 1 - exp(-a/l_e) its chance
-    to scatter inelastically within l_e = 10 A. An electron reaching the grain with E above the escape-length break
-    E_s (``sticking_break``) goes deeper than l_e before it stops, and sticks unless it passes through the grain:
-    DS79's sticking, 1 minus their transmission (eq. 13), as they take it in hot gas. Here an electron with
-    impact energy E sticks with ``s_low`` (the material's low-energy sticking at Z > 0: WD01's, DustEM's for cm20)
-    for E < E_s and with 1 for E >= E_s, unless it is transmitted (``electron_transmission``: E > E_c); a
-    transmitted electron enters with the same probability and deposits E - E_2. Backscattering of keV electrons
-    (~5-20 % at normal incidence, more at grazing) is neglected, as in DS79.
+    to scatter inelastically within l_e = 10 A. ``s_low`` is the material's low-energy sticking at Z > 0, a scalar or
+    an array over Zs: WD01's, or DustEM's for cm20, 0.5 (1 - exp(-a/l_low)) with ``l_low`` its
+    ``cm20_sticking_length`` ("smooth" only; default WD01's 10 A). ``model`` (default ``ELECTRON_STICKING``):
+
+    - "smooth": an electron with impact energy E sticks with ``smooth_sticking_at`` (reflection falling from p_es
+      to the keV backscatter coefficient over ~E_r, ``E_r`` default ``STICKING_E_R``; passage through the grain from
+      WD01's exp(-a/l_e) to DS79's transmission edge, with the exit barrier eU). It holds every fate of the electron
+      (captured, reflected, backscattered, transmitted), so ``electron_transmission``'s P_tr and f_cool, by which
+      the rates are multiplied, cancel out of the products below.
+    - "step": it sticks with ``s_low`` for E below the escape-length break E_s (``sticking_break``) and with 1 above
+      it, unless it is transmitted (``electron_transmission``: E > E_c), DS79's sticking, 1 minus their
+      transmission (eq. 13); a transmitted electron enters with the same probability and deposits E - E_2.
+      Backscattering is neglected, as in DS79. The capture doubles where eU crosses E_s, which pins grains
+      photo-charged to ~E_s/e at the break.
+    - "wd01": ``s_low`` at every energy (both factors 1).
 
     Over the impact-energy distribution E exp(-E/kT), E > max(0, eU):
 
-    - stick_n: the captured electrons' mean sticking over ``s_low``, so that the capture rate is
+    - stick_n: the captured electrons' sticking over ``s_low``, so that the capture rate is
       arrival x s_e(Z) x (1 - P_tr) x stick_n;
-    - stick_e: the same weighted by the energy each removes from the gas (E - eU captured, E - E_2 transmitted),
-      so that the recombination cooling's f_cool becomes f_cool x stick_e.
+    - stick_e: the same weighted by the energy each removes from the gas (E - eU captured, E - E_2 transmitted,
+      part of its loss backscattered; "step": E - E_2 for every transmitted one), so that the recombination
+      cooling's f_cool becomes f_cool x stick_e.
 
-    Both are 1 where every arriving electron has E < E_s (T <~ 1e5 K and eU < E_s), and tend to 1 / s_low where all
-    have E > E_s (T >~ 1e7 K): twice WD01's capture or more in hot gas. ``s_low`` may be an array over Zs; where
-    it is 0 (Z <= Zmin) both are 1, since the capture is 0 there."""
+    "step": both are 1 where every arriving electron has E < E_s (T <~ 1e5 K and eU < E_s), and tend to 1 / s_low
+    where all have E > E_s (T >~ 1e7 K). "smooth", on neutral and negative grains: stick_n is within 4e-5 of 1 at
+    1e3 K and 4e-3 at 1e4 K (stick_e 1e-4 and 9e-3). On positive grains at 1e4 K both rise with eU (stick_n ~1.02 at
+    3 V, ~1.07 at 7 V, ~1.12 at 10 V), toward 2 = 1/(1 - p_es) on grains charged far above E_r in cold gas. In hot
+    gas they tend to (1 - eta)/s_low on grains that stop the electrons (the reflection falls to eta), and they fall
+    where the grain is thin to the electrons. Where ``s_low`` is 0 (Z <= Zmin) both are 1, since the capture is 0
+    there."""
+    model = ELECTRON_STICKING if model is None else model
+    if model not in ELECTRON_STICKINGS:
+        raise ValueError(f"electron_sticking must be one of {ELECTRON_STICKINGS}")
+    Zs = np.atleast_1d(np.asarray(Zs, dtype=float))
+    if model == "wd01":
+        return np.ones(Zs.shape), np.ones(Zs.shape)
+    if model == "step":
+        return _step_sticking(Zs, a, T, material, s_low)
     from pycalima.models.dust_charge.shared_physics import KB_CGS
 
     kT = KB_CGS * T / EV2ERG
-    Zs = np.atleast_1d(np.asarray(Zs, dtype=float))
+    s_low = np.broadcast_to(np.asarray(s_low, dtype=float), Zs.shape)
+    eU = Zs * _e2_over_a(a)
+    L = np.maximum(eU, 0.0)
+    l_st = np.broadcast_to(np.asarray(L_E_LOW if l_low is None else l_low, dtype=float), Zs.shape)
+    R_k = 300.0 * ANGSTROM * _ds79(material)["rho_gcm3"] ** -0.85   # R at 1 keV
+    E_1 = 1e3 * (l_st / R_k) ** (2.0 / 3.0)                         # R(E_1) = l
+    Ep = penetration_energy(a, material)
+    Ec = (Ep ** 1.5 + L ** 1.5) ** (2.0 / 3.0)
+    # the integrand changes fast where n leaves 1, R(E) = R(L) + l, and at the transmission edge E_c, whose width
+    # is ~ sqrt(y) E_c / (1.5 R(E_c)/l) with y = 4a/3l
+    y_c = 4.0 * a / (3.0 * l_st)
+    w_c = np.sqrt(np.maximum(y_c, 1.0)) / (1.5 * np.maximum((Ec / 1e3) ** 1.5 * R_k / l_st, 1.0))
+    breaks = np.concatenate([((L ** 1.5 + E_1 ** 1.5) ** (2.0 / 3.0))[:, None],
+                             Ec[:, None] * np.exp(w_c[:, None] * np.array([-4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0]))],
+                            axis=1)
+    E, w = _impact_quadrature(L, kT, breaks)
+    s, e = smooth_sticking_at(E, Zs[:, None], a, material, E_r, l_st[:, None])
+
+    P_tr, f_cool = electron_transmission(Zs, a, T, material)
+    n_all = (L + kT) / kT                                           # moments as electron_transmission's
+    e_all = (L * L + 2 * kT * L + 2 * kT * kT) / kT - eU * n_all
+    n_ref = s_low * n_all * (1.0 - P_tr)
+    e_ref = s_low * e_all * f_cool
+    ok = s_low > 0
+    stick_n = np.where(ok & (n_ref > 0), np.sum(w * s, axis=1) / np.maximum(n_ref, TINY), 1.0)
+    stick_e = np.where(ok & (e_ref > 0), np.sum(w * e, axis=1) / np.maximum(e_ref, TINY), 1.0)
+    return stick_n, stick_e
+
+
+def _step_sticking(Zs, a, T, material, s_low):
+    """electron_sticking's "step" model (pyCALIMA fix/kev-electron-sticking a132240)."""
+    from pycalima.models.dust_charge.shared_physics import KB_CGS
+
+    kT = KB_CGS * T / EV2ERG
     s_low = np.broadcast_to(np.asarray(s_low, dtype=float), Zs.shape)
     r = np.where(s_low > 0, 1.0 / np.where(s_low > 0, s_low, 1.0), 1.0)
     eU = Zs * _e2_over_a(a)
@@ -1286,9 +1429,22 @@ def cm20_sticking(Zs, a):
     rounded to an integer, so that a continuous Z (the solver's root search, the
     table's U nodes) sees steps at half-integers, not at the integers.
     """
+    Zs = np.atleast_1d(np.asarray(Zs, dtype=float))
+    le_bar = _cm20_le_bar(Zs, a)
+    p1, p2, _ = CM20["stick"]
+    s = p1 * (-np.expm1(-p2 * a / le_bar))
+    return np.where(Zs <= most_negative_charge_cm20(a), 0.0, s)
+
+
+def cm20_sticking_length(Zs, a):
+    """l [cm] with cm20_sticking = p1 (1 - exp(-a / l)) for Z > Zmin: DustEM's averaged escape length over p2."""
+    return _cm20_le_bar(np.atleast_1d(np.asarray(Zs, dtype=float)), a) / CM20["stick"][1]
+
+
+def _cm20_le_bar(Zs, a):
+    """cm20_sticking's <1/l_e>-averaged escape length [cm] of each charge."""
     from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
 
-    Zs = np.atleast_1d(np.asarray(Zs, dtype=float))
     E = np.geomspace(1.0, 13.6, 400)
     n_E = np.array([Mathis83_radiation_field(e) for e in E]) / E   # photons per eV, any units
     w = absorption_efficiency(E, a, "cm20") * n_E
@@ -1308,6 +1464,4 @@ def cm20_sticking(Zs, a):
             elif not np.isnan(last):
                 le_bar[k] = last
         le_bar = np.where(np.isnan(le_bar), le_bar[order][ok[order]][0], le_bar)
-    p1, p2, _ = CM20["stick"]
-    s = p1 * (-np.expm1(-p2 * a / le_bar))
-    return np.where(Zs <= most_negative_charge_cm20(a), 0.0, s)
+    return le_bar

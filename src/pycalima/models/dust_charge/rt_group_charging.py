@@ -17,7 +17,7 @@ per grain is then  sum_g c_red N_g K_g(U), with no dependence on T or n_e.
 The collisional currents (electron and ion capture, DS87 focusing, WD01
 sticking) are analytic. The hot-gas terms (gas-electron secondaries,
 electron pass-through, Draine & Salpeter 1979, and since format 5 the sticking
-of electrons above the escape-length break, ``wdb06_yields.electron_sticking``)
+of the electrons with their impact energy, ``wdb06_yields.electron_sticking``)
 are tabulated in (T, U).
 
 ``build_bin_table`` computes a bin's table, ``write_bin_table`` /
@@ -285,9 +285,9 @@ def build_bin_table(material, a, group_L0=DEFAULT_GROUP_L0, group_L1=DEFAULT_GRO
                     electron_sticking=None):
     """Table for one dust bin (dict of arrays; see ``write_bin_table``).
 
-    ``electron_sticking`` (default ``wdb06_yields.ELECTRON_STICKING``): "ds79" tabulates stick_n and stick_e
-    (``wdb06_yields.electron_sticking``, format 5); "wd01" leaves them out, WD01's sticking at every energy, as the
-    tables before format 5 (format 3, or 4 for cm20, identical to those)."""
+    ``electron_sticking`` (default ``wdb06_yields.ELECTRON_STICKING``): "smooth" or "step" tabulates stick_n and
+    stick_e (``wdb06_yields.electron_sticking`` of that model, format 5); "wd01" leaves them out, WD01's sticking at
+    every energy, as the tables before format 5 (format 3, or 4 for cm20, identical to those)."""
     electron_sticking = wy.ELECTRON_STICKING if electron_sticking is None else electron_sticking
     if electron_sticking not in wy.ELECTRON_STICKINGS:
         raise ValueError(f"electron_sticking must be one of {wy.ELECTRON_STICKINGS}")
@@ -343,9 +343,12 @@ def build_bin_table(material, a, group_L0=DEFAULT_GROUP_L0, group_L1=DEFAULT_GRO
                K_bg=K_bg, H_bg=H_bg, recomb_Zth=recombination_thresholds(material, a, W, Zmin, Zmax))
     if material == "cm20":
         tab.update(version=FORMAT_VERSION_STICKING, s_e=wy.cm20_sticking(Zs, a))
-    if electron_sticking == "ds79":
-        s_low = tab["s_e"] if material == "cm20" else 0.5 * (1.0 - np.exp(-a / wy.L_E_LOW))
-        stick = [wy.electron_sticking(Zs, a, T, material, s_low) for T in T_hot]
+    if electron_sticking != "wd01":
+        cm20 = material == "cm20"
+        s_low = tab["s_e"] if cm20 else 0.5 * (1.0 - np.exp(-a / wy.L_E_LOW))
+        l_low = wy.cm20_sticking_length(Zs, a) if cm20 else None
+        stick = [wy.electron_sticking(Zs, a, T, material, s_low, model=electron_sticking, l_low=l_low)
+                 for T in T_hot]
         tab.update(version=FORMAT_VERSION_KEV, stick_n=np.array([s[0] for s in stick]),
                    stick_e=np.array([s[1] for s in stick]))
     return tab
@@ -407,7 +410,7 @@ def recombination_thresholds(material, a, W, Zmin, Zmax):
 #   recomb_Zth(1:nIons): case-A charge thresholds for RECOMB_IONS (format >= 3)
 #   s_e(1:nU): electron sticking coefficient at the U nodes (format >= 4, material 3 = cm20 only)
 #   stick_n(1:nU) for every T_hot, then stick_e(1:nU) for every T_hot (format >= 5): the sticking of
-#     the gas electrons above the escape-length break, relative to s_e (wdb06_yields.electron_sticking):
+#     the gas electrons with their impact energy, relative to s_e (wdb06_yields.electron_sticking):
 #     electron capture = arrival x s_e x (1 - P_tr) x stick_n, recombination cooling ~ f_cool x stick_e;
 #     a reader of formats <= 4 that stops before them gets WD01's sticking at every energy
 # One record per line, values separated by spaces, 12 significant digits.

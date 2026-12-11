@@ -16,9 +16,10 @@ take three materials: `graphite`, `silicate` and `cm20`, THEMIS amorphous
 carbon charged as DustEM v4.3 charges it (Kimura 2016 band yield, DustEM's
 aromatic correction and size-dependent band gap; WDB06's channels above
 20 eV). The `rt_group_charging` tables are format 5: format 3 plus the sticking of the electrons
-above the escape-length break (`stick_n`, `stick_e`, for every hot-gas temperature;
-`electron_sticking="ds79"`), and for `cm20` also the electron sticking coefficient (format 4
-before). With `electron_sticking="wd01"` they are format 3 (`cm20`: 4), as before. See
+with their impact energy (`stick_n`, `stick_e`, for every hot-gas temperature;
+`electron_sticking="smooth"`, the default, or `"step"`), and for `cm20` also the electron sticking
+coefficient (format 4 before). With `electron_sticking="wd01"` they are format 3 (`cm20`: 4), as
+before. See
 {doc}`/physics/charging-cm20` for the model and its check against DustEM.
 
 ## Modules
