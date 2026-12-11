@@ -30,7 +30,7 @@ def test_chain_radii_share_the_bin_edges():
 def test_the_radii_per_bin_default_to_3_and_a_chain_can_carry_its_own():
     """The user's decision of 2026-12-10: 3 radii per bin by default (AreaNodeCharging, Chain, --radii); a chain's
     fourth field material:rho:edges:r (one count, or r1/r2/... per bin) overrides --radii for that chain, so the
-    silicate s14 grid goes at 2 and the carbon7 grain bins at 3 in one export."""
+    chains of one export may differ (the decided layouts take one count for both chains: s14 2, carbon7 3)."""
     import inspect
 
     from pycalima.gsd import export_ramses as ex

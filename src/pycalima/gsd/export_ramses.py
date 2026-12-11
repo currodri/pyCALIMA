@@ -27,10 +27,12 @@ density). For chain NN (in the run's order, from 01) and its bins, numbered as R
 
 The radii per bin: 3 by default (``--radii``, ``Chain.radii_per_bin``; it was 5 until the user's decision of
 2026-12-10). A chain can carry its own as a fourth field, ``material:rho:edges:r`` (one count for its bins, or
-``r1/r2/...`` one per bin), which overrides ``--radii`` for that chain. The decided set: the silicate s14 grid at 2
-and the carbon7 grain bins at 3 (CALIMA_GSD_dev studies/ramses_p5_20261130, the table check of run 6: s14 at r = 2
-within 0.62 of the rule, carbon7 at r = 2 failing it at 1.21), e.g. ``--chain silicate:3.3:<s14 edges>:2 --chain
-graphite:2.2:<carbon7 edges>:3``. RAMSES infers each bin's count from the radius tables, so the chains may differ.
+``r1/r2/...`` one per bin), which overrides ``--radii`` for that chain. The decided counts are per layout, for both
+of its chains (graphite and silicate on the same edges): s14 (the stretched 14-bin grid) at 2, ``--radii 2``; carbon7
+(CarbonLayout's 7 grain bins) at 3, the default (CALIMA_GSD_dev studies/ramses_p5_20261130, the table check of run 6:
+s14 at r = 2 within 0.62 of the rule in both chains, carbon7 at r = 2 failing it at 1.21 in graphite's bin 2). RAMSES
+infers each bin's count from the radius tables, so the chains may differ (e.g. ``--chain graphite:2.2:<edges>:3
+--chain silicate:3.3:<edges>:2``).
 
 The groups are RAMSES's 8 (``rt_group_charging.DEFAULT_GROUP_L0/L1``) unless ``--groups`` gives a JSON pair.
 """

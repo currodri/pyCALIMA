@@ -342,8 +342,8 @@ class AreaNodeCharging:
 
     Each bin's tables are built at ``radii_per_bin`` radii, spaced geometrically from the bin's lower edge to its
     upper edge and cached on disk. One count applies to every bin, or a list gives one per bin. The default is 3 (the
-    user's decision of 2026-12-10; it was 5): the silicate s14 grid is exported at 2, the carbon7 grain bins at 3
-    (``export_ramses``).
+    user's decision of 2026-12-10; it was 5): the s14 layout (graphite and silicate on the stretched 14-bin grid) is
+    exported at 2, the carbon7 layout (graphite and silicate on CarbonLayout's 7 grain bins) at 3 (``export_ramses``).
 
     Per cell, each bin's table at its area node a* (``closures.area_node``) is blended from the two bracketing radii
     (``blend_table``) and solved once, with LG5 by default as in ``ChargingModel``. A bin's area-like rates are its
