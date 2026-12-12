@@ -157,10 +157,16 @@ RAMSES_U_GRID = dict(n=rg.N_U, u_min=rg.U_MIN, u_max=rg.U_MAX)
 # 2026-12-09 (review B4) the modules are full paths and include the optics the yields take (THEMIS, Jones 2012), the
 # background kernel's radiation_fields (Mathis83) and miepython's version (DL84 Q_abs), as OPTICS_MODULES does: every
 # cached table was renamed then (the old files were kept; a graphite, a silicate and an isrf table rebuilt bit for bit).
+# Since 2026-12-12 (merged audit CODE B10) the key also holds the dielectric-file parser the yields read DL84's files
+# with (dust_oppacity.read_dielectric_file), the Henke extension and the coated Mie of the THEMIS and Jones 2012 optics,
+# and the carbon composition of Jones 2012 (carbon_heat_capacity); the caches were relinked to the new names the same
+# way (the old files kept).
 PHYSICS_MODULES = ("pycalima.models.dust_charge.rt_group_charging", "pycalima.models.dust_charge.wdb06_yields",
                    "pycalima.models.dust_charge.wdb06_atomic", "pycalima.models.dust_charge.shared_physics",
                    "pycalima.models.dust_charge.coulomb_focusing", "pycalima.models.dust_radiation.themis_optics",
-                   "pycalima.models.dust_radiation.jones2012_optics", "pycalima.models.tools.radiation_fields")
+                   "pycalima.models.dust_radiation.jones2012_optics", "pycalima.models.tools.radiation_fields",
+                   "pycalima.models.dust_radiation.dust_oppacity", "pycalima.models.tools.henke_extension",
+                   "pycalima.models.tools.coated_mie", "pycalima.models.dust_radiation.carbon_heat_capacity")
 PHYSICS_DATA = (("external_data", "wdb06"), ("optical_props", "draine_lee_1984"))
 
 
