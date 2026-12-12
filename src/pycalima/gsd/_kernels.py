@@ -77,6 +77,9 @@ def advance_one(ta, tf, x, dt):
             # (signs, not fx * ft: the product underflows for tiny rates)
             return x + fx * t * _phi(g * t)
         z = g * (target - x) / fx            # > -1: f keeps its sign to the edge
+        if z <= -1.0:
+            # the edge's rate is below round-off of f(x): it is not reached (merged audit CODE B5)
+            return x + fx * t * _phi(g * t)
         tau = (target - x) / fx if abs(z) < 1e-8 else math.log1p(z) / g
         if tau >= t:
             return x + fx * t * _phi(g * t)
@@ -117,13 +120,15 @@ def _crossing_tables(ta, tf):
     for k in range(n - 1):
         a0, a1, f0, f1 = ta[k], ta[k + 1], tf[k], tf[k + 1]
         g = (f1 - f0) / (a1 - a0)
-        if f0 > 0.0 and f1 > 0.0:
-            z = g * (a1 - a0) / f0
+        # (z <= -1: the far node's rate is below round-off of the near one's; the cell is not crossed, as in
+        # advance_one: merged audit CODE B5)
+        z = g * (a1 - a0) / f0 if f0 > 0.0 else 0.0
+        if f0 > 0.0 and f1 > 0.0 and z > -1.0:
             up[k] = (a1 - a0) / f0 if abs(z) < 1e-8 else math.log1p(z) / g
         else:
             up[k] = np.inf
-        if f0 < 0.0 and f1 < 0.0:
-            z = g * (a0 - a1) / f1
+        z = g * (a0 - a1) / f1 if f1 < 0.0 else 0.0
+        if f0 < 0.0 and f1 < 0.0 and z > -1.0:
             dn = (a0 - a1) / f1 if abs(z) < 1e-8 else math.log1p(z) / g
             D[k + 1] = D[k] + dn
             B[k + 1] = B[k]
@@ -162,6 +167,8 @@ def _advance_tabled(ta, tf, U, D, E, B, x, dt):
     if ft == 0.0 or (ft > 0.0) != up:
         return x + fx * t * _phi(g * t)
     z = g * (target - x) / fx
+    if z <= -1.0:                           # (as advance_one: CODE B5)
+        return x + fx * t * _phi(g * t)
     tau = (target - x) / fx if abs(z) < 1e-8 else math.log1p(z) / g
     if tau >= t:
         return x + fx * t * _phi(g * t)

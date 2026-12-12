@@ -229,6 +229,23 @@ def test_tabled_characteristics_match_the_cell_walk():
             assert np.allclose(a, b, rtol=1e-11, atol=0)
 
 
+def test_a_node_whose_rate_is_below_round_off_is_not_reached():
+    """A node whose velocity is below round-off of the cell's other node gives z = g (a1 - x) / f(x) = -1 - 2e-16,
+    where log1p is NaN (merged audit CODE B5: RAMSES's gsd_advance trapped there in a debug build): the grain stays
+    in the cell, at its in-cell advance, in the cell walk and in the tabled form; the next cell is not crossed."""
+    from pycalima.gsd import _kernels as K
+
+    a0, a1, f0, f1 = 3.436899152393396e-08, 3.492554352467637e-08, 1.0828103710843283e-18, 5.0925953944354605e-45
+    g = (f1 - f0) / (a1 - a0)
+    assert g * (a1 - a0) / f0 < -1.0
+    ta, tf = np.array([a0, a1, 2 * a1]), np.array([f0, f1, f1])
+    for dt in (1e8, 1e12, 1e16):
+        x = a0 + f0 * dt * K._phi(g * dt)
+        assert np.isfinite(x) and a0 < x <= a1
+        assert K.advance_one(ta, tf, a0, dt) == x
+        assert K.advance(ta, tf, np.array([a0]), dt)[0] == x
+
+
 def test_constant_growth_moves_number_and_mass_exactly():
     g = _grid()
     N, M = _lognormal(g)
