@@ -156,24 +156,42 @@ def test_lebourlot12_sticking_falls_with_temperature():
 
 
 def test_the_ice_factors_are_ramses_routine_without_its_floor():
-    """'lebourlot12' is RAMSES's ice_sticking_coefficient, written here as the Fortran; 'bare' is its bare fraction
-    exp(-N_mono) with no floor (s_ice,0 = 0), falling with the O density and rising with the field; no ice at
-    T_d >= 100 K."""
-    from pycalima.gsd.exchange import bare_fraction_h09, ice_factor
+    """CODE D5: bare_fraction_h09 uses smooth Hollenbach & McKee (1979) O physisorption sticking,
+    H09 H2O thermal desorption (smooth around T_d ~ 100 K, no hard cutoffs), and additive cosmic-ray
+    UV floor G0_cr = 1e-4 * (zeta_cr / 1e-16). With o_sticking=False it reproduces RAMSES's legacy
+    ice_sticking_coefficient bit-for-bit."""
+    from pycalima.gsd.exchange import H09_EB_H2O, H09_NS_NU0, bare_fraction_h09, hm79_o_sticking, ice_factor
 
-    def ramses(G0, nO, T, Td):
+    def ramses_legacy(G0, nO, T, Td):
         if Td >= 100.0:
             return 1.0
         N_mono = 2.0 * nO * (3624.65 * math.sqrt(T)) / (max(G0, 1e-5) * 3e5)
         return max(0.1, min(0.1 + (1.0 - 0.1) * math.exp(-N_mono), 1.0))
 
+    def d5_expected(G0, nO, T, Td, G0_cr=1e-4):
+        s_o = float(hm79_o_sticking(T, Td))
+        r_th = H09_NS_NU0 * math.exp(-min(H09_EB_H2O / max(Td, 1.0), 700.0))
+        N_mono = 2.0 * s_o * nO * (3624.65 * math.sqrt(T)) / ((G0 + G0_cr) * 3e5 + r_th)
+        return math.exp(-N_mono)
+
     for G0, nO, T, Td in ((1.7, 0.01, 100.0, 18.0), (1e-4, 3.6, 10.0, 10.0), (1e3, 1e-3, 8e3, 60.0),
                           (1.0, 1.0, 50.0, 150.0)):
-        f = bare_fraction_h09(nO, T, G0, Td)
-        assert float(ice_factor(f, "lebourlot12")) == pytest.approx(ramses(G0, nO, T, Td), rel=1e-15)
-        assert float(ice_factor(f, "none")) == 1.0
+        f_leg = bare_fraction_h09(nO, T, G0, Td, G0_cr=0.0 if G0 >= 1e-5 else 1e-5, o_sticking=False)
+        assert float(ice_factor(f_leg, "lebourlot12")) == pytest.approx(ramses_legacy(G0, nO, T, Td), rel=1e-15)
+        f_d5 = bare_fraction_h09(nO, T, G0, Td)
+        assert float(f_d5) == pytest.approx(d5_expected(G0, nO, T, Td), rel=1e-15)
+        assert float(ice_factor(f_d5, "none")) == 1.0
     assert float(bare_fraction_h09(3.6, 10.0, 1e-4, 10.0)) == 0.0                      # shielded: all iced
-    assert float(bare_fraction_h09(3.6, 10.0, 1e-4, 100.0)) == 1.0
+    assert float(bare_fraction_h09(3.6, 10.0, 1e-4, 150.0)) > 0.9999                   # warm dust: thermal desorption
+    # Smooth C^inf roll-off in T_gas across 10 K .. 3e4 K (no cliff at 1e4 K!)
+    T_scan = np.geomspace(10.0, 3e4, 200)
+    fb_scan = np.array([float(bare_fraction_h09(0.15, T, 0.05, 15.0)) for T in T_scan])
+    assert float(np.max(np.abs(np.diff(fb_scan)))) < 0.02
+    assert fb_scan[-1] > 0.995
+    # CR-induced UV scales linearly with zeta_cr
+    f_cr1 = float(bare_fraction_h09(1e-3, 50.0, 0.0, 15.0, dark=True, zeta_cr=1e-16))
+    f_cr10 = float(bare_fraction_h09(1e-3, 50.0, 0.0, 15.0, dark=True, zeta_cr=1e-15))
+    assert 0.0 < f_cr1 < f_cr10 < 1.0
     nO = np.geomspace(1e-4, 1.0, 30)
     assert np.all(np.diff([float(bare_fraction_h09(x, 100.0, 1.7, 18.0)) for x in nO]) < 0.0)
     G0 = np.geomspace(1e-2, 1e2, 30)
@@ -996,3 +1014,212 @@ def test_an_iced_surface_grows_nothing_and_the_key_follows_the_flux_rule():
     half = np.where(np.arange(9) < 4, 0.0, 1.0)
     law, *_ = _law(f_bare=half)
     assert law.G(law.a_node[0]) == 0.0 and law.G(law.a_node[-1]) > 0.0
+
+
+@pytest.mark.gsd_quick
+def test_multichain_materials_registry_and_effective_carbon_sticking():
+    """Topic 2: all 7 built-in materials (including mg_silicate, forsterite, enstatite, iron)
+    have valid GrowthData & sublimation models, CODE D2 sticking='effective' uses 0.0022 for C
+    and esmerian26 for other elements, and CellLaw E_extra guards against double-counting."""
+    from pycalima.gsd.exchange import CellLaw, GrowthOptions, low_sticking, sticking
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.gsd.materials import EFFECTIVE_CARBON_STICKING, esmerian26_sticking, get_material
+
+    for name in ("themis_ac", "graphite", "silicate", "olivine", "mg_silicate", "forsterite", "enstatite", "iron"):
+        m = get_material(name)
+        assert m.growth is not None
+        vap = m.sublimation_model(m.growth.vapour)
+        assert vap.density_gcm3 == pytest.approx(m.rho, rel=1e-12)
+        assert all(isinstance(n, int) and n >= 1 for n in m.growth.nu.values())
+
+    # CODE D2: default sticking is 'effective' (0.0022 for C, esmerian26 for Si/Mg/Fe/O)
+    opt_eff = GrowthOptions()
+    assert opt_eff.sticking == "effective"
+    assert float(low_sticking(opt_eff, "C", 100.0)) == pytest.approx(EFFECTIVE_CARBON_STICKING, rel=1e-15)
+    for el in ("Si", "Mg", "Fe", "O"):
+        assert float(low_sticking(opt_eff, el, 100.0)) == pytest.approx(float(esmerian26_sticking(el, 100.0)), rel=1e-15)
+    # Other laws with default sticking do not raise
+    assert GrowthOptions(law="lebourlot12").law == "lebourlot12"
+    assert GrowthOptions(law="gd89").law == "gd89"
+
+    # Detailed balance ramp still works above T_hi for iron and mg_silicate
+    m_fe = get_material("iron")
+    vap_fe = m_fe.sublimation_model(m_fe.growth.vapour)
+    assert float(sticking(opt_eff, m_fe.growth, vap_fe, "Fe", 100.0, 1200.0)) == pytest.approx(
+        float(vap_fe.condensation_alpha(1200.0)), rel=1e-12
+    )
+
+    # E_extra loss slot: refuses effective sticking unless opt-in, works cleanly with esmerian26
+    m_c = get_material("themis_ac")
+    g = MassGrid.from_radii(1e-7, 1e-4, 3, m_c.rho)
+    area = np.full(g.n_bins, 1e-22)
+    with pytest.raises(ValueError, match="double-counting"):
+        CellLaw(m_c, g, GrowthOptions(sticking="effective", ice="none"), 100.0, 20.0, {"C": 1e-3},
+                None, area, g.a_centres, E_extra=lambda a: np.full_like(a, 1e-20))
+    law_ex = CellLaw(m_c, g, GrowthOptions(sticking="esmerian26", ice="none"), 100.0, 20.0, {"C": 1e-3},
+                     None, area, g.a_centres, E_extra=lambda a: np.full_like(a, 1e-20))
+    assert np.allclose(law_ex.E(g.a_centres), 1e-20, rtol=1e-12)
+
+
+@pytest.mark.gsd_quick
+def test_rev_p6_multichain_order_invariance_and_co_exclusion():
+    """REV-P6 + CODE D12: simultaneous multi-chain exchange is permutation-invariant across
+    arbitrary bin counts and overlapping shared elements (silicate+iron, 4-chain, 2 carbon chains with CO),
+    conserving every element to round-off."""
+    from pycalima.gsd.cell import CellInputs, Composition, Options, precool, update
+    from pycalima.gsd.exchange import GrowthOptions
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.gsd.materials import get_material
+
+    def _make_comp(mat_name, n_bins, n_H=100.0, d2g=3e-3):
+        m = get_material(mat_name)
+        a_edges = np.geomspace(1e-7, 1e-4, n_bins + 1)
+        g = MassGrid((4.0 * np.pi / 3.0) * m.rho * a_edges**3, m.rho)
+        a = g.a_centres
+        mass_bin = np.sqrt(g.m_edges[:-1] * g.m_edges[1:])
+        N = a**-2.5
+        N *= d2g * 1.4 * 1.6735575e-24 * n_H / np.sum(N * mass_bin)
+        apg = m.growth.atoms_per_gram()
+        return Composition(g, N, N * mass_bin, m.key, apg[m.key], None, grain=m)
+
+    # 1. Coupled silicate + iron (distinct overlapping keys Si/Fe sharing Fe!) on arbitrary bin counts
+    opt = Options(processes=frozenset({"accretion"}), growth=GrowthOptions(ice="none", co="none"))
+    dt = 1.0e13
+    for nb in (4, 7, 14):
+        gas0 = {"O": 3.0e-2, "Mg": 3.5e-3, "Si": 3.0e-3, "Fe": 2.5e-3}
+        inp = CellInputs(T=100.0, n_H=100.0, n_e=1e-2, gas=gas0, T_d=20.0, G0=1.0)
+        c_ab = [_make_comp("silicate", nb), _make_comp("iron", nb)]
+        c_ba = [_make_comp("iron", nb), _make_comp("silicate", nb)]
+        p_ab = precool(c_ab, inp, growth=opt.growth)
+        p_ba = precool(c_ba, inp, growth=opt.growth)
+        r_ab = update(c_ab, inp, p_ab, dt, opt)
+        r_ba = update(c_ba, inp, p_ba, dt, opt)
+        for e in gas0:
+            assert r_ab.gas[e] == pytest.approx(r_ba.gas[e], rel=1e-8)
+            assert abs(r_ab.conservation[e]) < 1e-12
+            assert abs(r_ba.conservation[e]) < 1e-12
+        assert c_ab[0].M.sum() == pytest.approx(c_ba[1].M.sum(), rel=1e-8)
+        assert c_ab[1].M.sum() == pytest.approx(c_ba[0].M.sum(), rel=1e-8)
+
+    # 2. 4-chain (forsterite + enstatite + olivine + iron) reversed order invariance
+    gas4 = {"O": 4.0e-2, "Mg": 4.0e-3, "Si": 3.5e-3, "Fe": 2.5e-3}
+    inp4 = CellInputs(T=100.0, n_H=100.0, n_e=1e-2, gas=gas4, T_d=20.0, G0=1.0)
+    names4 = ("forsterite", "enstatite", "olivine", "iron")
+    c_fwd = [_make_comp(n, 5, d2g=1e-3) for n in names4]
+    c_rev = [_make_comp(n, 5, d2g=1e-3) for n in reversed(names4)]
+    r_fwd = update(c_fwd, inp4, precool(c_fwd, inp4, growth=opt.growth), dt, opt)
+    r_rev = update(c_rev, inp4, precool(c_rev, inp4, growth=opt.growth), dt, opt)
+    for e in gas4:
+        assert r_fwd.gas[e] == pytest.approx(r_rev.gas[e], rel=1e-8)
+        assert abs(r_fwd.conservation[e]) < 1e-12
+
+    # 3. CODE D12: two carbon chains (themis_ac + graphite) with co='cell' are order-invariant & preserve n_CO
+    opt_co = Options(processes=frozenset({"accretion"}),
+                     growth=GrowthOptions(sticking="esmerian26", ice="none", co="cell"))
+    gas_c = {"C": 1.0e-2, "O": 2.0e-2}
+    n_CO = 8.0e-3  # only 2e-3 free C available!
+    inp_co = CellInputs(T=100.0, n_H=100.0, n_e=1e-2, gas=gas_c, n_CO=n_CO, T_d=20.0, G0=1.0)
+    c_2c_a = [_make_comp("themis_ac", 5), _make_comp("graphite", 5)]
+    c_2c_b = [_make_comp("graphite", 5), _make_comp("themis_ac", 5)]
+    r_2c_a = update(c_2c_a, inp_co, precool(c_2c_a, inp_co, growth=opt_co.growth), 1.0e15, opt_co)
+    r_2c_b = update(c_2c_b, inp_co, precool(c_2c_b, inp_co, growth=opt_co.growth), 1.0e15, opt_co)
+    assert r_2c_a.gas["C"] >= n_CO - 1e-15
+    assert r_2c_a.gas["C"] == pytest.approx(r_2c_b.gas["C"], rel=1e-8)
+    assert c_2c_a[0].M.sum() == pytest.approx(c_2c_b[1].M.sum(), rel=1e-8)
+    assert abs(r_2c_a.conservation["C"]) < 1e-12
+
+
+@pytest.mark.gsd_quick
+def test_detailed_balance_damped_newton_rho_gt_1_and_edge_cases():
+    """Topic 2 Step 6 regressions:
+    1. Detailed balance (growth == sublimation at n_sat) for every material including mg_silicate and iron.
+    2. Damped Newton converges even when Gauss-Seidel rho = 2 > 1 (enstatite key Mg + forsterite key Si).
+    3. Zero-gas coupled exchange produces finite per-chain d_stages (no NaN) and gd89 works on iron/mg_silicate.
+    4. GrowthOptions.scale resolves 'olivine' -> 'silicate' and register_material round-trips."""
+    from pycalima.gsd.cell import CellInputs, Composition, Options, precool, update
+    from pycalima.gsd.exchange import CellLaw, GrowthOptions, multi_chain_exchange
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.gsd.materials import MATERIALS, get_material, register_material
+    from pycalima.models.dust_radiation import dust_sublimation as ds
+
+    # 1. Detailed balance at T_d = T_gas >= T_hi for every material in MATERIALS
+    opt_db = GrowthOptions(ice="none")
+    for name, mat in MATERIALS.items():
+        g = MassGrid.from_radii(1e-6, 1e-4, 3, mat.rho)
+        T = max(mat.growth.T_hi + 200.0, 1500.0)
+        vap = mat.sublimation_model(mat.growth.vapour)
+        a_big = 1.0e-4  # large grain (negligible Kelvin term)
+        n_sat = float(ds.saturated_key_density(vap, a_big, T, T))
+        key_el = vap.key_species
+        # Set partner elements abundant so key_el is the growth key
+        gas = {e: (n_sat if e == key_el else 100.0 * n_sat) for e in mat.growth.elements}
+        law = CellLaw(mat, g, opt_db, T, T, gas, None, np.full(g.n_bins, 1e-20), g.a_centres, key=key_el)
+        a_arr = np.array([a_big])
+        grow = float(n_sat * law.G(a_arr)[0])
+        subl = float(law.E(a_arr)[0])
+        assert grow == pytest.approx(subl, rel=5e-2), f"detailed balance off for {name}: grow={grow}, subl={subl}"
+
+    # 2. Stiff enstatite (key Mg) + forsterite (key Si) where Gauss-Seidel rho = 2 > 1
+    def _mk(mat_name, n_bins=5):
+        m = get_material(mat_name)
+        a_edges = np.geomspace(1e-7, 1e-4, n_bins + 1)
+        g = MassGrid((4.0 * np.pi / 3.0) * m.rho * a_edges**3, m.rho)
+        a = g.a_centres
+        mb = np.sqrt(g.m_edges[:-1] * g.m_edges[1:])
+        N = a**-2.5
+        N *= 2e-3 * 1.4 * 1.6735575e-24 * 100.0 / np.sum(N * mb)
+        return Composition(g, N, N * mb, m.key, m.growth.atoms_per_gram()[m.key], None, grain=m)
+
+    from pycalima.gsd.exchange import Population, StepRejected
+    c_en, c_fo = _mk("enstatite"), _mk("forsterite")
+    # Mg/Si = 5/3 (between enstatite 1:1 and forsterite 2:1) has a unique interior root where GS rho = 2 diverges!
+    gas_stiff = {"O": 5.0e-2, "Mg": 5.0e-3, "Si": 3.0e-3}
+    opt_s = GrowthOptions(ice="none", co="none")
+    law_en = CellLaw(c_en.grain, c_en.grid, opt_s, 100.0, 20.0, gas_stiff, None,
+                     np.pi * c_en.N * c_en.grid.a_centres**2 / np.pi, c_en.grid.a_centres, key="Mg")
+    law_fo = CellLaw(c_fo.grain, c_fo.grid, opt_s, 100.0, 20.0, gas_stiff, None,
+                     np.pi * c_fo.N * c_fo.grid.a_centres**2 / np.pi, c_fo.grid.a_centres, key="Si")
+    p_en = Population(law_en.vapour, c_en.grid, c_en.N.copy(), c_en.M.copy(), np.full(5, 20.0), nucleation=False, law=law_en)
+    p_fo = Population(law_fo.vapour, c_fo.grid, c_fo.N.copy(), c_fo.M.copy(), np.full(5, 20.0), nucleation=False, law=law_fo)
+    chains = [
+        (p_en, "Mg", c_en.atoms_per_gram(), {e: np.array([1.0]) for e in c_en.atoms_per_gram()}),
+        (p_fo, "Si", c_fo.atoms_per_gram(), {e: np.array([1.0]) for e in c_fo.atoms_per_gram()}),
+    ]
+    res_list, gas_out, _ = multi_chain_exchange(chains, gas_stiff, {}, 100.0, 1.0e16)
+    assert all(v >= 0.0 and np.isfinite(v) for v in gas_out.values())
+    assert res_list[0].dM > 0.0 and res_list[1].dM > 0.0
+    # Infeasible step (forsterite forced key='Si' when Mg=Si) raises StepRejected and restores both chains bit-identically
+    p_en2 = Population(law_en.vapour, c_en.grid, c_en.N.copy(), c_en.M.copy(), np.full(5, 20.0), nucleation=False, law=law_en)
+    p_fo2 = Population(law_fo.vapour, c_fo.grid, c_fo.N.copy(), c_fo.M.copy(), np.full(5, 20.0), nucleation=False, law=law_fo)
+    N_en0, M_en0 = p_en2.N.copy(), p_en2.M.copy()
+    N_fo0, M_fo0 = p_fo2.N.copy(), p_fo2.M.copy()
+    with pytest.raises(StepRejected):
+        multi_chain_exchange(
+            [(p_en2, "Mg", c_en.atoms_per_gram(), {e: np.array([1.0]) for e in c_en.atoms_per_gram()}),
+             (p_fo2, "Si", c_fo.atoms_per_gram(), {e: np.array([1.0]) for e in c_fo.atoms_per_gram()})],
+            {"O": 5.0e-2, "Mg": 3.0e-3, "Si": 3.0e-3}, {}, 100.0, 1.0e16,
+        )
+    np.testing.assert_array_equal(p_en2.N, N_en0)
+    np.testing.assert_array_equal(p_en2.M, M_en0)
+    np.testing.assert_array_equal(p_fo2.N, N_fo0)
+    np.testing.assert_array_equal(p_fo2.M, M_fo0)
+
+    # 3. Zero-gas coupled exchange produces finite d_stages (no NaN) + gd89 works on iron
+    c_sil0, c_fe0 = _mk("silicate"), _mk("iron")
+    gas_zero = {"O": 0.0, "Mg": 0.0, "Si": 0.0, "Fe": 0.0}
+    inp0 = CellInputs(T=100.0, n_H=10.0, n_e=1e-3, gas=gas_zero, stages={"Fe": [0.5, 0.5]}, T_d=20.0, G0=1.0)
+    r0 = update([c_sil0, c_fe0], inp0, None, 1e12, Options(processes=frozenset({"accretion"}), growth=opt_s))
+    for arr in r0.d_stages.values():
+        assert np.all(np.isfinite(arr))
+
+    c_fe_gd = _mk("iron")
+    inp_fe = CellInputs(T=100.0, n_H=10.0, n_e=1e-3, gas={"Fe": 1e-4}, T_d=20.0, G0=1.0)
+    r_gd = update([c_fe_gd], inp_fe, None, 1e12, Options(processes=frozenset({"accretion"}), growth=GrowthOptions(law="gd89")))
+    assert r_gd.gas["Fe"] < 1e-4
+
+    # 4. Alias resolution in GrowthOptions.scale + register_material validation
+    opt_al = GrowthOptions(scale=[("olivine", 0.5)])
+    assert opt_al.scale_of("silicate") == 0.5
+    assert get_material("olivine").name == "silicate"
+    assert GrowthOptions(law="lebourlot12", sticking="esmerian26").law == "lebourlot12"
+
