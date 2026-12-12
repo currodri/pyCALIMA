@@ -87,7 +87,7 @@ from pycalima.models.dust_radiation import dust_sublimation as ds
 from .grid import MassGrid
 from .closures import pieces, resolve
 from .pl2m import BinProfile
-from .remap import advance, inject, remap, trajectory, velocity_table
+from .remap import advance, inject, remap, spike_jump, trajectory, velocity_table
 
 _KB = 1.380649e-16
 _AMU = 1.66053906660e-24
@@ -132,6 +132,7 @@ class Population:
     per_gram: Optional[float] = None
     _fcorr: tuple = field(default=None, repr=False)
     _profile: tuple = field(default=None, repr=False)
+    _n_root: float = field(default=None, repr=False)
 
     @classmethod
     def empty(cls, model, a_min_cm, a_max_cm, bins_per_mass_decade, T_d=1000.0, **kw):
@@ -242,6 +243,16 @@ class Population:
                 born = float(dN.sum())
         return N1, M1, self.overflow_N + oN, self.overflow_M + oM, born
 
+    def spike_jump(self, N, M, n_key, T_gas, dt):
+        """The start mass of the spikes of (N, M) that the step at fixed gas n_key carries below the grid
+        (``remap.spike_jump``; RAMSES gsd_remap_bins's lost_spm, merged audit CODE B1)."""
+        lo, hi = self.grid.a_edges[0] * 0.3, self.grid.a_edges[-1] * 3.0
+        if self.law is not None:
+            table = self.law.table(n_key, lo, hi, self.table_points)
+        else:
+            table = velocity_table(self.adot(n_key, T_gas), lo, hi, self.table_points)
+        return spike_jump(self.grid, N, M, lambda a: advance(table, a, dt), method=resolve(self.method))
+
 
 def exchange_step(populations: List[Population], gas: Dict[str, float], T_gas: float,
                   dt: float, rtol: float = 1e-10, dlnn_max: float = 0.005,
@@ -337,6 +348,8 @@ def _implicit_step(pops, gas, key, T_gas, dt, rtol):
                     break
             n = a
     born = 0.0
+    for p in pops:
+        p._n_root = n                                   # (chain_exchange's spike jump at the root)
     for p, r in zip(pops, dust_after(n)):
         p.N, p.M, p.overflow_N, p.overflow_M, b = r
         born += b
@@ -774,13 +787,15 @@ class StepRejected(RuntimeError):
 class ChainResult:
     """One chain's exchange over a substep: the key element, the grains' mass change dM [g cm^-3] (with what grew past
     the grid; negative: released), and per element its free gas after the step [cm^-3], the change of it and of each
-    of its ion stages [cm^-3]."""
+    of its ion stages [cm^-3]; ``jump``: the start mass of the spikes that sublimated below the grid (part of dM's
+    release; RAMSES's gsd_jump_m, merged audit CODE B1)."""
 
     key: str
     dM: float
     gas: dict
     d_gas: dict
     d_stages: dict
+    jump: float = 0.0
 
 
 def gd89_shares(x, area, alpha, D1):
@@ -839,8 +854,10 @@ def chain_exchange(pop: Population, key: str, per_gram: dict, shares: dict, gas:
     saved = (pop.N, pop.M, pop.overflow_N, pop.overflow_M)
     M0 = pop.M.sum() + pop.overflow_M
     sub = {key: float(gas[key])}
+    pop._n_root = None
     _implicit_step([pop], sub, key, T_gas, dt, rtol)
     dM = (pop.M.sum() + pop.overflow_M) - M0
+    jump = 0.0 if pop._n_root is None else pop.spike_jump(saved[0], saved[1], pop._n_root, T_gas, dt)
     new = {}
     for e, pg in per_gram.items():
         if e == key:
@@ -862,4 +879,4 @@ def chain_exchange(pop: Population, key: str, per_gram: dict, shares: dict, gas:
             d_stages[e] = -_settle(-d * s, float(gas[e]) * x)
         else:
             d_stages[e] = d * x
-    return ChainResult(key, float(dM), new, d_gas, d_stages)
+    return ChainResult(key, float(dM), new, d_gas, d_stages, jump)

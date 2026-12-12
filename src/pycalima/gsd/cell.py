@@ -344,10 +344,10 @@ class UpdateResult:
       elements' relative changes in the gas, and of each composition's grain mass (the bins above
       ``molecular_bins`` plus ``overflow_M``; gsd_chain_duu, not bin by bin) and each molecular bin (the ODE's PAH
       bins) against its start plus ``X_TRACE`` times the mass the composition's scarcest element could make
-      (trace_reference_masses, with the element totals at the start). RAMSES leaves out of its grain and gas terms
-      the start mass of the spikes an erosion carries below the chain's lower edge (gsd_jump_m, gsd_jump_el: a
-      spike's crossing is a jump no shorter substep removes, and counting it rejected the substeps without end);
-      this value counts it, and no harness compares the two;
+      (trace_reference_masses, with the element totals at the start). Left out of the grain and gas terms, as
+      RAMSES does: the start mass of the spikes an erosion or a sublimation carries below the chain's lower edge
+      (gsd_jump_m, gsd_jump_el: a spike's crossing is a jump no shorter substep removes, and counting it rejected
+      the substeps without end; merged audit CODE B1, which aligned the mirror and added the exchange's jump);
     - ``conservation``: the relative change of each element (dust + gas + overflow), which is round-off;
     - ``overflow_share``: each composition's overflow-bin share of its mass (0 without one);
     - ``d_stages``: per element, the change of each ion stage's density [cm^-3] over the substep (the exchange draws
@@ -725,6 +725,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
     before = _element_totals(compositions, gas)
     snapshot = [(c.N, c.M, c.overflow_M) for c in compositions]
     duu, shares, keys, d_st = 0.0, [], [], {}
+    jump_el = {}                                            # the spikes' jumps per element (RAMSES gsd_jump_el)
     try:
         for k, c in enumerate(compositions):
             passive = c.grid.overflow and not _overflow_active(c, opt.overflow_gate)
@@ -735,6 +736,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             mb = c.molecular_bins
             mol0, grain0 = c.M[:mb].copy(), float(np.sum(c.M[mb:])) + c.overflow_M
             over_N, over_M = 0.0, 0.0                       # grown past g's top this substep
+            jump = 0.0                                      # spikes carried below the grid (RAMSES gsd_jump_m)
             state = None if pre is None else pre.states[k]
             if opt.processes & {"shattering", "coagulation"}:
                 r = collide(g, N, M, _collisions(c, inputs, opt, state), dt, errmax=opt.errmax, method=c.method)
@@ -759,10 +761,11 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             if adots:                                       # one remap for both erosions
                 adot = adots[0] if len(adots) == 1 else (lambda a, f=adots[0], h=adots[1]: f(a) + h(a))
                 if emitting:
-                    N, M, dM = sputter(g, N, M, adot, dt, table_points=EMISSION_TABLE_POINTS, method=c.method,
-                                       walk=True)
+                    N, M, dM, jp = sputter(g, N, M, adot, dt, table_points=EMISSION_TABLE_POINTS, method=c.method,
+                                           walk=True, with_jump=True, jump_skip=mb)
                 else:
-                    N, M, dM = sputter(g, N, M, adot, dt, method=c.method)
+                    N, M, dM, jp = sputter(g, N, M, adot, dt, method=c.method, with_jump=True, jump_skip=mb)
+                jump += jp
                 _to_gas(gas, d_st, c, dM, inputs)
             key = None
             if "accretion" in opt.processes and c.exchanges:
@@ -773,6 +776,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                     gas[e] = (gas[e] - avail[e]) + v
                     d_st[e] = d_st.get(e, 0.0) + res.d_stages[e]
                 key = res.key
+                jump += res.jump
             keys.append(key)
             if passive:                                     # the passive overflow bin takes what grew past g
                 c.N, c.M = np.append(N, c.N[-1] + over_N), np.append(M, c.M[-1] + over_M)
@@ -781,7 +785,10 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                 c.overflow_M += over_M
             floor = X_TRACE * min(before[e] / pg for e, pg in c.atoms_per_gram().items()) + 1e-60
             grain1 = float(np.sum(c.M[mb:])) + c.overflow_M
-            duu = max(duu, abs(grain1 - grain0) / (grain0 + floor))
+            # without the spikes' jumps, as RAMSES (gsd_chain_duu, the elements' term below; merged audit CODE B1)
+            duu = max(duu, abs(grain1 - grain0 + jump) / (grain0 + floor))
+            for e, pg in c.atoms_per_gram().items():
+                jump_el[e] = jump_el.get(e, 0.0) + jump * pg
             if mb:
                 duu = max(duu, float(np.max(np.abs(c.M[:mb] - mol0) / (mol0 + floor))))
             share = float(c.M[-1] / c.M.sum()) if c.grid.overflow and c.M.sum() > 0 else 0.0
@@ -796,7 +803,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             c.N, c.M, c.overflow_M = N0, M0_, o0
         raise
     for e, v in gas.items():
-        duu = max(duu, abs(v - inputs.gas.get(e, 0.0)) / max(inputs.gas.get(e, 0.0), 1e-300))
+        duu = max(duu, abs(v - jump_el.get(e, 0.0) - inputs.gas.get(e, 0.0)) / max(inputs.gas.get(e, 0.0), 1e-300))
     after = _element_totals(compositions, gas)
     cons = {e: (after[e] - before[e]) / before[e] if before[e] > 0 else 0.0 for e in before}
     return UpdateResult(gas, duu, cons, shares, d_st, keys)

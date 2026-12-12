@@ -100,6 +100,34 @@ def remap(grid, N, M, image, n_pieces=4, profile=None, method=None):
     return (*realisable(grid, N1, M1, tiny=1e-30 * max(N.sum(), 1e-300)), lost, oN, oM)
 
 
+def spike_jump(grid, N, M, image, method=None, profile=None, skip=0):
+    """The mass at the start [g cm^-3] of the spikes (a bin's or a piece's grains at one radius) that ``image`` carries
+    below the grid: each leaves whole, a jump in whichever step holds its crossing, which RAMSES leaves out of its dUU
+    (gsd_remap's and gsd_remap_bins's lost_spm, gsd_jump_m; merged audit CODE B1). ``method``, ``profile`` as
+    ``remap``; ``skip``: the spikes of the lowest ``skip`` bins are not counted (a composition's molecular bins, which
+    RAMSES's chains do not hold)."""
+    from .closures import Pieces, pieces, resolve
+
+    N = np.asarray(N, float)
+    M = np.asarray(M, float)
+    meth = resolve(method)
+    if meth.closure != "pl2m":
+        P = profile if isinstance(profile, Pieces) else pieces(grid, N, M, meth)
+        sel = P.spike & (P.n != 0.0)
+        sel[:skip] = False
+        a, n = (P.aL[:, None] * P.u1)[sel], P.n[sel]
+    else:
+        prof = profile if profile is not None else BinProfile(grid, N, M)
+        sel = prof.delta & (N != 0.0)
+        sel[:skip] = False
+        a, n = (prof.aL * prof.u_delta)[sel], N[sel]
+    if not a.size:
+        return 0.0
+    X = np.asarray(image(a), float)
+    gone = (X < grid.a_edges[0]) | (X <= 0.0)
+    return float(np.sum(n[gone] * (4.0 / 3.0 * np.pi * grid.rho) * a[gone] ** 3))
+
+
 def realisable(grid, N, M, tiny=0.0):
     """Clip round-off: bins with N <= tiny are emptied, and the mean mass of
     the others is held inside the bin (the analytic pieces always land

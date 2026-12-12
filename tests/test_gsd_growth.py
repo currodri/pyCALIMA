@@ -655,6 +655,48 @@ def _cnm(ch, n_H=30.0, T=100.0, **kw):
                       ions=[(0.02, 1.0, 12.0 * AMU)], stages=CNM_STAGES, G0=1.7, **kw)
 
 
+def _bottom_spike(grid, **kw):
+    """A silicate composition whose only grains are its lowest bin's, at the bin's mean mass: an isolated bin, a spike
+    (ea) at the bottom of the grid holding all the chain's mass."""
+    c = _sil_composition(grid, n_H=1e3, **kw)
+    N, M = np.zeros_like(c.N), np.zeros_like(c.M)
+    N[0], M[0] = c.N[0], c.M[0]
+    c.N, c.M = N, M
+    return c
+
+
+@pytest.mark.parametrize("case", ["sublimation at T_d = 1200 K", "sputtering at 1e7 K"])
+def test_a_bottom_spike_carried_below_the_grid_is_a_jump_left_out_of_duu(case):
+    """A spike at the grid's bottom holding all the chain's mass leaves whole within the substep (sublimating at
+    T_d = 1200 K, or sputtered in 1e7 K gas): a jump no shorter substep removes. The jump is its start mass (the
+    exchange's ChainResult.jump, sputter's with_jump), and duu leaves it out of the grain and gas terms, as RAMSES's
+    gsd_jump_m and gsd_jump_el (merged audit CODE B1: RAMSES's exchange did not book it; the mirror counted it)."""
+    from pycalima.gsd.cell import CellInputs, Options, update
+    from pycalima.gsd.exchange import GrowthOptions
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.gsd.sputtering import sputter
+
+    grid = MassGrid.from_radii(3e-7, 3e-5, 1.0, 3.3)
+    if case.startswith("sublimation"):
+        c = _bottom_spike(grid)
+        gas = {e: 1e3 * x for e, x in GAS_PER_H.items()}
+        inp, dt = CellInputs(T=1000.0, n_H=1e3, n_e=1.0, gas=gas, T_d=1200.0), 100 * YR
+        opt = Options(processes=frozenset({"accretion"}), growth=GrowthOptions(co="none"))
+    else:
+        c = _bottom_spike(grid, sputtering="silicate")
+        gas = dict(GAS_PER_H)
+        inp, dt = CellInputs(T=1e7, n_H=1.0, n_e=1.2, gas=gas, T_d=20.0), 1e4 * YR
+        opt = Options(processes=frozenset({"sputtering"}))
+        N1, _M1, dM, jump = sputter(grid, c.N, c.M, c.erosion(inp.T, inp.n_H), dt, with_jump=True)
+        assert not np.any(N1) and jump == pytest.approx(c.M[0], rel=1e-12) and dM == pytest.approx(jump, rel=1e-12)
+    M0 = c.M[0]
+    res = update([c], inp, None, dt, opt)
+    assert not np.any(c.N) and not np.any(c.M)                       # the spike left within the substep
+    pg = c.atoms_per_gram()
+    assert all(res.gas[e] - gas[e] == pytest.approx(M0 * pg[e], rel=1e-12) for e in pg)
+    assert res.duu < 1e-10                                          # counted, the jump would make duu >> 1
+
+
 def test_precool_gives_the_coulomb_factors_of_every_stage_and_the_bare_fraction(sil_charging):
     """D[:, z] is the state's ion focusing for charge z at the area nodes, for every charge present in the gas of
     the composition's elements (here up to Fe++); neutral gas gives None. The bare fraction is the H09 coverage at each
