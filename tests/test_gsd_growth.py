@@ -512,6 +512,20 @@ def test_stages_are_drawn_by_their_flux_share_and_settled_when_overdrawn():
     assert abs(res.d_stages["Fe"].sum() - res.d_gas["Fe"]) <= 1e-15 * gas["Fe"]
 
 
+def test_a_chain_with_number_and_no_mass_takes_up_nothing():
+    """Number left in bins whose mass is gone: the exchange skips the chain (RAMSES gsd_exchange_chain's skip; merged
+    audit CODE B4), where the closure's spike at each lower edge would otherwise take up gas onto no grains."""
+    from pycalima.gsd.exchange import chain_exchange
+
+    grid, N, M, gas, stages = _silicate_cell()
+    x = {e: stages[e] for e in gas}
+    D = np.ones((grid.n_bins, 3))
+    pop, key, pg, sh = _chain("reactants", "silicate", grid, N, np.zeros_like(M), gas, x, D, 100.0, 18.0)
+    res = chain_exchange(pop, key, pg, sh, dict(gas), x, 100.0, 1e6 * YR)
+    assert res.dM == 0.0 and np.array_equal(pop.N, N) and not np.any(pop.M) and pop.overflow_M == 0.0
+    assert all(res.d_gas[e] == 0.0 and not np.any(res.d_stages[e]) and res.gas[e] == gas[e] for e in pg)
+
+
 def test_an_overdrawn_partner_rejects_the_step_and_changes_nothing():
     """The key has the least flux per unit, not the least atoms: Mg (light) with fewer atoms than Fe (heavy, the key)
     runs out first in a long step, which is refused (StepRejected) with the grains untouched; a short step passes.

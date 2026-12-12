@@ -230,6 +230,28 @@ def test_the_explosion_is_also_sampled_inside_the_bins_that_explode(silicate_cha
     assert np.all(k == 0.0)
 
 
+def test_a_bin_with_number_and_no_mass_is_empty_in_precool(silicate_charging):
+    """A bin whose mass is gone and whose number is left (the transport can leave one) gives no area, heating,
+    cooling or explosion samples: precool is that of the same state with the bin's number zero (RAMSES's precool
+    zeroes its Nb, the cooling step the number; merged audit CODE B4)."""
+    from dataclasses import replace
+
+    from pycalima.gsd.cell import CellInputs, precool
+
+    grid, ch = silicate_charging
+    inp = CellInputs(T=600.0, n_H=5e4, n_e=7.0, gas={"Si": 1.0}, photons=_isrf_photons(ch.L0, ch.L1, 2e4))
+    c = _silicate_composition(grid, ch, 5e4)
+    c.M = c.M.copy()
+    c.M[0] = 0.0
+    p = precool([c], inp)
+    p0 = precool([replace(c, N=np.where(c.M > 0.0, c.N, 0.0))], inp)
+    assert c.N[0] > 0.0 and p.area[0][0] == 0.0 and p.weights[0][0] == 0.0 and p.heating[0][0] == 0.0
+    for f in ("heating", "cooling", "weights", "area"):
+        np.testing.assert_array_equal(getattr(p, f)[0], getattr(p0, f)[0])
+    np.testing.assert_array_equal(p.explosion[0].a, p0.explosion[0].a)
+    np.testing.assert_array_equal(p.explosion[0].k, p0.explosion[0].k)
+
+
 def test_precool_neutral_grains(carbon):
     from pycalima.gsd.cell import CellInputs, Composition, precool
     from pycalima.gsd.closures import pieces, radius_moments

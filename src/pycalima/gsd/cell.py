@@ -44,7 +44,7 @@ run on the grid below it, and what grows past that grid's top is added to it. Ab
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import math
 import warnings
@@ -415,13 +415,19 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
 
     A cell without photons (``CellInputs.photon_free``, F22; on the photo-active groups, ``photo_active``, set here
     from the compositions where ``inputs`` has none) has no photoprocess: the charge and the explosion samples take
-    no photons (in any group), the band gaps no UV and the bare fraction no photodesorption."""
+    no photons (in any group), the band gaps no UV and the bare fraction no photodesorption.
+
+    A bin with number and no mass (M <= 0) is taken as empty here: no closure spike at its lower edge, no explosion
+    samples (RAMSES's precool zeroes its Nb, and the cooling step the number of a bin with no mass; merged audit CODE
+    B4)."""
     from .charging import PhotonGroups
     from .closures import area_node
 
     inputs = _with_photo_mask(compositions, inputs)
     out = Precool([], [], [], [], [], [])
     for c in compositions:
+        if np.any((np.asarray(c.N, float) > 0.0) & (np.asarray(c.M, float) <= 0.0)):
+            c = replace(c, N=np.where(np.asarray(c.M, float) > 0.0, c.N, 0.0))
         a_star, w = area_node(c.grid, c.N, c.M, c.method)
         st, expl, focus, rec = None, None, None, None
         parts = _optics_parts(c, inputs) if c.optics is not None else None

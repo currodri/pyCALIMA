@@ -829,7 +829,13 @@ def chain_exchange(pop: Population, key: str, per_gram: dict, shares: dict, gas:
       stoichiometric. One that would go negative raises ``StepRejected`` (beyond round-off: 1e-13 of its total).
     - The stages: an uptake is drawn by ``shares[e]`` (the area-weighted flux share), a stage asked for more than it
       holds giving the excess to the others (``_settle``); what is released returns in the existing fractions, as
-      RAMSES returns sputtered mass (labelled)."""
+      RAMSES returns sputtered mass (labelled).
+
+    A chain with no bin holding both number and mass is left as it is (RAMSES gsd_exchange_chain's skip; merged audit
+    CODE B4)."""
+    if not np.any((np.asarray(pop.N, float) > 0.0) & (np.asarray(pop.M, float) > 0.0)):
+        return ChainResult(key, 0.0, {e: float(gas[e]) for e in per_gram}, dict.fromkeys(per_gram, 0.0),
+                           {e: np.zeros_like(stage_fractions(stages, e), dtype=float) for e in per_gram})
     saved = (pop.N, pop.M, pop.overflow_N, pop.overflow_M)
     M0 = pop.M.sum() + pop.overflow_M
     sub = {key: float(gas[key])}
