@@ -22,7 +22,9 @@ RAMSES calls the dust twice per cooling substep (``calima/dust_interface.f90``):
 The explosion and the field emission follow one disruption law (``Composition.disruption``,
 ``pycalima.models.dust_charge.disruption``; the user's choice of 2026-12-09): the highest charge Z_top(a) a grain holds,
 and whether a step past it destroys the grain (thermodynamic or fracture limit: the explosion's sink) or sheds an ion
-and returns it to Z_top (emission limit: an erosion). The PAHs' ladder ends at the same law's top
+and returns it to Z_top (emission limit: an erosion). ``Options.processes`` with 'emission' needs 'explosion', as
+RAMSES's gsd_field_emission needs gsd_coulomb_explosion (its precool computes the samples with the explosion only;
+merged audit CODE C4). The PAHs' ladder ends at the same law's top
 (``pahchem.impact.coulomb_limit``), so the top has no jump at the molecule-grain seam.
 
 Carbon's molecular bins (``Composition.molecular_bins``) skip the grain explosion, the field emission and accretion.
@@ -726,6 +728,10 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
     unknown = set(opt.processes) - PROCESSES
     if unknown:
         raise ValueError(f"unknown processes {sorted(unknown)}; known: {sorted(PROCESSES)}")
+    if "emission" in opt.processes and "explosion" not in opt.processes:
+        raise ValueError("'emission' needs 'explosion': RAMSES computes the disruption law's samples, along which the "
+                         "field emission erodes, with the Coulomb explosion only, and refuses gsd_field_emission "
+                         "without gsd_coulomb_explosion (merged audit CODE C4)")
     gas = dict(inputs.gas)
     for c in compositions:
         missing = sorted(set(c.atoms_per_gram()) - set(gas))

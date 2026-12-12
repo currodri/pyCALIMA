@@ -265,6 +265,8 @@ def test_the_field_emission_conserves_mass_and_number_and_has_the_law_s_speed(si
     """Emission alone in hot gas: the speed at the samples is -nu m R / (4 pi a^2 rho) of their rate (1e-12); update's
     bins are the remap along it (``EMISSION_TABLE_POINTS``, walked cell by cell); grains plus gas conserve silicon to 1e-12, and the number
     changes only by the grains that shrink below the grid."""
+    from dataclasses import replace
+
     from pycalima.gsd.cell import EMISSION_TABLE_POINTS, Options, _emission_speed, precool, update
     from pycalima.gsd.remap import advance, remap, velocity_table
 
@@ -280,7 +282,12 @@ def test_the_field_emission_conserves_mass_and_number_and_has_the_law_s_speed(si
     np.testing.assert_allclose(v[on], -s.law.nu_em * m * s.k[on] / (4 * math.pi * s.a[on] ** 2 * grid.rho), rtol=1e-12)
     N0, M0 = c.N.copy(), c.M.copy()
     dt = 1e-3 * MYR
-    res = update([c], inp, pre, dt, Options(processes=frozenset({"emission"})))
+    # the emission alone: the explosion's channels without a rate ('emission' needs 'explosion', merged audit C4)
+    cat = np.isin(s.channel, ("th", "f"))
+    pre.explosion[0] = replace(s, k=np.where(cat, 0.0, s.k),
+                               k_n=[np.zeros_like(v) if q else v for q, v in zip(cat, s.k_n, strict=True)])
+    assert not pre.explosion[0].has(("th", "f"))
+    res = update([c], inp, pre, dt, Options(processes=frozenset({"explosion", "emission"})))
     assert abs(res.conservation["Si"]) < 1e-12
     table = velocity_table(_emission_speed(s), grid.a_edges[0] * 0.3, grid.a_edges[-1] * 3.0, EMISSION_TABLE_POINTS)
     N1, M1, lost, oN, oM = remap(grid, N0, M0, lambda a: advance(table, a, dt, walk=True))
@@ -288,6 +295,21 @@ def test_the_field_emission_conserves_mass_and_number_and_has_the_law_s_speed(si
     assert lost > 0.0 and oN < 1e-15 * N0.sum() and N1.sum() + lost + oN == pytest.approx(N0.sum(), rel=1e-12)
     assert c.M.sum() < M0.sum()
     assert res.gas["Si"] - inp.gas["Si"] == pytest.approx((M0.sum() - c.M.sum()) * PER_GRAM_SI, rel=1e-9)
+
+
+def test_emission_without_explosion_is_refused(silicate):
+    """'emission' without 'explosion' raises, as RAMSES refuses gsd_field_emission without gsd_coulomb_explosion: its
+    precool computes the samples the emission erodes along with the explosion only (merged audit CODE C4)."""
+    from pycalima.gsd.cell import Options, precool, update
+
+    grid, ch = silicate
+    inp = _inputs(ch, "hot1e6")
+    c = _composition(grid, ch)
+    pre = precool([c], inp)
+    N0, M0 = c.N.copy(), c.M.copy()
+    with pytest.raises(ValueError, match="'emission' needs 'explosion'"):
+        update([c], inp, pre, 1e-3 * MYR, Options(processes=frozenset({"emission", "sputtering"})))
+    assert np.array_equal(c.N, N0) and np.array_equal(c.M, M0)
 
 
 def test_the_emission_erosion_walks_the_characteristics_cell_by_cell():
