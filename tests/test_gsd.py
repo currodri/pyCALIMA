@@ -399,39 +399,243 @@ def test_the_size_correction_takes_the_ions_atomic_mass(monkeypatch):
         assert y > 0.0 and seen == [pytest.approx(A * ds.au2cgs_m, rel=1e-15)]
 
 
-# NIST ASTAR (ICRU 49), He in graphite (material 906, queried 2026-12-11): projected and CSDA ranges [g cm^-2]
-_ASTAR_HE_GRAPHITE = {1: (1.686e-6, 3.630e-6), 3: (4.872e-6, 8.755e-6), 10: (1.543e-5, 2.253e-5),
-                      30: (3.987e-5, 5.008e-5)}
+# NIST PSTAR/ASTAR (ICRU 49, queried 2026-12-12): projected ranges [g cm^-2] at E [keV]
+_NIST_PSTAR_GRAPHITE = {1: 3.051e-6, 3: 8.966e-6, 10: 2.554e-5, 30: 6.041e-5, 100: 1.528e-4, 300: 4.717e-4, 1000: 2.725e-3}
+_NIST_ASTAR_GRAPHITE = {1: 1.686e-6, 3: 4.872e-6, 10: 1.543e-5, 30: 3.987e-5, 100: 9.949e-5, 300: 2.161e-4, 1000: 5.635e-4}
+_NIST_PSTAR_SIO2 = {1: 3.684e-6, 3: 1.126e-5, 10: 3.423e-5, 30: 8.371e-5, 100: 2.167e-4, 300: 6.457e-4, 1000: 3.425e-3}
+_NIST_ASTAR_SIO2 = {1: 2.259e-6, 3: 6.761e-6, 10: 2.331e-5, 30: 6.556e-5, 100: 1.708e-4, 300: 3.635e-4, 1000: 8.662e-4}
+_NIST_PSTAR_IRON = {1: 5.311e-6, 3: 1.575e-5, 10: 5.171e-5, 30: 1.418e-4, 100: 3.906e-4, 300: 1.085e-3, 1000: 5.172e-3}
+_NIST_ASTAR_IRON = {1: 3.181e-6, 3: 8.414e-6, 10: 2.698e-5, 30: 7.793e-5, 100: 2.237e-4, 300: 5.206e-4, 1000: 1.286e-3}
 
 
-@pytest.mark.xfail(strict=True, reason="compute_penetration_depth's dE/dx: both per-atom stopping cross sections times "
-                   "n_dust = rho/M_d Z_d, the electron density (Z_d x the atom density), and an electronic term with "
-                   "the screening length for a0 and a Fermi velocity for the Bohr velocity: R_p 0.49-0.78 of ASTAR's "
-                   "projected range for He in graphite, 0.49-0.6 of K19's fit for C at 1-30 keV (CALIMA_GSD_dev "
-                   "studies/decisions_20261210, follow-up of 2026-12-11; batch B1 fixes it with the table rebuild)")
 def test_the_ion_range_matches_the_reference_ranges():
-    """The range R_p of the size correction (``compute_penetration_depth``,
-    with the ion's atomic mass) against reference ranges, within 25%: NIST
-    ASTAR's projected range for He in graphite at 1-30 keV (the SRIM-
-    equivalent standard; ASTAR starts at 1 keV), and Kirchschlager et al.
-    (2019)'s SRIM-based fit in the same module (``penetration_depth``,
-    alpha_P = -4.73) for C in carbon at 0.3-30 keV. No reference for O in
-    silicate: K19's silicate fit (alpha_P = -3.34) gives 29 nm at 1 keV,
-    which cannot be right. Expected to fail until the integrator is fixed
-    (the xfail's reason)."""
+    """The projected range R_p of the size correction (``compute_penetration_depth``
+    and Bragg's-rule ``compute_penetration_depth_bragg``) against official NIST
+    PSTAR (H) and ASTAR (He) projected ranges for Graphite, SiO2 (compound), and
+    Iron (stiff light-ion / heavy-target): within 25% over 1-100 keV and within
+    30% up to 1 MeV (CODE A1b)."""
     from pycalima.models.dust_gas_collisions import dust_sputtering as ds
 
-    ev = 1.602176634e-12
-    s = ds._get_composition_sputtering_setup("graphite", 0.1)
-    rho, Md, Zd = s["rho_dust"], s["am_dust"] * ds.au2cgs_m, s["an_dust"]
-    got, want = [], []
-    for E_keV, (rp, _csda) in _ASTAR_HE_GRAPHITE.items():
-        got.append(ds.compute_penetration_depth(E_keV * 1e3 * ev, 4.0026 * ds.au2cgs_m, rho, 2, Zd, Md))
-        want.append(rp / rho)
-    for E_keV in (0.3, 1.0, 3.0, 10.0, 30.0):
-        got.append(ds.compute_penetration_depth(E_keV * 1e3 * ev, 12.011 * ds.au2cgs_m, rho, 6, Zd, Md))
-        want.append(ds.penetration_depth(6, ds.size_correction_fitparams["C"]["alpha_P"], E_keV * 1e3))
-    np.testing.assert_allclose(got, want, rtol=0.25)
+    ev = ds.eV2erg
+    sio2_elems = ((14, 28.085, 1.0 / 3.0), (8, 15.999, 2.0 / 3.0))
+
+    cases = [
+        # (table, ion_A, ion_Z, rho, fn)
+        (_NIST_PSTAR_GRAPHITE, 1.008, 1, 2.24, lambda E, m, Z, rho: ds.compute_penetration_depth(E, m, rho, Z, 6, 12.011 * ds.au2cgs_m)),
+        (_NIST_ASTAR_GRAPHITE, 4.0026, 2, 2.24, lambda E, m, Z, rho: ds.compute_penetration_depth(E, m, rho, Z, 6, 12.011 * ds.au2cgs_m)),
+        (_NIST_PSTAR_SIO2, 1.008, 1, 2.20, lambda E, m, Z, rho: ds.compute_penetration_depth_bragg(E, m, rho, Z, sio2_elems)),
+        (_NIST_ASTAR_SIO2, 4.0026, 2, 2.20, lambda E, m, Z, rho: ds.compute_penetration_depth_bragg(E, m, rho, Z, sio2_elems)),
+        (_NIST_PSTAR_IRON, 1.008, 1, 7.87, lambda E, m, Z, rho: ds.compute_penetration_depth(E, m, rho, Z, 26, 55.845 * ds.au2cgs_m)),
+        (_NIST_ASTAR_IRON, 4.0026, 2, 7.87, lambda E, m, Z, rho: ds.compute_penetration_depth(E, m, rho, Z, 26, 55.845 * ds.au2cgs_m)),
+    ]
+    for table, A, Z, rho, fn in cases:
+        for E_keV, rp_gcm2 in table.items():
+            got = fn(E_keV * 1e3 * ev, A * ds.au2cgs_m, Z, rho)
+            want = rp_gcm2 / rho
+            rtol = 0.25 if E_keV <= 100 else 0.30
+            assert got == pytest.approx(want, rel=rtol), f"A={A}, Z={Z}, E={E_keV} keV: got={got}, want={want}"
+
+
+def test_charged_sputtering_satisfies_exact_boltzmann_identity():
+    """With the classical Coulomb cross-section factor (1 + phi/E_i), changing
+    variables to impact energy E_eff = E_i + phi gives the exact identity
+    <Y v>(T, phi) = exp(phi / kT) <Y v>(T, 0) for every phi <= E_sp (both
+    repulsive phi < 0 and attractive 0 < phi <= E_sp; CODE A7)."""
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    s = ds._get_composition_sputtering_setup("graphite", 0.01)
+    a = s["a_dust"]
+    A, Z = 4.0026, 2  # He
+    T = 1.0e6
+    kT_eV = ds.kb * T / ds.eV2erg
+    E_sp = ds.threshold_energy(s["surface_energy"], s["am_dust"], A)
+    fit = s["bocchio_fitparams"]
+    nbins = 250
+
+    r0 = ds.average_yields_T((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                              s["am_dust"], A, s["an_dust"], Z, Z, fit, fit["E_exec"],
+                              T, nbins, True, False))
+    assert r0 > 0.0
+
+    # Test phi = 0, repulsive phi < 0, and attractive 0 < phi <= E_sp
+    phis = np.array([-2.0 * kT_eV, -0.5 * kT_eV, 0.0, 0.5 * E_sp, 0.95 * E_sp])
+    batch = ds.average_yields_T_phi_batch((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                           s["am_dust"], A, s["an_dust"], Z, fit, fit["E_exec"],
+                                           T, nbins, True, phis, None, None))
+    for j, phi in enumerate(phis):
+        want = np.exp(phi / kT_eV) * r0
+        r_phi = ds.average_yields_T_fixed_phi((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                               s["am_dust"], A, s["an_dust"], Z, fit, fit["E_exec"],
+                                               T, nbins, True, float(phi)))
+        assert r_phi == pytest.approx(want, rel=2e-3), f"fixed_phi phi={phi}"
+        assert batch[j] == pytest.approx(want, rel=2e-3), f"phi_batch phi={phi}"
+
+        # Matching dust charge Zg such that -Z * Zg * e^2 / (a * eV2erg) == phi
+        Zg = -phi * a * ds.eV2erg / (Z * ds.elem_charge**2)
+        r_chg = ds.average_yields_T_fixed_charge((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                                  s["am_dust"], A, s["an_dust"], Z, Z, fit, fit["E_exec"],
+                                                  T, nbins, True, float(Zg)))
+        assert r_chg == pytest.approx(want, rel=2e-3), f"fixed_charge phi={phi}"
+
+
+def test_multimaterial_sputtering_registry_and_arbitrary_bins():
+    """Sputtering supports arbitrary compositions (registry + custom dict),
+    propagates explicit ``rho`` into the penetration depth, refuses
+    ``size_correction=True`` where no Bocchio fit exists (e.g. iron), and
+    conserves mass against an analytic constant-rate shift on arbitrary grids."""
+    from pycalima.gsd.sputtering import erosion_rate, sputter
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    T, n_H = 1.0e6, 1.0
+    for mat in ("graphite", "a-c", "graphite_t94", "silicate", "olivine", "forsterite", "enstatite"):
+        r = erosion_rate(mat, T, n_H, size_correction=True)
+        vals = r(np.array([1e-7, 1e-6, 1e-5]))
+        assert np.all(np.isfinite(vals)) and np.all(vals < 0.0), f"bad rates for {mat}: {vals}"
+
+    # graphite_t94 (7.5 eV) erodes more slowly than graphite / a-c (4.0 eV)
+    assert abs(erosion_rate("graphite_t94", T, n_H)(1e-5)) < abs(erosion_rate("graphite", T, n_H)(1e-5))
+
+    # iron has no Bocchio fit: size_correction=True raises, False works
+    with pytest.raises(ValueError, match="Bocchio"):
+        erosion_rate("iron", T, n_H, size_correction=True)
+    r_fe = erosion_rate("iron", T, n_H, size_correction=False)
+    assert float(r_fe(1e-5)) < 0.0
+
+    # Custom material dict works without editing dust_sputtering.py (both without and with Bocchio fit)
+    sic = {"rho_dust": 3.21, "am_dust": 20.048, "an_dust": 10, "surface_energy": 6.3, "Kparam": 0.2,
+           "elements": ((14, 28.085, 0.5), (6, 12.011, 0.5))}
+    assert float(erosion_rate(sic, T, n_H, size_correction=False)(1e-5)) < 0.0
+    sic_fit = dict(sic, bocchio_fitparams=dict(ds.size_correction_fitparams["C"]))
+    assert float(erosion_rate(sic_fit, T, n_H, size_correction=True)(1e-6)) < 0.0
+
+    # Explicit rho changes the penetration depth at 1 nm (not only the 1/rho prefactor)
+    r_rho1 = erosion_rate("graphite", 1.0e7, n_H, rho=2.24, size_correction=True)(1e-7)
+    r_rho2 = erosion_rate("graphite", 1.0e7, n_H, rho=1.60, size_correction=True)(1e-7)
+    assert abs(r_rho2 / r_rho1 - 2.24 / 1.60) > 0.05
+
+    # Analytic constant-rate mass conservation on arbitrary bin counts (1, 2, 4, 7, 14) + graded grid
+    rho = 1.6
+    da_dt = -1.0e-12  # [cm s^-1]
+    dt = 1.0e5  # shrinks every grain by da = 1e-7 cm
+    grid_specs = [np.geomspace(1e-7, 1e-4, nb + 1) for nb in (1, 2, 4, 7, 14)]
+    grid_specs.append(np.array([1e-7, 3e-7, 2e-6, 5e-6, 4e-5, 1e-4]))  # non-uniform graded grid
+    for a_edges in grid_specs:
+        m_edges = (4.0 * np.pi / 3.0) * rho * a_edges**3
+        g = MassGrid(m_edges, rho=rho)
+        n_bins = g.n_bins
+        # Single monodisperse spike well above the bottom edge (exact analytic mass loss)
+        a0 = 1.0e-5
+        N0 = np.zeros(n_bins)
+        M0 = np.zeros(n_bins)
+        idx = int(np.searchsorted(g.a_edges, a0) - 1)
+        assert 0 <= idx < n_bins
+        N0[idx] = 1.0e-8
+        M0[idx] = N0[idx] * (4.0 * np.pi / 3.0) * rho * a0**3
+        N1, M1, dM_gas = sputter(g, N0, M0, lambda a: np.full_like(a, da_dt, dtype=float), dt)
+        a1 = a0 + da_dt * dt
+        want_M1 = N0[idx] * (4.0 * np.pi / 3.0) * rho * a1**3
+        want_dM = M0[idx] - want_M1
+        assert np.sum(M1) == pytest.approx(want_M1, rel=1e-6)
+        assert dM_gas == pytest.approx(want_dM, rel=1e-6)
+        assert np.sum(N1) == pytest.approx(np.sum(N0), rel=1e-12)
+        # Also verify lowest-bin erosion conserves total mass (M1 + dM_gas == M0)
+        N_lo = np.zeros(n_bins)
+        M_lo = np.zeros(n_bins)
+        a_lo_mid = np.sqrt(g.a_edges[0] * g.a_edges[1])
+        N_lo[0] = 1.0e-8
+        M_lo[0] = N_lo[0] * (4.0 * np.pi / 3.0) * rho * a_lo_mid**3
+        N1_lo, M1_lo, dM_lo = sputter(g, N_lo, M_lo, lambda a: np.full_like(a, da_dt, dtype=float), dt)
+        assert np.sum(M1_lo) + dM_lo == pytest.approx(np.sum(M_lo), rel=1e-12)
+
+
+@pytest.mark.gsd_quick
+def test_electronic_stopping_is_smooth_and_cache_handles_float_z_and_edges():
+    """Electronic stopping has no branch-cut discontinuity, range cache distinguishes
+    non-integer Z, and the range table is continuous across its 1 eV and 100 MeV edges."""
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    # 1. C^inf smoothness of electronic_stopping_cs across 1 keV .. 100 MeV
+    Es = np.geomspace(1e3, 1e8, 200) * ds.eV2erg
+    for Zi, Mi in ((1, 1.008), (2, 4.003), (6, 12.011), (8, 15.999), (26, 55.845)):
+        mi_g = Mi * ds.au2cgs_m
+        for Zt, Mt in ((6, 12.011), (8, 15.999), (14, 28.085), (26, 55.845)):
+            vals = np.array([ds.electronic_stopping_cs(1.0, 1.0, Zi, Zt, Mt * ds.au2cgs_m, mi_g, E)
+                             for E in Es])
+            ratios = np.maximum(vals[1:] / vals[:-1], vals[:-1] / vals[1:])
+            assert float(np.max(ratios)) < 1.10
+
+    # 2. Range cache must not collide on non-integer Z (e.g. Z=6.9 vs Z=6.0)
+    mi = 1.00794 * ds.au2cgs_m
+    md = 12.011 * ds.au2cgs_m
+    E = 1e3 * ds.eV2erg
+    r_69 = ds.compute_penetration_depth(E, mi, 2.26, 1, 6.9, md)
+    r_60 = ds.compute_penetration_depth(E, mi, 2.26, 1, 6.0, md)
+    assert abs(r_69 - r_60) / r_60 > 0.05
+
+    # 3. Continuity across the 1 eV and 100 MeV table boundaries
+    for e_edge in (1.0, 1.0e8):
+        r_lo = ds.compute_penetration_depth(0.999 * e_edge * ds.eV2erg, mi, 2.26, 1, 6.0, md)
+        r_hi = ds.compute_penetration_depth(1.001 * e_edge * ds.eV2erg, mi, 2.26, 1, 6.0, md)
+        assert abs(r_hi - r_lo) / r_hi < 0.01
+
+
+@pytest.mark.gsd_quick
+def test_charged_sputtering_tables_match_bragg_and_support_iron(tmp_path, monkeypatch):
+    """All 4 charged-sputtering paths use Bragg's rule consistently for compounds,
+    and export_rates_T_phi handles iron (no Bocchio fit) cleanly."""
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    a = 1.0e-6  # 10 nm
+    T = 3.0e6
+    A_ion, Z_ion = 1.00794, 1
+    for mat in ("silicate", "enstatite"):
+        s = ds._get_composition_sputtering_setup(mat, a * 1e4)
+        fit = s["bocchio_fitparams"]
+        E_exec = fit.get("E_exec", 0.0)
+        elems = s["elements"]
+
+        r_ref = ds.average_yields_T((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                     s["am_dust"], A_ion, s["an_dust"], Z_ion, Z_ion,
+                                     fit, E_exec, T, 150, True, False, elems))
+        r_phi = ds.average_yields_T_fixed_phi((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                               s["am_dust"], A_ion, s["an_dust"], Z_ion,
+                                               fit, E_exec, T, 150, True, 0.0, elems))
+        E_sp = ds.threshold_energy(s["surface_energy"], s["am_dust"], A_ion)
+        E_lu, Y_lu = ds._build_sputtering_yield_lookup(
+            a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+            s["am_dust"], A_ion, s["an_dust"], Z_ion,
+            fit, E_exec, True, E_sp, 1e7, nE_lookup=512, elements=elems)
+        r_batch = ds.average_yields_T_phi_batch((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                                 s["am_dust"], A_ion, s["an_dust"], Z_ion,
+                                                 fit, E_exec, T, 150, True, np.array([0.0]),
+                                                 E_lu, Y_lu, elems))[0]
+        r_fc = ds.average_yields_T_fixed_charge((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                                 s["am_dust"], A_ion, s["an_dust"], Z_ion, Z_ion,
+                                                 fit, E_exec, T, 150, True, 0.0, elems))
+        assert r_phi == pytest.approx(r_ref, rel=1e-6)
+        assert r_fc == pytest.approx(r_ref, rel=1e-6)
+        assert r_batch == pytest.approx(r_ref, rel=5e-3)
+
+    # Iron through export_rates_T_phi: size_correction=True raises ValueError, False succeeds
+    monkeypatch.setattr(ds, "_sputtering_output_dir", lambda: tmp_path)
+    with pytest.raises(ValueError, match="Bocchio"):
+        ds.export_rates_T_phi(
+            1e5, 1e6, dust_type=None,
+            ion_atomic_masses=[1.008], ion_atomic_numbers=[1],
+            Zk_min=1, Zk_max=1, dustlabel="iron_test",
+            composition="iron", grain_radius_micron=0.1,
+            nT=3, nphi=3, nbins_v=32, do_size_correction=True,
+        )
+    res = ds.export_rates_T_phi(
+        1e5, 1e6, dust_type=None,
+        ion_atomic_masses=[1.008], ion_atomic_numbers=[1],
+        Zk_min=1, Zk_max=1, dustlabel="iron_test",
+        composition="iron", grain_radius_micron=0.1,
+        nT=3, nphi=3, nbins_v=32, do_size_correction=False,
+        phi_min=-10.0, phi_max=10.0,
+    )
+    assert res["rates"][0].shape == (3, 3)
+    assert np.all(np.isfinite(res["rates"][0]))
 
 
 def test_sputtering_rate_is_smooth_in_T_where_the_old_tail_cut_jumped():

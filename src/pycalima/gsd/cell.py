@@ -81,8 +81,8 @@ class Composition:
       grains.
     - ``material``: the shattering material (a ``shattering.MATERIALS`` entry, or a ``materials.GrainMaterial``'s
       ``shatter``).
-    - ``sputtering``: the ``sputtering.erosion_rate`` material ('graphite', 'silicate'), a callable
-      (T, n_H) -> da/dt(a), or None.
+    - ``sputtering``: the ``sputtering.erosion_rate`` material ('graphite', 'a-c', 'graphite_t94', 'silicate',
+      'olivine', 'forsterite', 'enstatite', 'iron', or a custom dict), a callable (T, n_H) -> da/dt(a), or None.
     - ``sublimation``: the ``sublimation_kinetics`` model of accretion and sublimation, or None.
     - ``charging``: a ``charging.AreaNodeCharging``, or None for neutral grains.
     - ``optics``: an ``optics.PseudoBinOptics`` on ``grid``, or None. With it, precool computes the dust temperature
