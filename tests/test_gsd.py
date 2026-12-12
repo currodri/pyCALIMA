@@ -436,6 +436,48 @@ def test_the_ion_range_matches_the_reference_ranges():
             assert got == pytest.approx(want, rel=rtol), f"A={A}, Z={Z}, E={E_keV} keV: got={got}, want={want}"
 
 
+def test_charged_sputtering_satisfies_exact_boltzmann_identity():
+    """With the classical Coulomb cross-section factor (1 + phi/E_i), changing
+    variables to impact energy E_eff = E_i + phi gives the exact identity
+    <Y v>(T, phi) = exp(phi / kT) <Y v>(T, 0) for every phi <= E_sp (both
+    repulsive phi < 0 and attractive 0 < phi <= E_sp; CODE A7)."""
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    s = ds._get_composition_sputtering_setup("graphite", 0.01)
+    a = s["a_dust"]
+    A, Z = 4.0026, 2  # He
+    T = 1.0e6
+    kT_eV = ds.kb * T / ds.eV2erg
+    E_sp = ds.threshold_energy(s["surface_energy"], s["am_dust"], A)
+    fit = s["bocchio_fitparams"]
+    nbins = 250
+
+    r0 = ds.average_yields_T((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                              s["am_dust"], A, s["an_dust"], Z, Z, fit, fit["E_exec"],
+                              T, nbins, True, False))
+    assert r0 > 0.0
+
+    # Test phi = 0, repulsive phi < 0, and attractive 0 < phi <= E_sp
+    phis = np.array([-2.0 * kT_eV, -0.5 * kT_eV, 0.0, 0.5 * E_sp, 0.95 * E_sp])
+    batch = ds.average_yields_T_phi_batch((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                           s["am_dust"], A, s["an_dust"], Z, fit, fit["E_exec"],
+                                           T, nbins, True, phis, None, None))
+    for j, phi in enumerate(phis):
+        want = np.exp(phi / kT_eV) * r0
+        r_phi = ds.average_yields_T_fixed_phi((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                               s["am_dust"], A, s["an_dust"], Z, fit, fit["E_exec"],
+                                               T, nbins, True, float(phi)))
+        assert r_phi == pytest.approx(want, rel=2e-3), f"fixed_phi phi={phi}"
+        assert batch[j] == pytest.approx(want, rel=2e-3), f"phi_batch phi={phi}"
+
+        # Matching dust charge Zg such that -Z * Zg * e^2 / (a * eV2erg) == phi
+        Zg = -phi * a * ds.eV2erg / (Z * ds.elem_charge**2)
+        r_chg = ds.average_yields_T_fixed_charge((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                                  s["am_dust"], A, s["an_dust"], Z, Z, fit, fit["E_exec"],
+                                                  T, nbins, True, float(Zg)))
+        assert r_chg == pytest.approx(want, rel=2e-3), f"fixed_charge phi={phi}"
+
+
 def test_sputtering_rate_is_smooth_in_T_where_the_old_tail_cut_jumped():
     """<Y v>_T integrates from the threshold to 40 kT above it, limits that
     are continuous in T. The old top, halved until the Maxwellian fell below

@@ -380,7 +380,8 @@ def average_yields_T(args):
     # 2. Velocity grid from the threshold energy (raised by the grain's
     #    Coulomb barrier) over the Maxwellian's tail
     E_sp = threshold_energy(surface_energy,dust_atomic_mass,ion_atomic_mass)
-    E_th = E_sp + ion_charge * Zmean * elem_charge**2. / dust_radius / eV2erg # [eV]
+    E_charge = ion_charge * Zmean * elem_charge**2. / dust_radius / eV2erg # [eV] (>0 repulsive)
+    E_th = E_sp + E_charge # [eV]
     v = _maxwellian_velocity_grid(E_th, E_th, ion_atomic_mass*au2cgs_m, Tgas, nbins_v)
     Y_v = np.zeros(nbins_v)
 
@@ -390,12 +391,16 @@ def average_yields_T(args):
         Ei = 0.5 * ion_atomic_mass * au2cgs_m * vi**2. # [erg]
         Ei = Ei / eV2erg
         mb_factor = Maxwell_Boltzmann_function(vi,ion_atomic_mass*au2cgs_m,Tgas)
-        Y = sputtering_yield(dust_radius,surface_energy,Kparam,rho_dust,
-                                dust_atomic_mass,ion_atomic_mass,
-                                dust_atomic_number,ion_atomic_number,ion_charge,
-                                bocchio_fit_params,E_exec,Ei,
-                                do_size_correction,Zmean)
-        Y_v[i] = mb_factor * vi * Y
+        coulomb_fac = max(0.0, 1.0 - E_charge / Ei) if Ei > 0.0 else 0.0
+        if coulomb_fac <= 0.0:
+            Y = 0.0
+        else:
+            Y = sputtering_yield(dust_radius,surface_energy,Kparam,rho_dust,
+                                    dust_atomic_mass,ion_atomic_mass,
+                                    dust_atomic_number,ion_atomic_number,ion_charge,
+                                    bocchio_fit_params,E_exec,Ei,
+                                    do_size_correction,Zmean)
+        Y_v[i] = mb_factor * vi * coulomb_fac * Y
         if Y == 0.0:
             n_size_corr += 1
 
@@ -748,15 +753,17 @@ def average_yields_T_fixed_phi(args):
         Ei_eff = Ei + E_charge
 
         mb_factor = Maxwell_Boltzmann_function(vi, ion_atomic_mass * au2cgs_m, Tgas)
-        if Ei_eff <= 0.0:
+        if Ei_eff <= 0.0 or Ei <= 0.0:
             Y = 0.0
+            coulomb_fac = 0.0
         else:
+            coulomb_fac = Ei_eff / Ei
             Y = sputtering_yield(dust_radius, surface_energy, Kparam, rho_dust,
                                  dust_atomic_mass, ion_atomic_mass,
                                  dust_atomic_number, ion_atomic_number, 0,
                                  bocchio_fit_params, E_exec, Ei_eff,
                                  do_size_correction, 0.0)
-        Y_v[i] = mb_factor * vi * Y
+        Y_v[i] = mb_factor * vi * coulomb_fac * Y
 
     return np.trapezoid(Y_v, v)
 
@@ -791,13 +798,15 @@ def average_yields_T_phi_batch(args):
 
     for jphi, phi in enumerate(phi_grid):
         Ei_eff = Ei + phi
-        valid = Ei_eff > 0.0
+        valid = (Ei_eff > 0.0) & (Ei > 0.0)
 
         if not np.any(valid):
             Y_phi[jphi] = 0.0
             continue
 
         Y_v = np.zeros(nbins_v, dtype=float)
+        coulomb_fac = np.zeros(nbins_v, dtype=float)
+        coulomb_fac[valid] = Ei_eff[valid] / Ei[valid]
         if use_lookup:
             Y_v[valid] = np.interp(Ei_eff[valid], E_lookup, Y_lookup, left=0.0, right=Y_lookup[-1])
         else:
@@ -811,7 +820,7 @@ def average_yields_T_phi_batch(args):
                     do_size_correction, 0.0,
                 )
 
-        Y_phi[jphi] = np.trapezoid(mb_v * Y_v, v)
+        Y_phi[jphi] = np.trapezoid(mb_v * coulomb_fac * Y_v, v)
 
     return Y_phi
 
@@ -1864,7 +1873,8 @@ def average_yields_T_fixed_charge(args):
     # 2. Velocity grid from the threshold energy (raised by the grain's
     #    Coulomb barrier) over the Maxwellian's tail
     E_sp = threshold_energy(surface_energy,dust_atomic_mass,ion_atomic_mass)
-    E_th = E_sp + ion_charge * Zmean * elem_charge**2. / dust_radius / eV2erg # [eV]
+    E_charge = ion_charge * Zmean * elem_charge**2. / dust_radius / eV2erg # [eV] (>0 repulsive)
+    E_th = E_sp + E_charge # [eV]
     v = _maxwellian_velocity_grid(E_th, E_th, ion_atomic_mass*au2cgs_m, Tgas, nbins_v)
     Y_v = np.zeros(nbins_v)
     
@@ -1873,12 +1883,16 @@ def average_yields_T_fixed_charge(args):
         Ei = 0.5 * ion_atomic_mass * au2cgs_m * vi**2. # [erg]
         Ei = Ei / eV2erg
         mb_factor = Maxwell_Boltzmann_function(vi,ion_atomic_mass*au2cgs_m,Tgas)
-        Y = sputtering_yield(dust_radius,surface_energy,Kparam,rho_dust,
-                                dust_atomic_mass,ion_atomic_mass,
-                                dust_atomic_number,ion_atomic_number,ion_charge,
-                                bocchio_fit_params,E_exec,Ei,
-                                do_size_correction,Zmean)
-        Y_v[i] = mb_factor * vi * Y
+        coulomb_fac = max(0.0, 1.0 - E_charge / Ei) if Ei > 0.0 else 0.0
+        if coulomb_fac <= 0.0:
+            Y = 0.0
+        else:
+            Y = sputtering_yield(dust_radius,surface_energy,Kparam,rho_dust,
+                                    dust_atomic_mass,ion_atomic_mass,
+                                    dust_atomic_number,ion_atomic_number,ion_charge,
+                                    bocchio_fit_params,E_exec,Ei,
+                                    do_size_correction,Zmean)
+        Y_v[i] = mb_factor * vi * coulomb_fac * Y
 
     # 3. Integrate Y_v with the trapezoid method
     Y0 = trapezoid(Y_v,v)
