@@ -73,13 +73,14 @@ def erosion_rate(material, T, n_H, rho=None, ions=SOLAR_IONS, size_correction=Tr
         if size_correction and fit is None:
             raise ValueError(f"size_correction=True is not available for material {material!r} "
                              "(no Bocchio size-correction fit); pass size_correction=False or a custom dict.")
-        E_exec = fit["E_exec"] if fit is not None else 0.0
+        E_exec = fit.get("E_exec", 0.0) if fit is not None else 0.0
         rho_eff = float(rho) if rho is not None else float(s["rho_dust"])
         elems = s.get("elements")
+        cm = s.get("charge_model")
         yv = sum(x * ds.average_yields_T((a, s["surface_energy"], s["Kparam"], rho_eff,
                                           s["am_dust"], A, s["an_dust"], Z, Z,
                                           fit, E_exec, float(T), nbins_v,
-                                          size_correction, False, elems))
+                                          size_correction, False, elems, cm))
                  for A, Z, x in ions)
         rates[k] = -s["am_dust"] * _AMU / (2.0 * rho_eff) * n_H * yv
     if not size_correction:

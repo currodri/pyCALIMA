@@ -132,7 +132,9 @@ def Maxwell_Boltzmann_function(v,m,T):
 # in steps with T, and the rates jumped, by +27 % for He at 3.7e4 K.)
 _TAIL_KT = 40.0
 # Lowest start [kT] when an attractive grain potential removes the threshold:
-# f(v) v dv goes as E dE there, so the part below is ~(1e-4)^2 / 2 of the average.
+# with the Coulomb focusing factor (1 + phi/E_i), f(v) v (1 + phi/E_i) dv goes
+# as (E + phi) dE near E -> 0, so the omitted part below _FLOOR_KT is
+# ~1e-4 * phi / (phi + kT) of the average (negligible).
 _FLOOR_KT = 1e-4
 
 
@@ -286,7 +288,8 @@ def sputtering_yield(dust_radius,surface_energy,Kparam,rho_dust,
                         bocchio_fit_params,E_exec,ion_energy,
                         do_size_correction=False,
                         dust_charge=0,
-                        elements=None):
+                        elements=None,
+                        _range_table=None):
     """Sputtering yields for ion collisions of a particular energy and charge.
 
     Args:
@@ -324,11 +327,14 @@ def sputtering_yield(dust_radius,surface_energy,Kparam,rho_dust,
         if bocchio_fit_params is None:
             raise ValueError("size_correction=True requires bocchio_fit_params (not available for this material).")
         # 2. Compute the ion projected range R_p (CODE A1, A1b)
-        if elements is not None and len(elements) > 1:
-            rp = compute_penetration_depth_bragg(ion_energy*eV2erg, ion_atomic_mass*au2cgs_m,
+        e_erg = ion_energy * eV2erg
+        if _range_table is not None and _RANGE_TABLE_E_MIN <= e_erg <= _RANGE_TABLE_E_MAX:
+            rp = float(np.exp(np.interp(np.log(e_erg), _range_table[0], _range_table[1])))
+        elif elements is not None and len(elements) >= 1:
+            rp = compute_penetration_depth_bragg(e_erg, ion_atomic_mass*au2cgs_m,
                                                  rho_dust, ion_atomic_number, elements)
         else:
-            rp = compute_penetration_depth(ion_energy*eV2erg,ion_atomic_mass*au2cgs_m,rho_dust,ion_atomic_number,dust_atomic_number,
+            rp = compute_penetration_depth(e_erg,ion_atomic_mass*au2cgs_m,rho_dust,ion_atomic_number,dust_atomic_number,
                                             dust_atomic_mass*au2cgs_m)
         # 3. Compute the size-dependent correction
         x = dust_radius / (0.7 * rp)
@@ -383,12 +389,14 @@ def average_yields_T(args):
             ion_charge,bocchio_fit_params,E_exec,Tgas,\
             nbins_v,do_size_correction,do_dust_charge,elements = args
         charge_model = None
-    else:
+    elif len(args) == 17:
         dust_radius,surface_energy,Kparam,rho_dust,\
             dust_atomic_mass,ion_atomic_mass,\
             dust_atomic_number,ion_atomic_number,\
             ion_charge,bocchio_fit_params,E_exec,Tgas,\
             nbins_v,do_size_correction,do_dust_charge,elements,charge_model = args
+    else:
+        raise ValueError(f"average_yields_T expects 15, 16, or 17 arguments, got {len(args)}")
 
     # 1. Compute the mean dust charge
     if do_dust_charge:
@@ -405,6 +413,10 @@ def average_yields_T(args):
     v = _maxwellian_velocity_grid(E_th, E_th, ion_atomic_mass*au2cgs_m, Tgas, nbins_v)
     Y_v = np.zeros(nbins_v)
 
+    range_tab = (_resolve_range_table(ion_atomic_mass*au2cgs_m, rho_dust, ion_atomic_number,
+                                      dust_atomic_number, dust_atomic_mass*au2cgs_m, elements)
+                 if do_size_correction else None)
+
     n_size_corr = 0
     for i in range(0, nbins_v):
         vi = v[i] # [cm/s]
@@ -419,7 +431,8 @@ def average_yields_T(args):
                                     dust_atomic_mass,ion_atomic_mass,
                                     dust_atomic_number,ion_atomic_number,ion_charge,
                                     bocchio_fit_params,E_exec,Ei,
-                                    do_size_correction,Zmean,elements=elements)
+                                    do_size_correction,Zmean,elements=elements,
+                                    _range_table=range_tab)
         Y_v[i] = mb_factor * vi * coulomb_fac * Y
         if Y == 0.0:
             n_size_corr += 1
@@ -736,7 +749,7 @@ SPUTTERING_MATERIALS = {
         'am_dust': 12.011,
         'an_dust': 6,
         'bocchio_fitparams': size_correction_fitparams['C'],
-        'Kparam': Ksput['C'],
+        'Kparam': 0.61,  # Tielens et al. (1994) Table 3 / Nozawa et al. (2006) Table 4
         'surface_energy': 7.5,
         'elements': ((6, 12.011, 1.0),),
         'charge_model': 'graphite',
@@ -759,7 +772,7 @@ SPUTTERING_MATERIALS = {
         'an_dust': int(round((2 * 12 + 14 + 4 * 8) / 7.0)),
         'bocchio_fitparams': size_correction_fitparams['MgSiO4'],
         'Kparam': Ksput['Sil'],
-        'surface_energy': U0['Sil'],
+        'surface_energy': 5.8,  # Nozawa et al. (2006) Table 4 (Mg2SiO4)
         'elements': _FORST_ELEMENTS,
         'charge_model': 'silicate',
         'grain_type': 'forsterite',
@@ -770,7 +783,7 @@ SPUTTERING_MATERIALS = {
         'an_dust': int(round((12 + 14 + 3 * 8) / 5.0)),
         'bocchio_fitparams': size_correction_fitparams['MgSiO3'],
         'Kparam': Ksput['Sil'],
-        'surface_energy': U0['Sil'],
+        'surface_energy': 6.0,  # Nozawa et al. (2006) Table 4 (MgSiO3)
         'elements': _ENST_ELEMENTS,
         'charge_model': 'silicate',
         'grain_type': 'enstatite',
@@ -780,10 +793,10 @@ SPUTTERING_MATERIALS = {
         'am_dust': 55.845,
         'an_dust': 26,
         'bocchio_fitparams': None,
-        'Kparam': Ksput['Fe'],
-        'surface_energy': U0['Fe'],
+        'Kparam': 0.23,  # Tielens et al. (1994) / Nozawa et al. (2006) Table 4
+        'surface_energy': 4.31,  # Tielens et al. (1994) / Nozawa et al. (2006) Table 4
         'elements': ((26, 55.845, 1.0),),
-        'charge_model': 'silicate',
+        'charge_model': 'silicate',  # fallback until dedicated metallic-Fe charging (Topic 3)
         'grain_type': 'iron',
     },
 }
@@ -809,7 +822,14 @@ def _get_composition_sputtering_setup(composition, grain_size_micron):
             raise ValueError(f"custom sputtering composition dict missing required keys: {missing}")
         spec = dict(composition)
         spec.setdefault('bocchio_fitparams', None)
-        spec.setdefault('elements', ((int(round(spec['an_dust'])), float(spec['am_dust']), 1.0),))
+        if spec['bocchio_fitparams'] is not None:
+            fit_req = ('a', 'b', 'c', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6')
+            fit_missing = [k for k in fit_req if k not in spec['bocchio_fitparams']]
+            if fit_missing:
+                raise ValueError(f"custom bocchio_fitparams missing required keys: {fit_missing}")
+            spec['bocchio_fitparams'] = dict(spec['bocchio_fitparams'])
+        spec.setdefault('elements', ((float(spec['an_dust']), float(spec['am_dust']), 1.0),))
+        spec['elements'] = tuple(tuple(e) for e in spec['elements'])
         spec.setdefault('charge_model', 'graphite' if int(round(spec['an_dust'])) == 6 else 'silicate')
         spec.setdefault('grain_type', 'custom')
     else:
@@ -818,6 +838,8 @@ def _get_composition_sputtering_setup(composition, grain_size_micron):
             known = sorted(SPUTTERING_MATERIALS)
             raise ValueError(f"unknown sputtering composition {composition!r}; known: {known}")
         spec = dict(SPUTTERING_MATERIALS[comp])
+        if spec['bocchio_fitparams'] is not None:
+            spec['bocchio_fitparams'] = dict(spec['bocchio_fitparams'])
 
     spec['a_dust'] = a_dust
     spec['grain_radius_label'] = _nearest_grain_radius_label(a_dust)
@@ -845,11 +867,21 @@ def _resolve_sputtering_setup(dust_type, composition=None, grain_size_micron=Non
 def average_yields_T_fixed_phi(args):
     """Average sputtering yield over Maxwell-Boltzmann velocities at fixed phi (in eV)."""
 
-    dust_radius, surface_energy, Kparam, rho_dust, \
-        dust_atomic_mass, ion_atomic_mass, \
-        dust_atomic_number, ion_atomic_number, \
-        bocchio_fit_params, E_exec, Tgas, \
-        nbins_v, do_size_correction, phi = args
+    if len(args) == 14:
+        dust_radius, surface_energy, Kparam, rho_dust, \
+            dust_atomic_mass, ion_atomic_mass, \
+            dust_atomic_number, ion_atomic_number, \
+            bocchio_fit_params, E_exec, Tgas, \
+            nbins_v, do_size_correction, phi = args
+        elements = None
+    elif len(args) == 15:
+        dust_radius, surface_energy, Kparam, rho_dust, \
+            dust_atomic_mass, ion_atomic_mass, \
+            dust_atomic_number, ion_atomic_number, \
+            bocchio_fit_params, E_exec, Tgas, \
+            nbins_v, do_size_correction, phi, elements = args
+    else:
+        raise ValueError(f"average_yields_T_fixed_phi expects 14 or 15 arguments, got {len(args)}")
 
     E_sp = threshold_energy(surface_energy, dust_atomic_mass, ion_atomic_mass)
     v = _maxwellian_velocity_grid(E_sp - phi, E_sp - phi, ion_atomic_mass * au2cgs_m,
@@ -860,6 +892,9 @@ def average_yields_T_fixed_phi(args):
     # With the adopted convention, phi > 0 means opposite grain/ion signs
     # (attractive interaction), so the ion gains energy near the grain.
     E_charge = phi
+    range_tab = (_resolve_range_table(ion_atomic_mass * au2cgs_m, rho_dust, ion_atomic_number,
+                                      dust_atomic_number, dust_atomic_mass * au2cgs_m, elements)
+                 if do_size_correction else None)
 
     for i in range(0, nbins_v):
         vi = v[i]
@@ -876,7 +911,8 @@ def average_yields_T_fixed_phi(args):
                                  dust_atomic_mass, ion_atomic_mass,
                                  dust_atomic_number, ion_atomic_number, 0,
                                  bocchio_fit_params, E_exec, Ei_eff,
-                                 do_size_correction, 0.0)
+                                 do_size_correction, 0.0, elements=elements,
+                                 _range_table=range_tab)
         Y_v[i] = mb_factor * vi * coulomb_fac * Y
 
     return np.trapezoid(Y_v, v)
@@ -885,22 +921,30 @@ def average_yields_T_fixed_phi(args):
 def average_yields_T_phi_batch(args):
     """Compute average yields for all phi values at fixed temperature.
 
-    This avoids rebuilding the velocity grid and Maxwell-Boltzmann factors for
-    every (T, phi) cell, which significantly reduces overhead.
+    Uses a per-phi velocity grid so strongly repulsive potentials always get
+    full quadrature resolution above E_sp - phi.
     """
 
-    dust_radius, surface_energy, Kparam, rho_dust, \
-        dust_atomic_mass, ion_atomic_mass, \
-        dust_atomic_number, ion_atomic_number, \
-        bocchio_fit_params, E_exec, Tgas, \
-        nbins_v, do_size_correction, phi_grid, \
-        E_lookup, Y_lookup = args
+    if len(args) == 16:
+        dust_radius, surface_energy, Kparam, rho_dust, \
+            dust_atomic_mass, ion_atomic_mass, \
+            dust_atomic_number, ion_atomic_number, \
+            bocchio_fit_params, E_exec, Tgas, \
+            nbins_v, do_size_correction, phi_grid, \
+            E_lookup, Y_lookup = args
+        elements = None
+    elif len(args) == 17:
+        dust_radius, surface_energy, Kparam, rho_dust, \
+            dust_atomic_mass, ion_atomic_mass, \
+            dust_atomic_number, ion_atomic_number, \
+            bocchio_fit_params, E_exec, Tgas, \
+            nbins_v, do_size_correction, phi_grid, \
+            E_lookup, Y_lookup, elements = args
+    else:
+        raise ValueError(f"average_yields_T_phi_batch expects 16 or 17 arguments, got {len(args)}")
 
     E_sp = threshold_energy(surface_energy, dust_atomic_mass, ion_atomic_mass)
-    v = _maxwellian_velocity_grid(E_sp - np.max(phi_grid), E_sp - np.min(phi_grid),
-                                  ion_atomic_mass * au2cgs_m, Tgas, nbins_v)
-    Ei = 0.5 * ion_atomic_mass * au2cgs_m * v**2.0 / eV2erg
-    mb_v = Maxwell_Boltzmann_function(v, ion_atomic_mass * au2cgs_m, Tgas) * v
+    m_ion_g = ion_atomic_mass * au2cgs_m
 
     phi_grid = np.asarray(phi_grid, dtype=float)
     Y_phi = np.zeros(len(phi_grid), dtype=float)
@@ -909,8 +953,15 @@ def average_yields_T_phi_batch(args):
     if use_lookup:
         E_lookup = np.asarray(E_lookup, dtype=float)
         Y_lookup = np.asarray(Y_lookup, dtype=float)
+        range_tab = None
+    else:
+        range_tab = (_resolve_range_table(m_ion_g, rho_dust, ion_atomic_number,
+                                          dust_atomic_number, dust_atomic_mass * au2cgs_m, elements)
+                     if do_size_correction else None)
 
     for jphi, phi in enumerate(phi_grid):
+        v = _maxwellian_velocity_grid(E_sp - phi, E_sp - phi, m_ion_g, Tgas, nbins_v)
+        Ei = 0.5 * m_ion_g * v**2.0 / eV2erg
         Ei_eff = Ei + phi
         valid = (Ei_eff > 0.0) & (Ei > 0.0)
 
@@ -918,6 +969,7 @@ def average_yields_T_phi_batch(args):
             Y_phi[jphi] = 0.0
             continue
 
+        mb_v = Maxwell_Boltzmann_function(v, m_ion_g, Tgas) * v
         Y_v = np.zeros(nbins_v, dtype=float)
         coulomb_fac = np.zeros(nbins_v, dtype=float)
         coulomb_fac[valid] = Ei_eff[valid] / Ei[valid]
@@ -931,7 +983,8 @@ def average_yields_T_phi_batch(args):
                     dust_atomic_mass, ion_atomic_mass,
                     dust_atomic_number, ion_atomic_number, 0,
                     bocchio_fit_params, E_exec, Ei_eff[idx],
-                    do_size_correction, 0.0,
+                    do_size_correction, 0.0, elements=elements,
+                    _range_table=range_tab,
                 )
 
         Y_phi[jphi] = np.trapezoid(mb_v * coulomb_fac * Y_v, v)
@@ -945,7 +998,8 @@ def _build_sputtering_yield_lookup(dust_radius, surface_energy, Kparam, rho_dust
                                    bocchio_fit_params, E_exec,
                                    do_size_correction,
                                    E_min_eV, E_max_eV,
-                                   nE_lookup=2048):
+                                   nE_lookup=2048,
+                                   elements=None):
     """Precompute sputtering yield as a function of ion energy for fast interpolation."""
 
     E_min = max(float(E_min_eV), 1e-8)
@@ -954,6 +1008,9 @@ def _build_sputtering_yield_lookup(dust_radius, surface_energy, Kparam, rho_dust
 
     E_lookup = np.logspace(np.log10(E_min), np.log10(E_max), nE)
     Y_lookup = np.zeros(nE, dtype=float)
+    range_tab = (_resolve_range_table(ion_atomic_mass * au2cgs_m, rho_dust, ion_atomic_number,
+                                      dust_atomic_number, dust_atomic_mass * au2cgs_m, elements)
+                 if do_size_correction else None)
 
     for iE, Ei in enumerate(E_lookup):
         Y_lookup[iE] = sputtering_yield(
@@ -961,7 +1018,8 @@ def _build_sputtering_yield_lookup(dust_radius, surface_energy, Kparam, rho_dust
             dust_atomic_mass, ion_atomic_mass,
             dust_atomic_number, ion_atomic_number, 0,
             bocchio_fit_params, E_exec, Ei,
-            do_size_correction, 0.0,
+            do_size_correction, 0.0, elements=elements,
+            _range_table=range_tab,
         )
 
     return E_lookup, Y_lookup
@@ -1077,6 +1135,13 @@ def export_rates_T_phi(Tmin, Tmax, dust_type,
     am_dust = setup['am_dust']
     an_dust = setup['an_dust']
     bocchio_fitparams = setup['bocchio_fitparams']
+    if do_size_correction and bocchio_fitparams is None:
+        raise ValueError(
+            f"do_size_correction=True is not available for material {setup['grain_type']!r} "
+            "(no Bocchio size-correction fit); pass do_size_correction=False or a custom dict."
+        )
+    E_exec = bocchio_fitparams.get('E_exec', 0.0) if bocchio_fitparams is not None else 0.0
+    elements = setup.get('elements')
     Kparam = setup['Kparam']
     surface_energy = setup['surface_energy']
     grain_type = setup['grain_type']
@@ -1152,19 +1217,20 @@ def export_rates_T_phi(Tmin, Tmax, dust_type,
                 a_dust, surface_energy, Kparam, rho_dust,
                 am_dust, mi,
                 an_dust, Zi,
-                bocchio_fitparams, bocchio_fitparams['E_exec'],
+                bocchio_fitparams, E_exec,
                 do_size_correction,
                 E_lookup_min, E_lookup_max,
                 nE_lookup=nE_lookup,
+                elements=elements,
             )
 
         args_list = [
             (a_dust, surface_energy, Kparam, rho_dust,
              am_dust, mi,
              an_dust, Zi,
-             bocchio_fitparams, bocchio_fitparams['E_exec'], Ti,
+             bocchio_fitparams, E_exec, Ti,
              int(nbins_v_by_T[iT]), do_size_correction, phi_grid,
-             E_lookup, Y_lookup)
+             E_lookup, Y_lookup, elements)
             for iT, Ti in enumerate(Tgas)
         ]
 
@@ -1694,10 +1760,13 @@ def electronic_stopping_cs(n_dust,ne_val,Zi,Zd,Md,Mi,E):
     """Per-atom electronic stopping cross-section S_e [erg cm^2].
 
     Uses Lindhard-Scharff (1961) at low velocities blended harmonically (p=2)
-    with non-relativistic Bethe-Bloch (with Barkas/Bohr effective charge and
-    ICRU-49 elemental mean excitation energy) above the Bragg peak.
+    with non-relativistic Bethe-Bloch (with Barkas/Bohr effective charge,
+    ICRU-49 elemental mean excitation energy, and smooth ``ln(e + 2 m_e v^2 / I)``
+    so S_e is C^inf-continuous everywhere and recovers exact Bethe-Bloch at high E).
     ``n_dust`` and ``ne_val`` are retained for backwards-compatible signature.
     """
+    if E <= 0.0:
+        return 0.0
     me = 9.1093837e-28  # [g]
     a0_cm = 5.29177210903e-9  # [cm] Bohr radius
     v = np.sqrt(2.0 * E / Mi)
@@ -1707,11 +1776,11 @@ def electronic_stopping_cs(n_dust,ne_val,Zi,Zd,Md,Mi,E):
 
     I_erg = _icru49_mean_excitation_eV(Zd) * eV2erg
     arg = 2.0 * me * v * v / I_erg
-    if arg > np.e:
-        z_eff = float(Zi) * (1.0 - np.exp(-125.0 * (v / c) * float(Zi)**(-2.0 / 3.0)))
-        S_bethe = 4.0 * np.pi * z_eff * z_eff * (elem_charge**4) * float(Zd) / (me * v * v) * np.log(arg)
-        return 1.0 / np.sqrt(1.0 / (S_ls * S_ls) + 1.0 / (S_bethe * S_bethe))
-    return S_ls
+    z_eff = float(Zi) * (1.0 - np.exp(-125.0 * (v / c) * float(Zi)**(-2.0 / 3.0)))
+    if z_eff < 1.0e-12:
+        z_eff = 1.0e-12
+    S_bethe = 4.0 * np.pi * z_eff * z_eff * (elem_charge**4) * float(Zd) / (me * v * v) * np.log(np.e + arg)
+    return 1.0 / np.sqrt(1.0 / (S_ls * S_ls) + 1.0 / (S_bethe * S_bethe))
 
 
 @njit(cache=True)
@@ -1770,22 +1839,23 @@ def _pral_projected_range_arrays(E_init, m_ion, s_dust, Zi, z_elems, m_elems, f_
 
 @njit(cache=True)
 def _build_pral_range_table(E_min, E_max, n_grid, m_ion, s_dust, Zi, z_elems, m_elems, f_elems):
-    """Single upward PRAL sweep returning (ln E, R_p [cm]) over [E_min, E_max] [erg]."""
+    """Single upward PRAL sweep returning (ln E, ln R_p [cm]) over [E_min, E_max] [erg]."""
     m_avg = 0.0
     for j in range(len(z_elems)):
         m_avg += f_elems[j] * m_elems[j]
     n_tot = s_dust / m_avg
 
     ln_e = np.empty(n_grid, dtype=np.float64)
-    rp_arr = np.empty(n_grid, dtype=np.float64)
+    ln_rp = np.empty(n_grid, dtype=np.float64)
     log_lo = np.log(E_min)
     log_hi = np.log(E_max)
     log_step = (log_hi - log_lo) / float(n_grid - 1)
 
-    # Seed R_p at E_min with a short sub-integration from 1e-4 * E_min
-    r_p = _pral_projected_range_arrays(E_min, m_ion, s_dust, Zi, z_elems, m_elems, f_elems, 32)
+    # Seed R_p at E_min with a 128-node sub-integration from 1e-4 * E_min so the
+    # lower table boundary is continuous with direct integration.
+    r_p = _pral_projected_range_arrays(E_min, m_ion, s_dust, Zi, z_elems, m_elems, f_elems, 128)
     ln_e[0] = log_lo
-    rp_arr[0] = r_p
+    ln_rp[0] = np.log(max(r_p, 1.0e-300))
     e0 = E_min
     for k in range(1, n_grid):
         lk = log_lo + float(k) * log_step if k + 1 < n_grid else log_hi
@@ -1816,31 +1886,53 @@ def _build_pral_range_table(E_min, E_max, n_grid, m_ion, s_dust, Zi, z_elems, m_
             ex = np.exp(-x)
             r_p = r_p * ex + (beta / alpha) * (1.0 - ex)
         ln_e[k] = lk
-        rp_arr[k] = r_p
+        ln_rp[k] = np.log(max(r_p, 1.0e-300))
         e0 = e1
 
-    return ln_e, rp_arr
+    return ln_e, ln_rp
 
 
-_RANGE_TABLE_CACHE = {}
+from collections import OrderedDict as _OrderedDict
+
+_RANGE_TABLE_E_MIN = 1.0 * eV2erg
+_RANGE_TABLE_E_MAX = 1.0e8 * eV2erg
+_RANGE_TABLE_CACHE_MAX = 256
+_RANGE_TABLE_CACHE = _OrderedDict()
 
 
 def _get_range_table(m_ion, s_dust, Zi, z_elems, m_elems, f_elems):
-    """Cached upward-sweep projected-range table [10 eV .. 100 MeV] for fast lookups."""
-    key = (round(float(m_ion), 32), round(float(s_dust), 12), int(Zi),
-           tuple(int(z) for z in z_elems),
-           tuple(round(float(m), 32) for m in m_elems),
-           tuple(round(float(f), 12) for f in f_elems))
+    """Bounded LRU-cached upward-sweep projected-range table [1 eV .. 100 MeV]."""
+    key = (f"{float(m_ion):.8g}", f"{float(s_dust):.8g}", int(Zi),
+           tuple(round(float(z), 6) for z in z_elems),
+           tuple(f"{float(m):.8g}" for m in m_elems),
+           tuple(f"{float(f):.8g}" for f in f_elems))
     tab = _RANGE_TABLE_CACHE.get(key)
-    if tab is None:
-        z_arr = np.asarray(z_elems, dtype=np.float64)
-        m_arr = np.asarray(m_elems, dtype=np.float64)
-        f_arr = np.asarray(f_elems, dtype=np.float64)
-        tab = _build_pral_range_table(10.0 * eV2erg, 1.0e8 * eV2erg, 256,
-                                      float(m_ion), float(s_dust), int(Zi),
-                                      z_arr, m_arr, f_arr)
-        _RANGE_TABLE_CACHE[key] = tab
+    if tab is not None:
+        _RANGE_TABLE_CACHE.move_to_end(key)
+        return tab
+    z_arr = np.asarray(z_elems, dtype=np.float64)
+    m_arr = np.asarray(m_elems, dtype=np.float64)
+    f_arr = np.asarray(f_elems, dtype=np.float64)
+    tab = _build_pral_range_table(_RANGE_TABLE_E_MIN, _RANGE_TABLE_E_MAX, 256,
+                                  float(m_ion), float(s_dust), int(Zi),
+                                  z_arr, m_arr, f_arr)
+    _RANGE_TABLE_CACHE[key] = tab
+    if len(_RANGE_TABLE_CACHE) > _RANGE_TABLE_CACHE_MAX:
+        _RANGE_TABLE_CACHE.popitem(last=False)
     return tab
+
+
+def _resolve_range_table(m_ion, s_dust, Zi, Z_dust, M_dust, elements=None):
+    """Fetch the cached (ln_e, ln_rp) table once for an ion-material pair."""
+    if elements is not None and len(elements) >= 1:
+        z_elems = tuple(float(e[0]) for e in elements)
+        m_elems = tuple(float(e[1]) * au2cgs_m for e in elements)
+        f_elems = tuple(float(e[2]) for e in elements)
+    else:
+        z_elems = (float(Z_dust),)
+        m_elems = (float(M_dust),)
+        f_elems = (1.0,)
+    return _get_range_table(m_ion, s_dust, Zi, z_elems, m_elems, f_elems)
 
 
 def compute_penetration_depth_bragg(E_init, m_ion, s_dust, Zi, elements, n_nodes=128):
@@ -1859,9 +1951,9 @@ def compute_penetration_depth_bragg(E_init, m_ion, s_dust, Zi, elements, n_nodes
     z_arr = np.asarray([e[0] for e in elements], dtype=np.float64)
     m_arr = np.asarray([e[1] * au2cgs_m for e in elements], dtype=np.float64)
     f_arr = np.asarray([e[2] for e in elements], dtype=np.float64)
-    if 10.0 * eV2erg <= E_init <= 1.0e8 * eV2erg:
-        ln_e, rp_arr = _get_range_table(m_ion, s_dust, Zi, z_arr, m_arr, f_arr)
-        return float(np.interp(np.log(E_init), ln_e, rp_arr))
+    if _RANGE_TABLE_E_MIN <= E_init <= _RANGE_TABLE_E_MAX:
+        ln_e, ln_rp = _get_range_table(m_ion, s_dust, Zi, z_arr, m_arr, f_arr)
+        return float(np.exp(np.interp(np.log(E_init), ln_e, ln_rp)))
     return float(_pral_projected_range_arrays(float(E_init), float(m_ion), float(s_dust),
                                               int(Zi), z_arr, m_arr, f_arr, int(n_nodes)))
 
@@ -1873,7 +1965,7 @@ def compute_penetration_depth(E_init,m_ion,s_dust,Zi,Z_dust,M_dust,delta_max=0.0
     Lindhard-Scharff / Bethe-Bloch electronic stopping using the target atom
     number density ``s_dust / M_dust`` and the first-order Biersack (1968)
     PRAL projected-range equation. Uses a cached 256-node upward energy sweep
-    for energies in [10 eV, 100 MeV] and direct 128-node integration outside.
+    for energies in [1 eV, 100 MeV] and direct 128-node integration outside.
 
     Args:
         E_init (float): initial energy of the ion [erg]
@@ -1890,9 +1982,9 @@ def compute_penetration_depth(E_init,m_ion,s_dust,Zi,Z_dust,M_dust,delta_max=0.0
     """
     if E_init <= 0.0:
         return 0.0
-    if 10.0 * eV2erg <= E_init <= 1.0e8 * eV2erg:
-        ln_e, rp_arr = _get_range_table(m_ion, s_dust, Zi, (Z_dust,), (M_dust,), (1.0,))
-        return float(np.interp(np.log(E_init), ln_e, rp_arr))
+    if _RANGE_TABLE_E_MIN <= E_init <= _RANGE_TABLE_E_MAX:
+        ln_e, ln_rp = _get_range_table(m_ion, s_dust, Zi, (Z_dust,), (M_dust,), (1.0,))
+        return float(np.exp(np.interp(np.log(E_init), ln_e, ln_rp)))
     z_elems = np.array([float(Z_dust)], dtype=np.float64)
     m_elems = np.array([float(M_dust)], dtype=np.float64)
     f_elems = np.array([1.0], dtype=np.float64)
@@ -1984,11 +2076,21 @@ def average_yields_T_fixed_charge(args):
     
     from scipy.integrate import trapezoid
     
-    dust_radius,surface_energy,Kparam,rho_dust,\
-        dust_atomic_mass,ion_atomic_mass,\
-        dust_atomic_number,ion_atomic_number,\
-        ion_charge,bocchio_fit_params,E_exec,Tgas,\
-        nbins_v,do_size_correction,dust_charge = args
+    if len(args) == 15:
+        dust_radius,surface_energy,Kparam,rho_dust,\
+            dust_atomic_mass,ion_atomic_mass,\
+            dust_atomic_number,ion_atomic_number,\
+            ion_charge,bocchio_fit_params,E_exec,Tgas,\
+            nbins_v,do_size_correction,dust_charge = args
+        elements = None
+    elif len(args) == 16:
+        dust_radius,surface_energy,Kparam,rho_dust,\
+            dust_atomic_mass,ion_atomic_mass,\
+            dust_atomic_number,ion_atomic_number,\
+            ion_charge,bocchio_fit_params,E_exec,Tgas,\
+            nbins_v,do_size_correction,dust_charge,elements = args
+    else:
+        raise ValueError(f"average_yields_T_fixed_charge expects 15 or 16 arguments, got {len(args)}")
     
     # 1. Use the provided fixed dust_charge
     Zmean = dust_charge
@@ -2000,6 +2102,9 @@ def average_yields_T_fixed_charge(args):
     E_th = E_sp + E_charge # [eV]
     v = _maxwellian_velocity_grid(E_th, E_th, ion_atomic_mass*au2cgs_m, Tgas, nbins_v)
     Y_v = np.zeros(nbins_v)
+    range_tab = (_resolve_range_table(ion_atomic_mass*au2cgs_m, rho_dust, ion_atomic_number,
+                                      dust_atomic_number, dust_atomic_mass*au2cgs_m, elements)
+                 if do_size_correction else None)
     
     for i in range(0, nbins_v):
         vi = v[i] # [cm/s]
@@ -2014,7 +2119,8 @@ def average_yields_T_fixed_charge(args):
                                     dust_atomic_mass,ion_atomic_mass,
                                     dust_atomic_number,ion_atomic_number,ion_charge,
                                     bocchio_fit_params,E_exec,Ei,
-                                    do_size_correction,Zmean)
+                                    do_size_correction,Zmean,elements=elements,
+                                    _range_table=range_tab)
         Y_v[i] = mb_factor * vi * coulomb_fac * Y
 
     # 3. Integrate Y_v with the trapezoid method

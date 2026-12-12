@@ -501,28 +501,34 @@ def test_multimaterial_sputtering_registry_and_arbitrary_bins():
     r_fe = erosion_rate("iron", T, n_H, size_correction=False)
     assert float(r_fe(1e-5)) < 0.0
 
-    # Custom material dict works without editing dust_sputtering.py
+    # Custom material dict works without editing dust_sputtering.py (both without and with Bocchio fit)
     sic = {"rho_dust": 3.21, "am_dust": 20.048, "an_dust": 10, "surface_energy": 6.3, "Kparam": 0.2,
            "elements": ((14, 28.085, 0.5), (6, 12.011, 0.5))}
     assert float(erosion_rate(sic, T, n_H, size_correction=False)(1e-5)) < 0.0
+    sic_fit = dict(sic, bocchio_fitparams=dict(ds.size_correction_fitparams["C"]))
+    assert float(erosion_rate(sic_fit, T, n_H, size_correction=True)(1e-6)) < 0.0
 
     # Explicit rho changes the penetration depth at 1 nm (not only the 1/rho prefactor)
     r_rho1 = erosion_rate("graphite", 1.0e7, n_H, rho=2.24, size_correction=True)(1e-7)
     r_rho2 = erosion_rate("graphite", 1.0e7, n_H, rho=1.60, size_correction=True)(1e-7)
     assert abs(r_rho2 / r_rho1 - 2.24 / 1.60) > 0.05
 
-    # Analytic constant-rate mass conservation on arbitrary bin counts (4, 7, 14)
+    # Analytic constant-rate mass conservation on arbitrary bin counts (1, 2, 4, 7, 14) + graded grid
     rho = 1.6
     da_dt = -1.0e-12  # [cm s^-1]
     dt = 1.0e5  # shrinks every grain by da = 1e-7 cm
-    for n_bins in (4, 7, 14):
-        edges = np.geomspace(1e-7, 1e-4, n_bins + 1)
-        g = MassGrid(edges, rho=rho)
+    grid_specs = [np.geomspace(1e-7, 1e-4, nb + 1) for nb in (1, 2, 4, 7, 14)]
+    grid_specs.append(np.array([1e-7, 3e-7, 2e-6, 5e-6, 4e-5, 1e-4]))  # non-uniform graded grid
+    for a_edges in grid_specs:
+        m_edges = (4.0 * np.pi / 3.0) * rho * a_edges**3
+        g = MassGrid(m_edges, rho=rho)
+        n_bins = g.n_bins
         # Single monodisperse spike well above the bottom edge (exact analytic mass loss)
         a0 = 1.0e-5
         N0 = np.zeros(n_bins)
         M0 = np.zeros(n_bins)
-        idx = int(np.searchsorted(edges, a0) - 1)
+        idx = int(np.searchsorted(g.a_edges, a0) - 1)
+        assert 0 <= idx < n_bins
         N0[idx] = 1.0e-8
         M0[idx] = N0[idx] * (4.0 * np.pi / 3.0) * rho * a0**3
         N1, M1, dM_gas = sputter(g, N0, M0, lambda a: np.full_like(a, da_dt, dtype=float), dt)
@@ -532,6 +538,104 @@ def test_multimaterial_sputtering_registry_and_arbitrary_bins():
         assert np.sum(M1) == pytest.approx(want_M1, rel=1e-6)
         assert dM_gas == pytest.approx(want_dM, rel=1e-6)
         assert np.sum(N1) == pytest.approx(np.sum(N0), rel=1e-12)
+        # Also verify lowest-bin erosion conserves total mass (M1 + dM_gas == M0)
+        N_lo = np.zeros(n_bins)
+        M_lo = np.zeros(n_bins)
+        a_lo_mid = np.sqrt(g.a_edges[0] * g.a_edges[1])
+        N_lo[0] = 1.0e-8
+        M_lo[0] = N_lo[0] * (4.0 * np.pi / 3.0) * rho * a_lo_mid**3
+        N1_lo, M1_lo, dM_lo = sputter(g, N_lo, M_lo, lambda a: np.full_like(a, da_dt, dtype=float), dt)
+        assert np.sum(M1_lo) + dM_lo == pytest.approx(np.sum(M_lo), rel=1e-12)
+
+
+@pytest.mark.gsd_quick
+def test_electronic_stopping_is_smooth_and_cache_handles_float_z_and_edges():
+    """Electronic stopping has no branch-cut discontinuity, range cache distinguishes
+    non-integer Z, and the range table is continuous across its 1 eV and 100 MeV edges."""
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    # 1. C^inf smoothness of electronic_stopping_cs across 1 keV .. 100 MeV
+    Es = np.geomspace(1e3, 1e8, 200) * ds.eV2erg
+    for Zi, Mi in ((1, 1.008), (2, 4.003), (6, 12.011), (8, 15.999), (26, 55.845)):
+        mi_g = Mi * ds.au2cgs_m
+        for Zt, Mt in ((6, 12.011), (8, 15.999), (14, 28.085), (26, 55.845)):
+            vals = np.array([ds.electronic_stopping_cs(1.0, 1.0, Zi, Zt, Mt * ds.au2cgs_m, mi_g, E)
+                             for E in Es])
+            ratios = np.maximum(vals[1:] / vals[:-1], vals[:-1] / vals[1:])
+            assert float(np.max(ratios)) < 1.10
+
+    # 2. Range cache must not collide on non-integer Z (e.g. Z=6.9 vs Z=6.0)
+    mi = 1.00794 * ds.au2cgs_m
+    md = 12.011 * ds.au2cgs_m
+    E = 1e3 * ds.eV2erg
+    r_69 = ds.compute_penetration_depth(E, mi, 2.26, 1, 6.9, md)
+    r_60 = ds.compute_penetration_depth(E, mi, 2.26, 1, 6.0, md)
+    assert abs(r_69 - r_60) / r_60 > 0.05
+
+    # 3. Continuity across the 1 eV and 100 MeV table boundaries
+    for e_edge in (1.0, 1.0e8):
+        r_lo = ds.compute_penetration_depth(0.999 * e_edge * ds.eV2erg, mi, 2.26, 1, 6.0, md)
+        r_hi = ds.compute_penetration_depth(1.001 * e_edge * ds.eV2erg, mi, 2.26, 1, 6.0, md)
+        assert abs(r_hi - r_lo) / r_hi < 0.01
+
+
+@pytest.mark.gsd_quick
+def test_charged_sputtering_tables_match_bragg_and_support_iron(tmp_path, monkeypatch):
+    """All 4 charged-sputtering paths use Bragg's rule consistently for compounds,
+    and export_rates_T_phi handles iron (no Bocchio fit) cleanly."""
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    a = 1.0e-6  # 10 nm
+    T = 3.0e6
+    A_ion, Z_ion = 1.00794, 1
+    for mat in ("silicate", "enstatite"):
+        s = ds._get_composition_sputtering_setup(mat, a * 1e4)
+        fit = s["bocchio_fitparams"]
+        E_exec = fit.get("E_exec", 0.0)
+        elems = s["elements"]
+
+        r_ref = ds.average_yields_T((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                     s["am_dust"], A_ion, s["an_dust"], Z_ion, Z_ion,
+                                     fit, E_exec, T, 150, True, False, elems))
+        r_phi = ds.average_yields_T_fixed_phi((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                               s["am_dust"], A_ion, s["an_dust"], Z_ion,
+                                               fit, E_exec, T, 150, True, 0.0, elems))
+        E_sp = ds.threshold_energy(s["surface_energy"], s["am_dust"], A_ion)
+        E_lu, Y_lu = ds._build_sputtering_yield_lookup(
+            a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+            s["am_dust"], A_ion, s["an_dust"], Z_ion,
+            fit, E_exec, True, E_sp, 1e7, nE_lookup=512, elements=elems)
+        r_batch = ds.average_yields_T_phi_batch((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                                 s["am_dust"], A_ion, s["an_dust"], Z_ion,
+                                                 fit, E_exec, T, 150, True, np.array([0.0]),
+                                                 E_lu, Y_lu, elems))[0]
+        r_fc = ds.average_yields_T_fixed_charge((a, s["surface_energy"], s["Kparam"], s["rho_dust"],
+                                                 s["am_dust"], A_ion, s["an_dust"], Z_ion, Z_ion,
+                                                 fit, E_exec, T, 150, True, 0.0, elems))
+        assert r_phi == pytest.approx(r_ref, rel=1e-6)
+        assert r_fc == pytest.approx(r_ref, rel=1e-6)
+        assert r_batch == pytest.approx(r_ref, rel=5e-3)
+
+    # Iron through export_rates_T_phi: size_correction=True raises ValueError, False succeeds
+    monkeypatch.setattr(ds, "_sputtering_output_dir", lambda: tmp_path)
+    with pytest.raises(ValueError, match="Bocchio"):
+        ds.export_rates_T_phi(
+            1e5, 1e6, dust_type=None,
+            ion_atomic_masses=[1.008], ion_atomic_numbers=[1],
+            Zk_min=1, Zk_max=1, dustlabel="iron_test",
+            composition="iron", grain_radius_micron=0.1,
+            nT=3, nphi=3, nbins_v=32, do_size_correction=True,
+        )
+    res = ds.export_rates_T_phi(
+        1e5, 1e6, dust_type=None,
+        ion_atomic_masses=[1.008], ion_atomic_numbers=[1],
+        Zk_min=1, Zk_max=1, dustlabel="iron_test",
+        composition="iron", grain_radius_micron=0.1,
+        nT=3, nphi=3, nbins_v=32, do_size_correction=False,
+        phi_min=-10.0, phi_max=10.0,
+    )
+    assert res["rates"][0].shape == (3, 3)
+    assert np.all(np.isfinite(res["rates"][0]))
 
 
 def test_sputtering_rate_is_smooth_in_T_where_the_old_tail_cut_jumped():
