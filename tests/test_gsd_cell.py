@@ -271,6 +271,38 @@ def _carbon_composition(grid, N, M):
                        sublimation=mat.sublimation_model(), grain=mat)
 
 
+def test_the_sputtering_takes_the_cells_elements(carbon):
+    """With ``CellInputs.elements`` the thermal sputtering sums the projectiles of the cell's ten RTZ elements, as
+    RAMSES's set_sputtering_law sums its table over the cell's elements (merged audit CODE C5); without them the solar
+    H, He, C, O gas. At 1e7 K metal-rich gas erodes 1 nm grains faster (here +19 % at three times solar metals), and
+    update sputters along the cell's law."""
+    from pycalima.gsd.cell import CellInputs, Options, update
+    from pycalima.gsd.sputtering import ELEMENTS, SOLAR_IONS, cell_ions, erosion_rate, sputter
+
+    solar = {"H": 1.0, "He": 0.0851, "C": 2.69e-4, "N": 6.76e-5, "O": 4.90e-4, "Ne": 8.51e-5, "Mg": 3.98e-5,
+             "Si": 3.24e-5, "S": 1.32e-5, "Fe": 3.16e-5}
+    n_H = 0.01
+    rich = {e: n_H * x * (1.0 if e in ("H", "He") else 3.0) for e, x in solar.items()}
+    ions = cell_ions(rich, n_H)
+    assert [z for _, z, _ in ions] == [z for z, _ in ELEMENTS.values()]
+    assert ions[0] == (1.008, 1, 1.0) and ions[-1][2] == pytest.approx(3.0 * 3.16e-5, rel=1e-12)
+    with pytest.raises(ValueError, match="no sputtering projectile data"):
+        cell_ions({"Ar": 1e-6}, n_H)
+    grid, N, M = carbon
+    c = _carbon_composition(grid, N, M)
+    f_rich = c.erosion(1e7, n_H, rich)
+    f_sol = c.erosion(1e7, n_H)
+    a = np.array([1e-7, 1e-5])
+    np.testing.assert_array_equal(f_sol(a), erosion_rate("graphite", 1e7, n_H, rho=grid.rho, ions=SOLAR_IONS)(a))
+    assert f_rich(a)[0] / f_sol(a)[0] - 1.0 == pytest.approx(0.19, abs=0.01)
+    dt = 1e4 * YR
+    inp = CellInputs(T=1e7, n_H=n_H, n_e=1.2 * n_H, gas={"C": rich["C"]}, elements=rich)
+    update([c], inp, None, dt, Options(processes=frozenset({"sputtering"})))
+    N1, M1, _dM = sputter(grid, N.copy(), M.copy(), f_rich, dt, method=c.method)
+    np.testing.assert_array_equal(c.N, N1)
+    np.testing.assert_array_equal(c.M, M1)
+
+
 def test_update_equals_the_modules_in_order(carbon):
     """The oracle: collide, then sputter, then exchange_step, called directly, give update's result to round-off. With
     the 'gd89' law the exchange is today's ``exchange_step`` bit for bit. (What grows past the top kept apart:

@@ -30,6 +30,23 @@ _AMU = 1.66053906660e-24
 # (Asplund et al. 2009; C and O undepleted)
 SOLAR_IONS = ((1.008, 1, 1.0), (4.0026, 2, 0.0851), (12.011, 6, 2.69e-4), (15.999, 8, 4.90e-4))
 
+#: (atomic number, atomic mass [u]) of the ten RTZ elements by symbol (IUPAC standard weights), the projectiles of
+#: RAMSES's gsd_sputtering_Chain_NN.dat (one erosion speed per unit density of each; CALIMA_GSD_dev
+#: studies/ramses_p3_20261128 export_p3_tables.py), whose set_sputtering_law sums them over the cell's elements
+ELEMENTS = {"H": (1, 1.008), "He": (2, 4.0026), "C": (6, 12.011), "N": (7, 14.007), "O": (8, 15.999),
+            "Ne": (10, 20.180), "Mg": (12, 24.305), "Si": (14, 28.085), "S": (16, 32.06), "Fe": (26, 55.845)}
+
+
+def cell_ions(elements, n_H):
+    """``erosion_rate``'s ions (atomic mass, atomic number, abundance per H) of a cell's gas: ``elements`` the
+    densities [cm^-3] of its elements by symbol (all stages, as RAMSES's set_sputtering_law takes each element's
+    total), those > 0, in the order of ``ELEMENTS``; an element outside ``ELEMENTS`` raises (merged audit CODE C5)."""
+    unknown = sorted(set(elements) - set(ELEMENTS))
+    if unknown:
+        raise ValueError(f"no sputtering projectile data for {unknown}; known: {list(ELEMENTS)}")
+    return tuple((ELEMENTS[e][1], ELEMENTS[e][0], float(elements[e]) / float(n_H))
+                 for e in ELEMENTS if e in elements and elements[e] > 0.0)
+
 
 def erosion_rate(material, T, n_H, rho=None, ions=SOLAR_IONS, size_correction=True,
                  a_lo=1e-8, a_hi=1e-3, n_a=33, nbins_v=150):

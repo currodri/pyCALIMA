@@ -187,14 +187,22 @@ class Composition:
         """True if the composition takes part in the exchange (accretion and sublimation)."""
         return self.sublimation is not None or self.grain is not None
 
-    def erosion(self, T, n_H) -> Callable:
-        """The thermal sputtering da/dt(a) [cm/s] at (T, n_H), cached per cell condition."""
-        from .sputtering import erosion_rate
+    def erosion(self, T, n_H, elements=None) -> Callable:
+        """The thermal sputtering da/dt(a) [cm/s] at (T, n_H), cached per cell condition. With a material name, by the
+        projectiles of ``elements`` (the cell's element densities [cm^-3] by symbol, ``sputtering.cell_ions``: RAMSES's
+        set_sputtering_law sums its table over the cell's elements; merged audit CODE C5), or without them the solar H,
+        He, C, O gas of ``sputtering.SOLAR_IONS`` at n_H (labelled). A callable ``sputtering`` takes (T, n_H) only."""
+        from .sputtering import SOLAR_IONS, cell_ions, erosion_rate
 
-        key = (float(T), float(n_H))
+        if callable(self.sputtering):
+            key = (float(T), float(n_H))
+            if key not in self._erosion:
+                self._erosion[key] = self.sputtering(T, n_H)
+            return self._erosion[key]
+        ions = SOLAR_IONS if elements is None else cell_ions(elements, n_H)
+        key = (float(T), float(n_H), ions)
         if key not in self._erosion:
-            self._erosion[key] = (self.sputtering(T, n_H) if callable(self.sputtering)
-                                  else erosion_rate(self.sputtering, T, n_H, rho=self.grid.rho))
+            self._erosion[key] = erosion_rate(self.sputtering, T, n_H, rho=self.grid.rho, ions=ions)
         return self._erosion[key]
 
 
@@ -228,6 +236,10 @@ class CellInputs:
       in the dust temperature (review P1, 2026-12-09). None: no CMB.
     - ``photo_active``: per photon group, whether it can drive a photoprocess (``photo_active``, F22). None: every
       group; ``precool`` and ``update`` set it from their compositions.
+    - ``elements``: the gas-phase densities [cm^-3] of the cell's elements by symbol (all stages; RAMSES's nElement,
+      the ten RTZ elements of ``sputtering.ELEMENTS``), the thermal sputtering's projectiles (RAMSES sums its table
+      over them; merged audit CODE C5). None: the solar H, He, C, O gas of ``sputtering.SOLAR_IONS`` at n_H
+      (labelled: up to 17 % off at 1 nm in hot metal-poor gas).
 
     A cell without photons (``photon_free``: no RT photons in the photo-active groups and no UV background) has no
     photoprocess (F22)."""
@@ -253,6 +265,7 @@ class CellInputs:
     c_red: float | None = None
     T_cmb: float | None = 2.725
     photo_active: object = None
+    elements: dict | None = None
 
     @property
     def photon_free(self) -> bool:
@@ -773,7 +786,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                 _to_gas(gas, d_st, c, to_gas, inputs)
             adots = []
             if "sputtering" in opt.processes and c.sputtering is not None:
-                adots.append(c.erosion(inputs.T, inputs.n_H))
+                adots.append(c.erosion(inputs.T, inputs.n_H, inputs.elements))
             emitting = law_on and "emission" in opt.processes and expl.has(_EMISSION)
             if emitting:
                 adots.append(_emission_speed(expl))
