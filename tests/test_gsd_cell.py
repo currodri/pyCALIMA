@@ -782,20 +782,30 @@ def test_sticking_plus_release_is_the_capture_rate(silicate_charging):
     a_star, D = p1.focus[0]
     law = CellLaw(mat, grid, gopt, inp.T, np.full(grid.n_bins, inp.T_d), gas, stages, p1.area[0] / np.pi, a_star,
                   D=D, f_bare=p1.f_bare[0])
+    F = law.element_fluxes()
+    Fk = F[law.key]
+    nu_k = law.nu[law.key]
     for j, name in enumerate(names):
         if name not in els:
             np.testing.assert_array_equal(R[:, j], C_rec[:, j])
             continue
         als = law.alpha[name] * law.s_ice
+        lam = 1.0 if name == law.key else min(1.0, (law.nu[name] / nu_k) * (Fk / F[name]))
+        f_stick = als * lam
         np.testing.assert_allclose(stick[name], als, rtol=1e-14)
         C = p1.area[0] * law.v[name] * D[:, 1]                  # captures per ion per second, all charges
-        S = 4.0 * mat.growth.nu[name] * law.G_node[name] / law.V_F * p1.area[0]   # the law's sticking per ion
-        np.testing.assert_allclose(S, als * C, rtol=1e-12)
-        np.testing.assert_allclose(R[:, j], (1.0 - als) * C_rec[:, j], rtol=1e-14)
-        np.testing.assert_allclose(als * C_rec[:, j] + R[:, j], C_rec[:, j], rtol=1e-13)
-        rest = (1.0 - als) * (C - C_rec[:, j])                 # neither stick nor recombine
-        np.testing.assert_allclose(S + R[:, j] + rest, C, rtol=1e-12)
-        assert np.all(R[:, j] < C_rec[:, j]) and np.all(als > 0.0)
+        S_eff = f_stick * C                                     # CODE A4 stoichiometric sticking per ion
+        np.testing.assert_allclose(R[:, j], (1.0 - f_stick) * C_rec[:, j], rtol=1e-14)
+        np.testing.assert_allclose(f_stick * C_rec[:, j] + R[:, j], C_rec[:, j], rtol=1e-13)
+        rest = (1.0 - f_stick) * (C - C_rec[:, j])              # neither stick nor recombine
+        np.testing.assert_allclose(S_eff + R[:, j] + rest, C, rtol=1e-12)
+        assert np.all(R[:, j] < C_rec[:, j]) and np.all(f_stick > 0.0)
+    # CODE C6 (2): cell-integrated sticking matches stoichiometric uptake per element
+    S_key_tot = float(np.sum(gas[law.key] * law.alpha[law.key] * law.s_ice * p1.area[0] * law.v[law.key] * D[:, 1]))
+    for name in els:
+        lam = 1.0 if name == law.key else min(1.0, (law.nu[name] / nu_k) * (Fk / F[name]))
+        S_e_tot = float(np.sum(gas[name] * law.alpha[name] * law.s_ice * lam * p1.area[0] * law.v[name] * D[:, 1]))
+        assert S_e_tot == pytest.approx((law.nu[name] / nu_k) * S_key_tot, rel=1e-12)
 
 
 def test_a_cell_without_photons_has_no_photoprocess(silicate_charging):
@@ -823,24 +833,28 @@ def test_a_cell_without_photons_has_no_photoprocess(silicate_charging):
     np.testing.assert_array_equal(p1.explosion[0].a, p0.explosion[0].a)
     np.testing.assert_array_equal(p1.explosion[0].k, p0.explosion[0].k)
     assert np.all(p1.cooling[0] > 0.0) and np.all(p1.states[0].Zmean < 0.0)
-    # the bare fraction: no photodesorption in the F22 cell (the G0 floor 1e-5 gives exp(-N) > 0 here)
-    np.testing.assert_array_equal(p1.f_bare[0], 0.0)
+    # the bare fraction: CODE D5 internal CR-induced UV floor applies in dark cells when G0_cr > 0,
+    # and G0_cr = 0 recovers strict zero-photodesorption (0.0 below 100 K)
+    assert np.all(p1.f_bare[0] > 0.0) and np.all(p1.f_bare[0] < 1.0)
+    p1_nocr = precool([c], CellInputs(**kw, photons=trace, G0=1e-50, G0_cr=0.0))
+    np.testing.assert_array_equal(p1_nocr.f_bare[0], 0.0)
     pb = precool([c], CellInputs(**kw, photons=trace, G0_bg=1e-6))
     assert np.all(pb.f_bare[0] > 0.0) and np.all(pb.f_bare[0] < 1.0)
 
 
 def test_the_bare_fraction_without_photons_is_ice_below_100_k():
-    """bare_fraction_h09(dark=True), F22: no photodesorption, so 0 below T_ice = 100 K and 1 at or above it, whatever
-    G0 (1 without O: nothing freezes out); dark=False is unchanged (the floor G0 = 1e-5)."""
+    """bare_fraction_h09(dark=True) with CODE D5: internal CR-induced UV floor G0_cr applies in dark cells
+    whenever G0_cr > 0; with G0_cr = 0.0 there is no photodesorption (0 below 100 K, 1 at or above)."""
     from pycalima.gsd.exchange import bare_fraction_h09
 
     Td = np.array([10.0, 50.0, 99.9, 100.0, 300.0])
     for G0 in (0.0, 1e-8, 1.7):
-        np.testing.assert_array_equal(bare_fraction_h09(1e-4, 100.0, G0, Td, dark=True), [0, 0, 0, 1, 1])
-    np.testing.assert_array_equal(bare_fraction_h09(0.0, 100.0, 0.0, Td, dark=True), 1.0)    # no O: no ice
-    f = bare_fraction_h09(1e-4, 100.0, 0.0, Td)
-    np.testing.assert_array_equal(f, bare_fraction_h09(1e-4, 100.0, 1e-5, Td))
-    assert np.all((f[:3] > 0.0) & (f[:3] < 1.0)) and np.all(f[3:] == 1.0)
+        np.testing.assert_array_equal(bare_fraction_h09(1e-4, 100.0, G0, Td, dark=True, G0_cr=0.0), [0, 0, 0, 1, 1])
+    np.testing.assert_array_equal(bare_fraction_h09(0.0, 100.0, 0.0, Td, dark=True, G0_cr=0.0), 1.0)
+    f_dark = bare_fraction_h09(1e-4, 100.0, 1.7, Td, dark=True)
+    f_lit0 = bare_fraction_h09(1e-4, 100.0, 0.0, Td, dark=False)
+    np.testing.assert_array_equal(f_dark, f_lit0)
+    assert np.all((f_dark[:3] > 0.0) & (f_dark[:3] < 1.0)) and np.all(f_dark[3:] == 1.0)
 
 
 def test_the_photo_threshold_is_the_neutral_grains_photoemission_threshold():
@@ -897,7 +911,9 @@ def test_a_cell_with_photons_in_the_ir_group_only_has_no_photoprocess(silicate_c
     np.testing.assert_array_equal(p1.states[0].Zmean, p0.states[0].Zmean)
     np.testing.assert_array_equal(p1.heating[0], 0.0)
     np.testing.assert_array_equal(p1.explosion[0].k, p0.explosion[0].k)
-    np.testing.assert_array_equal(p1.f_bare[0], 0.0)
+    np.testing.assert_array_equal(p1.f_bare[0], p0.f_bare[0])
+    p1_nocr = precool([c], CellInputs(**kw, photons=ir, G0_cr=0.0))
+    np.testing.assert_array_equal(p1_nocr.f_bare[0], 0.0)
     # with UV: the mask the precool sets changes nothing (every group as given)
     kw_uv = {**kw, "photons": ph}
     pa = precool([c], CellInputs(**kw_uv))

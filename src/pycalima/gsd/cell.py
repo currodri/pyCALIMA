@@ -271,6 +271,8 @@ class CellInputs:
     T_cmb: float | None = 2.725
     photo_active: object = None
     elements: dict | None = None
+    G0_cr: float = 1.0e-4
+    zeta_cr: float | None = None
 
     @property
     def photon_free(self) -> bool:
@@ -355,6 +357,7 @@ class Precool:
     focus: list = field(default_factory=list)
     f_bare: list = field(default_factory=list)
     recombination: list = field(default_factory=list)
+    keys: list = field(default_factory=list)
 
     @property
     def total_heating(self):
@@ -498,28 +501,79 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
             t_d = _balanced_temperature(c, inputs, parts, w, a_star, heat, cool)
         t_bins = np.full(c.grid.n_bins, float(inputs.T_d)) if t_d is None else np.asarray(t_d, float)
         f_bare = bare_fraction(c, inputs, t_bins)
+        law_key = None
+        law_pre = None
+        if growth is not None and growth.law != "gd89" and c.grain is not None and c.grain.growth is not None:
+            if all(e in inputs.gas for e in c.grain.growth.elements):
+                law_pre = _precool_cell_law(c, inputs, growth, t_bins, f_bare, a_star, focus)
+                law_key = law_pre.key
         if rec is not None and growth is not None:
-            rec = rec * release_fraction(c, inputs, growth, t_bins, f_bare)
+            rec = rec * release_fraction(c, inputs, growth, t_bins, f_bare, law=law_pre)
         for lst, v in ((out.heating, heat), (out.cooling, cool), (out.states, st), (out.weights, w),
                        (out.area, np.pi * w * a_star ** 2), (out.explosion, expl), (out.t_dust, t_d),
                        (out.absorption, kap), (out.e_gap, gap), (out.focus, focus), (out.f_bare, f_bare),
-                       (out.recombination, rec)):
+                       (out.recombination, rec), (out.keys, law_key)):
             lst.append(v)
     return out
 
 
-def release_fraction(c, inputs, growth, t_d, f_bare):
+def _precool_cell_law(c, inputs, growth, t_d, f_bare, a_star, focus):
+    """Build the grain-bin CellLaw during precool so precool's CODE A4 partner release and
+    update's exchange share the exact same key element and fluxes."""
+    from .closures import pieces, radius_moments
+    from .exchange import CellLaw, available_gas
+
+    mb, nb = c.molecular_bins, c.grid.n_bins
+    gg = MassGrid(c.grid.m_edges[mb:], c.grid.rho)
+    Ng, Mg = np.asarray(c.N, float)[mb:], np.asarray(c.M, float)[mb:]
+    area = radius_moments(pieces(gg, Ng, Mg, c.method), 2)
+    a_nodes = np.asarray(a_star, float)[mb:]
+    D = None if focus is None else np.asarray(focus[1], float)[mb:nb]
+    elems = c.grain.growth.elements
+    avail = available_gas({e: inputs.gas[e] for e in elems}, growth, inputs.n_H, inputs.n_CO)
+    stages = {e: inputs.stage_fractions(e) for e in elems}
+    return CellLaw(c.grain, gg, growth, float(inputs.T), np.asarray(t_d, float)[mb:], avail, stages,
+                   area, a_nodes, D=D, f_bare=np.asarray(f_bare, float)[mb:])
+
+
+def release_fraction(c, inputs, growth, t_d, f_bare, law=None):
     """Per bin and ``rt_group_charging.RECOMB_IONS`` ion, the fraction of the ion's grain collisions that do not stick
-    (``precool``'s ``growth``): 1 - alpha s on the grain bins for the elements of the composition's formula
-    (``exchange.growth_stick``), 1 elsewhere, and 1 throughout under 'gd89' or without growth data."""
+    (CODE A4, ``precool``'s ``growth``).
+
+    For the key element k, sticking is alpha_{k,b} s_b (release = 1 - alpha_{k,b} s_b).
+    For a non-key partner element e, stoichiometric incorporation scales its sticking by
+    lambda_e = (nu_e / nu_k) * (F_k / F_e) <= 1 using the cell-total area-weighted arrival fluxes
+    F_e (``CellLaw.element_fluxes``), so f_{stick,e,b} = alpha_{e,b} s_b lambda_e and
+    sticking + release = capture holds identically per element and ion stage (CODE C6 (2)).
+    Under 'gd89' or without growth data, returns 1 throughout."""
     from ..models.dust_charge.rt_group_charging import RECOMB_IONS
+    from .closures import area_node
     from .exchange import growth_stick
 
     rel = np.ones((c.grid.n_bins, len(RECOMB_IONS)))
     if growth.law == "gd89" or c.grain is None or c.grain.growth is None:
         return rel
     mb = c.molecular_bins
-    stick = growth_stick(c.grain, growth, float(inputs.T), np.asarray(t_d, float)[mb:], np.asarray(f_bare, float)[mb:])
+    if law is None and all(e in inputs.gas for e in c.grain.growth.elements):
+        a_star, _ = area_node(c.grid, c.N, c.M, c.method)
+        law = _precool_cell_law(c, inputs, growth, t_d, f_bare, a_star, None)
+    if law is not None:
+        F = law.element_fluxes()
+        k = law.key
+        Fk = F[k]
+        nu_k = law.nu[k]
+        stick = {}
+        for e in law.elements:
+            if e == k:
+                lam = 1.0
+            elif Fk > 0.0 and F[e] > 0.0:
+                lam = min(1.0, (law.nu[e] / nu_k) * (Fk / F[e]))
+            else:
+                lam = 0.0
+            stick[e] = np.clip(law.alpha[e] * law.s_ice * lam, 0.0, 1.0)
+    else:
+        stick = growth_stick(c.grain, growth, float(inputs.T), np.asarray(t_d, float)[mb:],
+                             np.asarray(f_bare, float)[mb:])
     for j, (name, _m, _ip) in enumerate(RECOMB_IONS):
         if name in stick:
             rel[mb:, j] = 1.0 - stick[name]
@@ -555,7 +609,8 @@ def bare_fraction(c, inputs, t_d):
     n_O = max(float(inputs.gas.get("O", 0.0)) - float(inputs.n_CO or 0.0), 0.0)
     G0 = inputs.G0_bg if inputs.G0 is None else inputs.G0
     return np.asarray(bare_fraction_h09(n_O, float(inputs.T), float(G0), np.asarray(t_d, float),
-                                        dark=inputs.photon_free), float)
+                                        dark=inputs.photon_free, G0_cr=inputs.G0_cr,
+                                        zeta_cr=inputs.zeta_cr), float)
 
 
 K_EXPLODE_MIN = 1e-20     # [s^-1]: an explosion rate below this (once per 3 Gyr) is negligible (``_explosion_samples``)
@@ -767,6 +822,8 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
     duu, shares, keys, d_st = 0.0, [], [], {}
     jump_el = {}                                            # the spikes' jumps per element (RAMSES gsd_jump_el)
     try:
+        # Pass 1: collisions, explosion, sputtering/emission per chain (RAMSES operator order)
+        work = []
         for k, c in enumerate(compositions):
             passive = c.grid.overflow and not _overflow_active(c, opt.overflow_gate)
             if passive:
@@ -811,19 +868,50 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                     N, M, dM, jp = sputter(g, N, M, adot, dt, method=c.method, with_jump=True, jump_skip=mb)
                 jump += jp
                 _to_gas(gas, d_st, c, dM, inputs)
-            key = None
-            if "accretion" in opt.processes and c.exchanges:
-                pop, res, avail = _exchange(c, g, N, M, inputs, pre, k, state, dt, opt.growth, gas)
-                N, M = np.concatenate([N[:mb], pop.N]), np.concatenate([M[:mb], pop.M])
-                if deposit:
-                    N, M = _top_deposit(g, N, M, pop.overflow_N, pop.overflow_M)
-                else:
-                    over_N, over_M = over_N + pop.overflow_N, over_M + pop.overflow_M
-                for e, v in res.gas.items():                # the free gas changed; what is in CO did not
-                    gas[e] = (gas[e] - avail[e]) + v
-                    d_st[e] = d_st.get(e, 0.0) + res.d_stages[e]
-                key = res.key
-                jump += res.jump
+            work.append([g, N, M, mb, mol0, grain0, over_N, over_M, deposit, jump, state, passive, None])
+
+        # Pass 2: simultaneous multi-chain exchange (REV-P6) with single CO subtraction (CODE D12)
+        if "accretion" in opt.processes:
+            ex_idx = [k for k, c in enumerate(compositions) if c.exchanges]
+            if ex_idx:
+                from .exchange import available_gas, multi_chain_exchange
+
+                avail_all = available_gas(gas, opt.growth, inputs.n_H, inputs.n_CO)
+                ex_chains = []
+                stages_all = {}
+                for k in ex_idx:
+                    c = compositions[k]
+                    g, N, M, _mb, _mol0, _g0, _oN, _oM, _dep, _jp, state, _pas, _key = work[k]
+                    pop, key, per_gram, shares_k = _prepare_exchange(
+                        c, g, N, M, inputs, pre, k, state, opt.growth, avail_all
+                    )
+                    for e in per_gram:
+                        if e not in stages_all:
+                            stages_all[e] = inputs.stage_fractions(e)
+                    ex_chains.append((pop, key, per_gram, shares_k))
+                res_list, gas_new, d_st_ex = multi_chain_exchange(ex_chains, avail_all, stages_all, inputs.T, dt)
+                for e, v in gas_new.items():                # the free gas changed; what is in CO did not
+                    gas[e] = (gas[e] - avail_all[e]) + v
+                for e, dst_e in d_st_ex.items():
+                    d_st[e] = d_st.get(e, 0.0) + dst_e
+                for k, (pop, *_), res in zip(ex_idx, ex_chains, res_list):
+                    w_k = work[k]
+                    g, N, M, mb = w_k[0], w_k[1], w_k[2], w_k[3]
+                    deposit = w_k[8]
+                    N = np.concatenate([N[:mb], pop.N])
+                    M = np.concatenate([M[:mb], pop.M])
+                    if deposit:
+                        N, M = _top_deposit(g, N, M, pop.overflow_N, pop.overflow_M)
+                    else:
+                        w_k[6] += pop.overflow_N
+                        w_k[7] += pop.overflow_M
+                    w_k[1], w_k[2] = N, M
+                    w_k[9] += res.jump
+                    w_k[12] = res.key
+
+        # Pass 3: commit updated states and compute bookkeeping (duu, overflow shares)
+        for k, c in enumerate(compositions):
+            g, N, M, mb, mol0, grain0, over_N, over_M, _dep, jump, _st, passive, key = work[k]
             keys.append(key)
             if passive:                                     # the passive overflow bin takes what grew past g
                 c.N, c.M = np.append(N, c.N[-1] + over_N), np.append(M, c.M[-1] + over_M)
@@ -878,21 +966,10 @@ def _to_gas(gas, d_st, c, dM, inputs):
         d_st[e] = d_st.get(e, 0.0) + n * inputs.stage_fractions(e)
 
 
-def _exchange(c, g, N, M, inputs, pre, k, state, dt, gopt, gas):
-    """The composition's exchange (accretion and sublimation) on its grain bins (above ``molecular_bins``), with the
-    growth law of ``gopt`` (``exchange.GrowthOptions``): (the ``exchange.Population`` after the step, the
-    ``exchange.ChainResult``, the gas that was available to growth).
-
-    The gas available to growth excludes the carbon in CO (``exchange.available_gas``). Precool's Coulomb factors and
-    bare fractions are taken at its area nodes; for a precool built by hand the state's factors are computed here, and
-    the bare fraction from the inputs.
-
-    The 'gd89' law is ``exchange.Population`` as before: the sublimation model's key species and unit, its neutral
-    fraction from the key's stages and every ion focused as +1. Its model must have the grains' density (another
-    density would scale the uptake by the density ratio while the mass bookkeeping still balances), so another raises;
-    ``materials.get_material(...).sublimation_model()`` gives the matching model."""
+def _prepare_exchange(c, g, N, M, inputs, pre, k, state, gopt, avail_all):
+    """Build ``(pop, key, per_gram, shares)`` for one composition's grain-bin exchange."""
     from .closures import area_node, pieces, radius_moments
-    from .exchange import CellLaw, Population, available_gas, chain_exchange, gd89_shares
+    from .exchange import CellLaw, Population, gd89_shares
 
     mb, nb = c.molecular_bins, g.n_bins
     gg = MassGrid(g.m_edges[mb:], g.rho)
@@ -900,7 +977,7 @@ def _exchange(c, g, N, M, inputs, pre, k, state, dt, gopt, gas):
     t_d = None if pre is None or k >= len(pre.t_dust) or pre.t_dust[k] is None else pre.t_dust[k][mb:nb]
     T_d = np.full(gg.n_bins, float(inputs.T_d)) if t_d is None else np.asarray(t_d, float).copy()
     per_gram = c.atoms_per_gram()
-    avail = available_gas({e: gas[e] for e in per_gram}, gopt, inputs.n_H, inputs.n_CO)
+    avail = {e: avail_all[e] for e in per_gram}
     stages = {e: inputs.stage_fractions(e) for e in per_gram}
     if pre is not None and k < len(pre.focus):
         focus = pre.focus[k]
@@ -935,10 +1012,25 @@ def _exchange(c, g, N, M, inputs, pre, k, state, dt, gopt, gas):
             f_bare = pre.f_bare[k][mb:nb]
         else:
             f_bare = bare_fraction(c, inputs, T_d)
-        law = CellLaw(c.grain, gg, gopt, inputs.T, T_d, avail, stages, area, a_nodes, D=D, f_bare=f_bare)
+        key_override = None
+        if pre is not None and k < len(pre.keys) and pre.keys[k] is not None:
+            key_override = pre.keys[k]
+        law = CellLaw(c.grain, gg, gopt, inputs.T, T_d, avail, stages, area, a_nodes, D=D, f_bare=f_bare,
+                      key=key_override)
         pop = Population(law.vapour, gg, Ng.copy(), Mg.copy(), T_d, nucleation=False, method=c.method, law=law)
         key = law.key
         shares = {e: law.shares(e) for e in per_gram}
+    return pop, key, per_gram, shares
+
+
+def _exchange(c, g, N, M, inputs, pre, k, state, dt, gopt, gas):
+    """Single-composition exchange helper (kept for backwards compatibility)."""
+    from .exchange import available_gas, chain_exchange
+
+    per_gram = c.atoms_per_gram()
+    avail = available_gas({e: gas[e] for e in per_gram}, gopt, inputs.n_H, inputs.n_CO)
+    stages = {e: inputs.stage_fractions(e) for e in per_gram}
+    pop, key, per_gram, shares = _prepare_exchange(c, g, N, M, inputs, pre, k, state, gopt, avail)
     return pop, chain_exchange(pop, key, per_gram, shares, avail, stages, inputs.T, dt), avail
 
 

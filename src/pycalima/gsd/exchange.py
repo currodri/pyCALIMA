@@ -363,7 +363,8 @@ def _implicit_step(pops, gas, key, T_gas, dt, rtol):
 
 #: the choices of ``GrowthOptions``
 LAWS = ("reactants", "lebourlot12", "gd89")
-STICKING = ("esmerian26", "unity", "constant", "lebourlot12")
+DEFAULT_STICKING = "effective"
+STICKING = ("effective", "esmerian26", "unity", "constant", "lebourlot12")
 ICE = ("bare", "lebourlot12", "none")
 CO = ("auto", "cell", "dubois", "none")
 #: each law's ice treatment when ``GrowthOptions.ice`` is None
@@ -407,7 +408,7 @@ class GrowthOptions:
     everywhere) and ``co_density`` with co 'cell' or 'none'."""
 
     law: str = "reactants"
-    sticking: str = "esmerian26"
+    sticking: str = DEFAULT_STICKING
     alpha: float = 0.3
     scale: tuple = ()
     ice: Optional[str] = None
@@ -445,7 +446,7 @@ class GrowthOptions:
         if self.s_ice0 != 0.0 and self.ice_model != "bare":
             raise ValueError(f"GrowthOptions.s_ice0 is used by ice 'bare' only, not {self.ice_model!r}")
         # the other options a law or choice would silently ignore, set away from their defaults (merged audit CODE B10)
-        if self.sticking != "esmerian26" and self.law != "reactants":
+        if self.sticking != DEFAULT_STICKING and self.law != "reactants":
             raise ValueError(f"GrowthOptions.sticking is used by law 'reactants' only ({self.law!r} has its own)")
         if self.alpha != 0.3 and self.sticking != "constant":
             raise ValueError(f"GrowthOptions.alpha is used by sticking 'constant' only, not {self.sticking!r}")
@@ -472,12 +473,22 @@ def lebourlot12_sticking(T):
 
 
 def low_sticking(opt: GrowthOptions, element: str, T_gas):
-    """The sticking of ``element`` at T_d below the ramp, for ``opt.sticking``."""
-    from .materials import esmerian26_sticking
+    """The sticking of ``element`` at T_d below the ramp, for ``opt.sticking``.
 
+    - ``'effective'`` (CODE D2 default): calibrated effective carbon sticking
+      (``materials.EFFECTIVE_CARBON_STICKING = 0.0022``) for C, and
+      ``materials.esmerian26_sticking`` for all other elements.
+    - ``'esmerian26'``: raw Esmerian+26 MD sticking for every element.
+    """
+    from .materials import EFFECTIVE_CARBON_STICKING, esmerian26_sticking
+
+    T = np.asarray(T_gas, float)
+    if opt.sticking == "effective":
+        if element == "C":
+            return np.full_like(T, EFFECTIVE_CARBON_STICKING)
+        return np.asarray(esmerian26_sticking(element, T_gas), float)
     if opt.sticking == "esmerian26":
         return np.asarray(esmerian26_sticking(element, T_gas), float)
-    T = np.asarray(T_gas, float)
     if opt.sticking == "unity":
         return np.ones_like(T)
     if opt.sticking == "constant":
@@ -505,11 +516,16 @@ def sticking(opt: GrowthOptions, growth, vapour, element: str, T_gas, T_d, scale
 
 #: RAMSES's ``Hollenbach2009_icemodel`` (calima/dust_surface_chemistry.f90): O's mean speed per sqrt(T)
 #: [cm s^-1 K^-1/2], F0 Y = 1e8 cm^-2 s^-1 x 3e-3, monolayers per unit H2O coverage (the mantle taken half H2O), no ice
-#: at T_d >= 100 K
+#: at T_d >= 100 K or T_gas >= 1e4 K.
+#: Cosmic-ray-induced UV floor: F_CR,UV ~ 1e4 photons cm^-2 s^-1 at zeta_CR = 1e-16 s^-1
+#: (Prasad & Tarafdar 1983; Shen et al. 2004; Hollenbach et al. 2009) => G0_cr = F_CR,UV / F0 = 1e-4 Habing.
 H09_V_O = 3624.65
 H09_F0_Y = 3e5
 H09_LAYERS = 2.0
 H09_T_ICE = 100.0
+H09_T_GAS_MAX = 1.0e4
+H09_G0_CR_REF = 1.0e-4
+H09_ZETA_CR_REF = 1.0e-16
 
 
 def growth_stick(material, opt: GrowthOptions, T_gas, T_d, f_bare) -> dict:
@@ -535,26 +551,44 @@ def growth_stick(material, opt: GrowthOptions, T_gas, T_d, f_bare) -> dict:
     return {e: np.full(T_d.shape, s_lb) * s for e in g.elements}
 
 
-def bare_fraction_h09(n_O, T, G0, T_d, dark=False):
-    """The ice-free fraction of the grain surface, until the effective ice model replaces it (the ``f_bare`` hook of
-    ``cell.precool``).
+def bare_fraction_h09(n_O, T, G0, T_d, dark=False, G0_cr=H09_G0_CR_REF, zeta_cr=None, o_sticking=True):
+    """The ice-free fraction of the grain surface, until the effective ice model replaces it (CODE D5).
 
     Hollenbach+09 Eq. 22 gives the H2O-ice coverage from O sticking against photodesorption,
-    f_s = n_O v_O / (G0 F0 Y), with Y = 3e-3 and F0 = 1e8 cm^-2 s^-1 (G0 the local field in Habing units). RAMSES's
-    ``Hollenbach2009_icemodel`` takes N = f_s / 0.5 monolayers (the mantle half H2O), the bare fraction exp(-N) and no
-    ice at T_d >= 100 K. This is that routine without its 0.1 floor, which has no source (decided 2026-11-28,
-    lit/REPORT.md L5). Per value of T_d [K]; n_O [cm^-3] is the O available in the gas, T [K] the gas temperature.
+    f_s = alpha_O(T) n_O v_O / (G0_eff F0 Y), with Y = 3e-3 and F0 = 1e8 cm^-2 s^-1.
+    Hollenbach+09 (arXiv:0809.1642, lines 509 & 684) assumed unit O sticking; multiplying by
+    ``esmerian26_sticking('O', T)`` (when ``o_sticking=True``) adds the gas-temperature sticking
+    without double-counting. Above ``H09_T_GAS_MAX`` (1e4 K) or ``T_d >= 100 K``, no ice forms
+    (returns 1.0).
 
-    ``dark``: a cell without photons (F22, the user's decision of 2026-12-10; ``cell.CellInputs.photon_free``) has no
-    photodesorption, so no ice-free surface below 100 K where there is O to freeze out (0; the G0 floor 1e-5 is not
-    applied; without O, 1 as without dark). H09 is an equilibrium
-    coverage: without photodesorption it puts a full mantle even where the freeze-out would take longer than a Hubble
-    time (low-density gas before reionisation), a known limit of this ice default, kept until process 9 (the effective
-    ice model). RAMSES: gsd_bare_fraction(..., dark)."""
+    Cosmic-ray-induced UV photodesorption floor: ``G0_cr_eff = G0_cr * (zeta_cr / H09_ZETA_CR_REF)``
+    (or ``G0_cr`` when ``zeta_cr`` is None). Because CR-induced UV is generated internally inside
+    molecular clouds, ``G0_cr_eff`` applies in ``dark=True`` (photon-free) cells whenever > 0;
+    if ``dark=True`` and ``G0_cr_eff <= 0`` with ``n_O > 0``, returns 0.0 below 100 K."""
     T_d = np.asarray(T_d, float)
-    if dark and n_O > 0.0:
-        return np.where(T_d >= H09_T_ICE, 1.0, 0.0)
-    N = H09_LAYERS * n_O * (H09_V_O * math.sqrt(T)) / (max(G0, 1e-5) * H09_F0_Y)
+    T_f = float(T)
+    if T_f >= H09_T_GAS_MAX:
+        return np.ones_like(T_d, dtype=float)
+    G0_cr_eff = float(G0_cr) * (float(zeta_cr) / H09_ZETA_CR_REF) if zeta_cr is not None else float(G0_cr)
+    G0_cr_eff = max(G0_cr_eff, 0.0)
+    if dark:
+        if G0_cr_eff <= 0.0:
+            if n_O > 0.0:
+                return np.where(T_d >= H09_T_ICE, 1.0, 0.0)
+            return np.ones_like(T_d, dtype=float)
+        G0_eff = G0_cr_eff
+    else:
+        G0_eff = max(float(G0), G0_cr_eff)
+        if G0_eff <= 0.0:
+            if n_O > 0.0:
+                return np.where(T_d >= H09_T_ICE, 1.0, 0.0)
+            return np.ones_like(T_d, dtype=float)
+    if o_sticking:
+        from .materials import esmerian26_sticking
+        s_o = float(esmerian26_sticking("O", T_f))
+    else:
+        s_o = 1.0
+    N = H09_LAYERS * s_o * float(n_O) * (H09_V_O * math.sqrt(T_f)) / (G0_eff * H09_F0_Y)
     return np.where(T_d >= H09_T_ICE, 1.0, math.exp(-N))
 
 
@@ -660,7 +694,8 @@ class CellLaw:
     'lebourlot12', RAMSES's ``limit_rate``, argmin_e n_e / (nu_e sqrt(m_e)) over the element totals."""
 
     def __init__(self, material, grid, opt: GrowthOptions, T_gas: float, T_d, gas: dict, stages: Optional[dict],
-                 area, a_node, D=None, f_bare=None):
+                 area, a_node, D=None, f_bare=None, key: Optional[str] = None,
+                 E_extra=None, allow_effective_with_extra_loss: bool = False):
         if opt.law not in ("reactants", "lebourlot12"):
             raise ValueError(f"CellLaw evaluates 'reactants' and 'lebourlot12', not {opt.law!r}")
         g = material.growth
@@ -671,6 +706,12 @@ class CellLaw:
         missing = [e for e in g.elements if e not in gas]
         if missing:
             raise ValueError(f"the gas lacks the elements {missing} of {material.name!r}")
+        if E_extra is not None and opt.law == "reactants" and opt.sticking == "effective" \
+                and not allow_effective_with_extra_loss:
+            raise ValueError(
+                "E_extra loss cannot be combined with sticking='effective' without "
+                "allow_effective_with_extra_loss=True (risk of double-counting carbon suppression)."
+            )
         from .materials import ELEMENT_AMU
 
         nb = grid.n_bins
@@ -687,6 +728,7 @@ class CellLaw:
         self.area = np.asarray(area, float)
         self.a_node = np.asarray(a_node, float)
         self._D = None if D is None else np.asarray(D, float)
+        self._E_extra = E_extra
         self.s_ice = ice_factor(np.ones(nb) if f_bare is None else np.asarray(f_bare, float), opt.ice_model,
                                 opt.s_ice0)
         if opt.law == "reactants":
@@ -700,13 +742,27 @@ class CellLaw:
         self.v = {e: _vbar(self.T_gas, ELEMENT_AMU[e]) for e in self.elements}
         self.G_node = {e: self.V_F / self.nu[e] * self.alpha[e] * self.s_ice * self.v[e] * self.coul[e] / 4.0
                        for e in self.elements}
-        self.key = self._key(ELEMENT_AMU)
+        if key is not None:
+            if key not in self.nu:
+                raise ValueError(f"key override {key!r} is not in formula elements {self.elements}")
+            self.key = key
+        else:
+            self.key = self._key(ELEMENT_AMU)
         self.per_gram_key = self.per_gram[self.key]
         self.T_gate = sublimation_gate(self.vapour, V=self.V_F, theta=self.theta_F)
         self.gated = bool(np.max(self.T_d) < self.T_gate)
         self._la_node = np.log(self.a_node)
         self._lG = np.log(np.maximum(self.G_node[self.key], 1e-300))
         self._table = None
+
+    def element_fluxes(self) -> dict:
+        """Cell-total area-weighted arrival flux F_e [atoms cm^-3 s^-1] per formula element:
+        F_e = pi * n_e * v_e * sum_b area_b * alpha_e,b * s_b * coul_e,b (proportional to
+        n_e * nu_e * sum_b area_b * G_e,b / V_F, used by CODE A4 partner release)."""
+        return {
+            e: self.n[e] * self.v[e] * float(np.sum(self.area * self.alpha[e] * self.s_ice * self.coul[e]))
+            for e in self.elements
+        }
 
     def _stage_D(self, z):
         if z == 0 or self._D is None:
@@ -740,15 +796,25 @@ class CellLaw:
         G = np.exp(np.interp(la, self._la_node, self._lG))
         return np.where(G > 1e-280, G, 0.0)
 
+    def _extra_loss(self, a):
+        if self._E_extra is None:
+            return 0.0
+        if callable(self._E_extra):
+            return np.maximum(np.asarray(self._E_extra(a), float), 0.0)
+        arr = np.broadcast_to(np.asarray(self._E_extra, float), (self.grid.n_bins,))
+        return np.maximum(np.interp(np.log(np.maximum(a, 1e-30)), np.log(self.grid.a_centres), arr), 0.0)
+
     def E(self, a):
-        """The sublimation term E(a) >= 0 [cm s^-1]."""
+        """The total loss term E(a) + E_extra(a) >= 0 [cm s^-1]."""
         a = np.asarray(a, float)
+        extra = self._extra_loss(a)
         if self.gated:
-            return np.zeros(a.shape)
+            return np.zeros(a.shape) + extra
         V = self.V_F
         T = np.interp(np.log(np.maximum(a, 1e-30)), np.log(self.grid.a_centres), self.T_d)
         N_F = np.maximum((4.0 / 3.0) * np.pi * np.maximum(a, 1e-30) ** 3 / V, 1.0)
-        return V * self.vapour.flux(T) * np.exp(np.minimum(self.theta_F * N_F ** (-1.0 / 3.0) / T, 700.0))
+        subl = V * self.vapour.flux(T) * np.exp(np.minimum(self.theta_F * N_F ** (-1.0 / 3.0) / T, 700.0))
+        return subl + extra
 
     def _growth(self, n, a, G):
         grow = n * G
@@ -893,3 +959,188 @@ def chain_exchange(pop: Population, key: str, per_gram: dict, shares: dict, gas:
         else:
             d_stages[e] = d * x
     return ChainResult(key, float(dM), new, d_gas, d_stages, jump)
+
+
+def multi_chain_exchange(chains: List[tuple], gas: dict, stages: dict, T_gas: float, dt: float,
+                         rtol: float = 1e-10, max_sweeps: int = 30) -> tuple:
+    """Simultaneous multi-element exchange across arbitrary chains sharing elements (REV-P6).
+
+    Each entry in ``chains`` is ``(pop, key, per_gram, shares)`` for one exchanging chain.
+    Chains are partitioned into connected components by shared formula elements:
+    - Single-chain components call ``chain_exchange`` directly (bit-identical, zero overhead).
+    - Multi-chain components freeze each chain's key element, group chains by key, and run
+      block Gauss-Seidel sweeps using ``_implicit_step`` per key group until every shared
+      element converges to ``10 * rtol`` (up to ``max_sweeps``, else restore all chains and
+      raise ``StepRejected``).
+
+    Returns ``(results_list, gas_new, d_stages_total)`` where ``results_list`` has one
+    ``ChainResult`` per input chain (in the input order), ``gas_new`` maps every exchanged
+    element to its post-step free-gas density, and ``d_stages_total`` maps every element to
+    its net per-stage density change across all chains.
+    """
+    n_chains = len(chains)
+    gas_out = {e: float(v) for e, v in gas.items()}
+    d_stages_tot: Dict[str, np.ndarray] = {}
+    results: List[Optional[ChainResult]] = [None] * n_chains
+
+    if n_chains == 0:
+        return results, gas_out, d_stages_tot
+
+    # Partition chains into connected components by shared formula elements
+    parent = list(range(n_chains))
+
+    def _find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    el_owner: Dict[str, int] = {}
+    for idx, (_pop, _key, per_gram, _shares) in enumerate(chains):
+        for e in per_gram:
+            if e in el_owner:
+                ra, rb = _find(el_owner[e]), _find(idx)
+                if ra != rb:
+                    parent[rb] = ra
+            else:
+                el_owner[e] = idx
+
+    components: Dict[int, List[int]] = {}
+    for idx in range(n_chains):
+        components.setdefault(_find(idx), []).append(idx)
+
+    # Snapshot all populations so any StepRejected in any component leaves every chain untouched
+    all_saved = [(c[0].N.copy(), c[0].M.copy(), c[0].overflow_N, c[0].overflow_M) for c in chains]
+    try:
+        for comp_indices in components.values():
+            if len(comp_indices) == 1:
+                idx = comp_indices[0]
+                pop, key, per_gram, shares = chains[idx]
+                sub_gas = {e: gas_out[e] for e in per_gram}
+                res = chain_exchange(pop, key, per_gram, shares, sub_gas, stages, T_gas, dt, rtol=rtol)
+                results[idx] = res
+                for e, v in res.gas.items():
+                    gas_out[e] = v
+                    d_stages_tot[e] = d_stages_tot.get(e, 0.0) + res.d_stages[e]
+                continue
+
+            # Multi-chain connected component: block Gauss-Seidel over key-element groups
+            comp_elements = sorted({e for idx in comp_indices for e in chains[idx][2]})
+            gas0 = {e: float(gas_out[e]) for e in comp_elements}
+            saved_c = {idx: (chains[idx][0].N.copy(), chains[idx][0].M.copy(),
+                             chains[idx][0].overflow_N, chains[idx][0].overflow_M)
+                       for idx in comp_indices}
+            M0_c = {idx: float(chains[idx][0].M.sum() + chains[idx][0].overflow_M) for idx in comp_indices}
+            active_c = {
+                idx: bool(np.any((np.asarray(chains[idx][0].N, float) > 0.0)
+                                 & (np.asarray(chains[idx][0].M, float) > 0.0)))
+                for idx in comp_indices
+            }
+            scale_el = {
+                e: gas0[e] + sum(M0_c[idx] * chains[idx][2].get(e, 0.0) for idx in comp_indices)
+                for e in comp_elements
+            }
+
+            by_key: Dict[str, List[int]] = {}
+            for idx in comp_indices:
+                if active_c[idx]:
+                    by_key.setdefault(chains[idx][1], []).append(idx)
+            sorted_keys = sorted(by_key)
+
+            dM_c = {idx: 0.0 for idx in comp_indices}
+            n_curr = dict(gas0)
+            converged = len(sorted_keys) == 0
+
+            for _sweep in range(max_sweeps):
+                n_prev = dict(n_curr)
+                for k in sorted_keys:
+                    grp = by_key[k]
+                    other_uptake = sum(
+                        dM_c[j] * chains[j][2].get(k, 0.0)
+                        for j in comp_indices if j not in grp
+                    )
+                    n_k_avail = gas0[k] - other_uptake
+                    if n_k_avail < -1e-13 * max(scale_el[k], 1e-300):
+                        raise StepRejected(k, f"coupled exchange drove key {k} below zero ({n_k_avail:.3e} cm^-3)")
+                    grp_pops = []
+                    for j in grp:
+                        p = chains[j][0]
+                        p.N, p.M, p.overflow_N, p.overflow_M = (
+                            saved_c[j][0].copy(), saved_c[j][1].copy(), saved_c[j][2], saved_c[j][3]
+                        )
+                        p._n_root = None
+                        grp_pops.append(p)
+                    sub_k = {k: max(n_k_avail, 0.0)}
+                    _implicit_step(grp_pops, sub_k, k, T_gas, dt, rtol)
+                    for j in grp:
+                        p = chains[j][0]
+                        dM_c[j] = float(p.M.sum() + p.overflow_M) - M0_c[j]
+
+                # Update all shared element densities after sweeping every key group
+                for e in comp_elements:
+                    n_curr[e] = gas0[e] - sum(dM_c[j] * chains[j][2].get(e, 0.0) for j in comp_indices)
+
+                if len(sorted_keys) == 1:
+                    converged = True
+                    break
+
+                max_diff = max(
+                    abs(n_curr[e] - n_prev[e]) / max(scale_el[e], 1e-300)
+                    for e in comp_elements
+                )
+                if max_diff <= 10.0 * rtol:
+                    converged = True
+                    break
+
+            if not converged:
+                worst = max(comp_elements, key=lambda e: abs(n_curr[e] - n_prev[e]) / max(scale_el[e], 1e-300))
+                raise StepRejected(worst, f"coupled multi-chain exchange did not converge in {max_sweeps} sweeps")
+
+            # Verify non-negativity of every shared element
+            for e in comp_elements:
+                if n_curr[e] < 0.0:
+                    if n_curr[e] < -1e-13 * max(scale_el[e], 1e-300):
+                        raise StepRejected(e, f"coupled exchange would take {e} below zero ({n_curr[e]:.3e} cm^-3)")
+                    n_curr[e] = 0.0
+
+            # Compute per-chain spike jumps and stage updates
+            d_el_tot = {e: n_curr[e] - gas0[e] for e in comp_elements}
+            for e in comp_elements:
+                gas_out[e] = n_curr[e]
+                x = stage_fractions(stages, e)
+                d_e = d_el_tot[e]
+                if d_e < 0.0:
+                    # Flux-weighted stage share across all chains taking up element e
+                    w_sum = np.zeros_like(x, dtype=float)
+                    for j in comp_indices:
+                        take_j = dM_c[j] * chains[j][2].get(e, 0.0)
+                        if take_j > 0.0:
+                            s_j = np.asarray(chains[j][3].get(e, x), float)
+                            w_sum = w_sum + take_j * s_j
+                    tot_w = float(w_sum.sum())
+                    s_eff = w_sum / tot_w if tot_w > 0.0 else x
+                    d_stages_tot[e] = d_stages_tot.get(e, 0.0) - _settle(-d_e * s_eff, gas0[e] * x)
+                else:
+                    d_stages_tot[e] = d_stages_tot.get(e, 0.0) + d_e * x
+
+            for j in comp_indices:
+                p, k, per_gram, shares = chains[j]
+                jump = (0.0 if (not active_c[j] or p._n_root is None)
+                        else p.spike_jump(saved_c[j][0], saved_c[j][1], p._n_root, T_gas, dt))
+                d_gas_j = {e: -dM_c[j] * pg for e, pg in per_gram.items()}
+                d_st_j = {}
+                for e, d in d_gas_j.items():
+                    x = stage_fractions(stages, e)
+                    if d < 0.0:
+                        s = np.asarray(shares.get(e, x), float)
+                        d_st_j[e] = -_settle(-d * s, gas0[e] * x)
+                    else:
+                        d_st_j[e] = d * x
+                results[j] = ChainResult(k, float(dM_c[j]), {e: n_curr[e] for e in per_gram},
+                                         d_gas_j, d_st_j, float(jump))
+    except StepRejected:
+        for (p, *_), (N0, M0_, oN0, oM0) in zip(chains, all_saved):
+            p.N, p.M, p.overflow_N, p.overflow_M = N0, M0_, oN0, oM0
+        raise
+
+    return results, gas_out, d_stages_tot
