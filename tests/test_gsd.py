@@ -478,6 +478,62 @@ def test_charged_sputtering_satisfies_exact_boltzmann_identity():
         assert r_chg == pytest.approx(want, rel=2e-3), f"fixed_charge phi={phi}"
 
 
+def test_multimaterial_sputtering_registry_and_arbitrary_bins():
+    """Sputtering supports arbitrary compositions (registry + custom dict),
+    propagates explicit ``rho`` into the penetration depth, refuses
+    ``size_correction=True`` where no Bocchio fit exists (e.g. iron), and
+    conserves mass against an analytic constant-rate shift on arbitrary grids."""
+    from pycalima.gsd.sputtering import erosion_rate, sputter
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    T, n_H = 1.0e6, 1.0
+    for mat in ("graphite", "a-c", "graphite_t94", "silicate", "olivine", "forsterite", "enstatite"):
+        r = erosion_rate(mat, T, n_H, size_correction=True)
+        vals = r(np.array([1e-7, 1e-6, 1e-5]))
+        assert np.all(np.isfinite(vals)) and np.all(vals < 0.0), f"bad rates for {mat}: {vals}"
+
+    # graphite_t94 (7.5 eV) erodes more slowly than graphite / a-c (4.0 eV)
+    assert abs(erosion_rate("graphite_t94", T, n_H)(1e-5)) < abs(erosion_rate("graphite", T, n_H)(1e-5))
+
+    # iron has no Bocchio fit: size_correction=True raises, False works
+    with pytest.raises(ValueError, match="Bocchio"):
+        erosion_rate("iron", T, n_H, size_correction=True)
+    r_fe = erosion_rate("iron", T, n_H, size_correction=False)
+    assert float(r_fe(1e-5)) < 0.0
+
+    # Custom material dict works without editing dust_sputtering.py
+    sic = {"rho_dust": 3.21, "am_dust": 20.048, "an_dust": 10, "surface_energy": 6.3, "Kparam": 0.2,
+           "elements": ((14, 28.085, 0.5), (6, 12.011, 0.5))}
+    assert float(erosion_rate(sic, T, n_H, size_correction=False)(1e-5)) < 0.0
+
+    # Explicit rho changes the penetration depth at 1 nm (not only the 1/rho prefactor)
+    r_rho1 = erosion_rate("graphite", 1.0e7, n_H, rho=2.24, size_correction=True)(1e-7)
+    r_rho2 = erosion_rate("graphite", 1.0e7, n_H, rho=1.60, size_correction=True)(1e-7)
+    assert abs(r_rho2 / r_rho1 - 2.24 / 1.60) > 0.05
+
+    # Analytic constant-rate mass conservation on arbitrary bin counts (4, 7, 14)
+    rho = 1.6
+    da_dt = -1.0e-12  # [cm s^-1]
+    dt = 1.0e5  # shrinks every grain by da = 1e-7 cm
+    for n_bins in (4, 7, 14):
+        edges = np.geomspace(1e-7, 1e-4, n_bins + 1)
+        g = MassGrid(edges, rho=rho)
+        # Single monodisperse spike well above the bottom edge (exact analytic mass loss)
+        a0 = 1.0e-5
+        N0 = np.zeros(n_bins)
+        M0 = np.zeros(n_bins)
+        idx = int(np.searchsorted(edges, a0) - 1)
+        N0[idx] = 1.0e-8
+        M0[idx] = N0[idx] * (4.0 * np.pi / 3.0) * rho * a0**3
+        N1, M1, dM_gas = sputter(g, N0, M0, lambda a: np.full_like(a, da_dt, dtype=float), dt)
+        a1 = a0 + da_dt * dt
+        want_M1 = N0[idx] * (4.0 * np.pi / 3.0) * rho * a1**3
+        want_dM = M0[idx] - want_M1
+        assert np.sum(M1) == pytest.approx(want_M1, rel=1e-6)
+        assert dM_gas == pytest.approx(want_dM, rel=1e-6)
+        assert np.sum(N1) == pytest.approx(np.sum(N0), rel=1e-12)
+
+
 def test_sputtering_rate_is_smooth_in_T_where_the_old_tail_cut_jumped():
     """<Y v>_T integrates from the threshold to 40 kT above it, limits that
     are continuous in T. The old top, halved until the Maxwellian fell below
