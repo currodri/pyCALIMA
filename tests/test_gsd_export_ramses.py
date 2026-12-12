@@ -135,6 +135,32 @@ def test_the_dust_temperature_table_is_the_pseudo_bins_planck_mean(exported):
     assert bg[0, 0] > bg[-1, 0]
 
 
+def test_the_optics_and_dust_temperature_tables_carry_their_contract(exported):
+    """Merged audit CODE B2: the T_d table and every pseudo-bin optics table carry '#@' contract lines that RAMSES
+    checks against its run (dust_gsd_optics: material, density, edges, pseudo-bin count, index and state), as comment
+    lines to every other reader (the data rows above read the same with or without them)."""
+    from pycalima.gsd.export_ramses import CONTRACT_VERSION, read_contract
+    from pycalima.gsd.optics import pseudo_states
+
+    out, ch, _ = exported
+    t = read_contract(out / "gsd_tdust_Chain_01.dat")
+    assert int(t["gsd_contract"][0]) == CONTRACT_VERSION == 1
+    assert t["material"] == ["silicate"] and float(t["rho"][0]) == 3.3
+    np.testing.assert_array_equal(np.array(t["a_edges"], float), ch.a_edges)
+    assert t["npseudo"] == ["5"]
+    s = pseudo_states(5)
+    for k in range(5):
+        o = read_contract(out / f"gsd_optics_DustBin_01_P{k}.txt")
+        assert int(o["gsd_contract"][0]) == 1 and o["material"] == ["silicate"] and float(o["rho"][0]) == 3.3
+        np.testing.assert_array_equal(np.array(o["a_edges"], float), ch.a_edges[:2])
+        assert o["pseudo"] == [str(k), "5"] and float(o["s_k"][0]) == s[k]
+    # every contract line is a comment line of the header, before the first data row
+    for f in ["gsd_tdust_Chain_01.dat"] + [f"gsd_optics_DustBin_01_P{k}.txt" for k in range(5)]:
+        rows = (out / f).read_text().splitlines()
+        first = next(i for i, ln in enumerate(rows) if ln.strip() and not ln.startswith("#"))
+        assert all(i < first for i, ln in enumerate(rows) if ln.startswith("#@"))
+
+
 def test_graphite_cell_optics_give_the_grains_temperature_in_the_uv_background():
     """material_optics('graphite') (RAMSES's per-bin optics): in the UV background at G0 = 1 a 0.1-0.3 um graphite bin
     sits at the 15-25 K of large interstellar grains, and the 0.3-1 um bin below it."""

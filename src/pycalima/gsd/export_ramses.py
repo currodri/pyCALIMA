@@ -22,6 +22,14 @@ density). For chain NN (in the run's order, from 01) and its bins, numbered as R
   6.8-13.6 eV photons of the UV background at G0 = 1 Habing (the Mathis shape over 1-13.6 eV).
 - ``VERSION_gsd_p5.txt``: the code, its commit, the chains, the radii.
 
+The optics and dust-temperature tables carry their contract (merged audit CODE B2): lines ``#@ key values`` after the
+header, which RAMSES checks against its run (``dust_gsd_optics``: gsd_optics_init) and stops on a mismatch, so that a
+table for another layout of the same bin count is refused. Every other reader takes them as comments (RAMSES's
+optics reader of staging included). Both tables give ``#@ gsd_contract 1``, ``#@ material`` (the chain's: RAMSES
+takes graphite for a carbon-only chain, else silicate), ``#@ rho`` [g cm^-3] and ``#@ a_edges`` [cm] (the chain's
+nb + 1 radius edges in the T_d table, the bin's two in an optics table); the T_d table ``#@ npseudo n``, an optics
+table ``#@ pseudo k n`` and ``#@ s_k`` (its in-bin state). ``read_contract`` reads them back.
+
     python -m pycalima.gsd.export_ramses OUTDIR --chain graphite:2.2:4e-7,3e-6,1e-4 --chain silicate:3.3:1e-7,2e-6,1e-4
         [--radii 3 | --radii 3,5 (per bin)] [--u-grid ramses|default] [--n-pseudo 5] [--n-nodes 64]
 
@@ -125,13 +133,45 @@ def export_charging(out, ichain, chain, groups, u_grid=None, cache=True):
     return names
 
 
-def _write_optical(path, lam_um, C, info):
+#: the version of the tables' contract lines (module doc; RAMSES dust_gsd_optics reads version 1)
+CONTRACT_VERSION = 1
+
+
+def contract_lines(chain, a_edges, **extra):
+    """The ``#@`` contract lines of a table of ``chain`` (module doc): the version, material, density, the radius edges
+    ``a_edges`` [cm], then ``extra`` (key: a value or a sequence of values) in order."""
+    def fmt(v):
+        if isinstance(v, (int, np.integer)):
+            return f"{int(v):d}"
+        return f"{float(v):.17e}"
+
+    out = [f"#@ gsd_contract {CONTRACT_VERSION:d}", f"#@ material {chain.material}", f"#@ rho {fmt(chain.rho)}",
+           "#@ a_edges " + " ".join(fmt(float(a)) for a in np.asarray(a_edges, float))]
+    for k, v in extra.items():
+        vals = v if isinstance(v, (list, tuple)) else [v]
+        out.append(f"#@ {k} " + " ".join(fmt(x) for x in vals))
+    return out
+
+
+def read_contract(path):
+    """The ``#@`` contract lines of a table (module doc) as {key: [values as str]}."""
+    out = {}
+    for ln in Path(path).read_text().splitlines():
+        if ln.startswith("#@"):
+            w = ln[2:].split()
+            if w:
+                out[w[0]] = w[1:]
+    return out
+
+
+def _write_optical(path, lam_um, C, info, contract=()):
     from pycalima.models.dust_radiation.dust_oppacity import compute_isrf_averaged_cross_sections
 
     wav_cm = np.asarray(lam_um) * 1e-4
     isrf = compute_isrf_averaged_cross_sections(wavelengths_cm=wav_cm, C_abs=C[:, 0], C_sca=C[:, 1], C_rp=C[:, 2])
     lines = _header("Dust optical properties (GSD pseudo-bin)", info,
                     "Columns: lambda[Angstrom] C_abs[cm^2/g_dust] C_sca[cm^2/g_dust] C_rp[cm^2/g_dust]")
+    lines += list(contract)
     lines += ["# NWAV", f"{wav_cm.size:d}", "# ISRF-average: Mathis83, energy range [0.1, 13.6] eV",
               "# ISRF_AVG_CROSS_SECTIONS_CM2: C_abs_ISRF C_sca_ISRF C_rp_ISRF",
               f"{isrf['C_abs_isrf']: .12E} {isrf['C_sca_isrf']: .12E} {isrf['C_rp_isrf']: .12E}", "# "]
@@ -161,7 +201,8 @@ def export_optics(out, first_bin, chain, n=5, n_nodes=64, lam_um=RAMSES_LAMBDA_U
             _write_optical(Path(out, name), lam_um, tab[i, k],
                            f"Bin ID: DustBin_{first_bin + i:02d}, Composition: {chain.material}, GSD pseudo-bin {k} of "
                            f"{n} (in-bin state s = {s[k]:.15e}), bin edges {a[i]:.15e} - {a[i + 1]:.15e} cm, "
-                           f"rho {chain.rho:.6g}, PL2M profile on {n_nodes} nodes")
+                           f"rho {chain.rho:.6g}, PL2M profile on {n_nodes} nodes",
+                           contract_lines(chain, a[i:i + 2], pseudo=(int(k), int(n)), s_k=float(s[k])))
             names.append(name)
     return names
 
@@ -179,7 +220,8 @@ def export_tdust(out, ichain, chain, groups, n=5, n_nodes=64):
                    f"Chain {ichain:02d} ({chain.material}, rho {chain.rho:.6g}), {nb} bins x {n} pseudo-bins",
                    "Lines: nbin npseudo nT; T nodes [K]; then per bin and pseudo-bin: kappa_P(T) [cm^2 g^-1] on the T "
                    "nodes, then P_bg [erg s^-1 g^-1] and the 6.8-13.6 eV photons [s^-1 g^-1] at G0 = 1 Habing")
-    lines = head + [f"{nb:d} {n:d} {po.planck_t.size:d}", " ".join(f"{t:.15e}" for t in po.planck_t)]
+    lines = head + contract_lines(chain, chain.a_edges, npseudo=int(n))
+    lines += [f"{nb:d} {n:d} {po.planck_t.size:d}", " ".join(f"{t:.15e}" for t in po.planck_t)]
     for i in range(nb):
         for k in range(n):
             lines.append(" ".join(f"{v:.15e}" for v in po.fixed["planck"][i, k]))
