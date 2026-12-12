@@ -338,21 +338,83 @@ def test_constant_sputtering_is_the_exact_shift_and_returns_the_mass():
 def test_size_corrected_sputtering_spares_the_smallest_grains():
     """Ions cross nm grains without depositing their energy (Bocchio et al.
     2016): at 1e7 K the corrected rate tends to the semi-infinite one for
-    large grains and is < 3% of it at 0.5 nm. Mass is still conserved with
-    the gas."""
+    large grains and is < 8% of it at 0.5 nm (7.2% graphite, 2.5% silicate;
+    2.5% and 0.8% before the ion's atomic mass replaced Z amu in its range,
+    merged audit CODE A1, 2026-12-11). Mass is still conserved with the
+    gas."""
     from pycalima.gsd.sputtering import erosion_rate, sputter
 
     for material in ("graphite", "silicate"):
         bulk = erosion_rate(material, 1e7, 1.0, size_correction=False)(1e-4)
         corr = erosion_rate(material, 1e7, 1.0, size_correction=True)
         assert corr(1e-4) == pytest.approx(bulk, rel=0.02)
-        assert abs(corr(5e-8)) < 0.03 * abs(bulk)
+        assert abs(corr(5e-8)) < 0.08 * abs(bulk)
     g = _grid()
     N, M = _lognormal(g, a0=3e-7, sig=1.0)
     adot = erosion_rate("graphite", 1e6, 1.0, rho=RHO)
     N1, M1, dM = sputter(g, N, M, adot, 5e-6 / abs(adot(1e-4)))
     assert 0.0 < dM < M.sum()
     assert M1.sum() + dM == pytest.approx(M.sum(), rel=1e-13)
+
+
+def test_the_size_correction_takes_the_ions_atomic_mass(monkeypatch):
+    """Merged audit CODE A1 (2026-12-11): the range R_p of the Bocchio size
+    correction is computed with the ion's mass, its atomic mass in amu (it
+    was the atomic number times the amu: He and C ranges 1.3-1.6x too long
+    below 3 keV, the rate of 1 nm grains at 1e7 K 2.1x (graphite) and 2.4x
+    (silicate) too low)."""
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    seen = []
+    real = ds.compute_penetration_depth
+
+    def spy(E, m_ion, *a, **kw):
+        seen.append(m_ion)
+        return real(E, m_ion, *a, **kw)
+
+    monkeypatch.setattr(ds, "compute_penetration_depth", spy)
+    s = ds._get_composition_sputtering_setup("graphite", 1e-3)
+    fit = s["bocchio_fitparams"]
+    for A, Z in ((1.008, 1), (4.0026, 2), (12.011, 6), (15.999, 8)):
+        seen.clear()
+        y = ds.sputtering_yield(1e-7, s["surface_energy"], s["Kparam"], s["rho_dust"], s["am_dust"], A, s["an_dust"], Z,
+                                Z, fit, fit["E_exec"], 3e3, do_size_correction=True)
+        assert y > 0.0 and seen == [pytest.approx(A * ds.au2cgs_m, rel=1e-15)]
+
+
+# NIST ASTAR (ICRU 49), He in graphite (material 906, queried 2026-12-11): projected and CSDA ranges [g cm^-2]
+_ASTAR_HE_GRAPHITE = {1: (1.686e-6, 3.630e-6), 3: (4.872e-6, 8.755e-6), 10: (1.543e-5, 2.253e-5),
+                      30: (3.987e-5, 5.008e-5)}
+
+
+@pytest.mark.xfail(strict=True, reason="compute_penetration_depth's dE/dx: both per-atom stopping cross sections times "
+                   "n_dust = rho/M_d Z_d, the electron density (Z_d x the atom density), and an electronic term with "
+                   "the screening length for a0 and a Fermi velocity for the Bohr velocity: R_p 0.49-0.78 of ASTAR's "
+                   "projected range for He in graphite, 0.49-0.6 of K19's fit for C at 1-30 keV (CALIMA_GSD_dev "
+                   "studies/decisions_20261210, follow-up of 2026-12-11; batch B1 fixes it with the table rebuild)")
+def test_the_ion_range_matches_the_reference_ranges():
+    """The range R_p of the size correction (``compute_penetration_depth``,
+    with the ion's atomic mass) against reference ranges, within 25%: NIST
+    ASTAR's projected range for He in graphite at 1-30 keV (the SRIM-
+    equivalent standard; ASTAR starts at 1 keV), and Kirchschlager et al.
+    (2019)'s SRIM-based fit in the same module (``penetration_depth``,
+    alpha_P = -4.73) for C in carbon at 0.3-30 keV. No reference for O in
+    silicate: K19's silicate fit (alpha_P = -3.34) gives 29 nm at 1 keV,
+    which cannot be right. Expected to fail until the integrator is fixed
+    (the xfail's reason)."""
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    ev = 1.602176634e-12
+    s = ds._get_composition_sputtering_setup("graphite", 0.1)
+    rho, Md, Zd = s["rho_dust"], s["am_dust"] * ds.au2cgs_m, s["an_dust"]
+    got, want = [], []
+    for E_keV, (rp, _csda) in _ASTAR_HE_GRAPHITE.items():
+        got.append(ds.compute_penetration_depth(E_keV * 1e3 * ev, 4.0026 * ds.au2cgs_m, rho, 2, Zd, Md))
+        want.append(rp / rho)
+    for E_keV in (0.3, 1.0, 3.0, 10.0, 30.0):
+        got.append(ds.compute_penetration_depth(E_keV * 1e3 * ev, 12.011 * ds.au2cgs_m, rho, 6, Zd, Md))
+        want.append(ds.penetration_depth(6, ds.size_correction_fitparams["C"]["alpha_P"], E_keV * 1e3))
+    np.testing.assert_allclose(got, want, rtol=0.25)
 
 
 def test_sputtering_rate_is_smooth_in_T_where_the_old_tail_cut_jumped():
