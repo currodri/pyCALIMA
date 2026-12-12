@@ -225,7 +225,8 @@ Both functions are **extrapolations** where the PAHs that matter most are:
 
 `Params.charge_ladder = "cold_limit"` (the default; `"library"` keeps the computed charges, the top one holding the
 higher charges, as before). In the population every molecule runs from its lowest computed charge to ⌊0.2 N_C⌋
-(`impact.coulomb_limit`; +4 for C24, +10 for C54, +30 for C150), `population.extend_ladder`:
+(`impact.coulomb_limit`; +4 for C24, +10 for C54, +30 for C150; since 2026-11-04 lower for N_C ≳ 115, and since
+2026-12-09 the disruption law's top, §2.2e), `population.extend_ladder`:
 - **Thresholds** continue the last computed step, constant per charge as for a charged conductor. They reproduce
   PAHdb's +2 → +3 of C54H18 and C96H24 to 0.07 eV. With the calibrated shifts they give 13.4–14.1 eV for the isomers
   of C30H14, C32H14 and C36H18, against Wenzel+20's measured 13.9–14.1 eV. A molecule with no computed dication
@@ -595,8 +596,8 @@ higher charges, as before). In the population every molecule runs from its lowes
   - **Charge.** Their +1 … +15 steps join the charge chain.
   - **Heat.** Their E* goes on `HEAT_NODES_EV`, a "heat" response per product, dz = 0 included, so it adds to the IR
     and the H loss.
-  - **Not followed.** Steps past the cold limit are Coulomb explosions (`chain_overflow`), or proton emissions past a
-    barrier-limited top (§2.2e). Passages beyond 320 eV or 15 charges are not followed (`cr_beyond`): an upper bound on
+  - **Not followed.** Steps past the cold limit are Coulomb explosions (`chain_overflow`), or proton emissions past an
+    emission-limited top (§2.2e). Passages beyond 320 eV or 15 charges are not followed (`cr_beyond`): an upper bound on
     destruction until the carbon loss is in.
   - **Live states.** Every charge is live (more bases).
   - **G0 below 1.** The k_H tables continue their first log-log slope below G0 = 1, for shielded gas.
@@ -704,39 +705,59 @@ higher charges, as before). In the population every molecule runs from its lowes
     - Lee+22 (PCCP 24, 23096) see H⁺ or H₂⁺ leave first in their MD of fluorene³⁺.
     - C₂H₂ loss needs an azulene-type rearrangement that pericondensed skeletons resist (West+19).
     - Measured dication fission releases 1.5–3 eV, far below a point-charge estimate (Reitsma+13, Lee+22).
-- **The top of the ladder** (the user's choice, after a literature check): min(⌊0.2 N_C⌋, the highest q with B > 0,
-  2.19 √N_C), so C150 has +26 (was +30) and C216 +32 (was +43). Both the thermodynamic and the barrier limits scale with
-  the radius.
-  - **Past a barrier-limited top, a proton** (pahchem audit A2, the user's choice of 2026-11-05; `Population._routed`).
-    Where the barrier limits the top, below ⌊0.2 N_C⌋ (N_C ≳ 115), the next charge has no barrier and emits a proton
-    at once. A step past the top therefore returns the molecule to it with an H less, as the "Hp" channel does below
-    it, and is not a Coulomb explosion. The share p0 of the molecules that are bare skeletons has no H to emit and
-    explodes (`chain_overflow`, `destruction_rates["explosions"]`). The redirected steps enter the charge fixed point,
-    the protons the hydrogenation chain (one H per event) and `gas_rates["proton_source"]`. Before, every step past the
-    top was an explosion that took all N_C carbons.
-    - *Check* (`check_a2_routing.py`, 2026-11-06; X-rays only at G0-equivalent 10⁴, where the large molecules keep
-      their H): C150H30 and C216H36 explode at ~10⁻⁴⁸ s⁻¹ with fission, at 2.9×10⁻¹¹ and 5.4×10⁻¹² s⁻¹ without
-      (lifetimes 1.1×10³ and 5.9×10³ yr); C24H12, at the cold limit, explodes on every step either way. In 10⁷ K gas
-      they are bare skeletons (C130H28: p0 = 1.000), so every step there is rightly an explosion.
+- **The top of the ladder: the disruption law** (the user's choice of 2026-12-09; `Params.disruption`, default
+  `disruption.PAH`; {mod}`pycalima.models.dust_charge.disruption`, the law the GSD grain bins share; CALIMA_GSD_dev
+  `studies/disruption_law_20261208`). Z_top = min(⌊0.2 N_C⌋, ⌈min(x_f, x_em)⌉ − 1), from the radius of the PAH:
+  - x_em² = (E_∞ a²/e)² + c_em² N_C is ion field emission, with c_em = 1.81 from C₆₀'s +14 (Holm+11's barrier law has
+    2.19) and E_∞ = 3×10⁸ V/cm the grains' limit; x_f = a² √(4πS(a))/e is fracture, with a size-dependent tensile
+    strength (10¹² erg cm⁻³ for the molecules, 10¹⁰ for large grains);
+  - `impact.coulomb_channel` says what a step past the top does: "th" (⌊0.2 N_C⌋, Holm+11's DFT) or "f" destroy the
+    molecule, "em" sheds an ion. For PAHs the top is "th" up to N_C 99 and "em" from N_C 100.
+  - Tops: C24 +4, C54 +10, C96 +19 as before; C110 +20 (was +22), C150 +24 (+26), C216 +29 (+32). From 2026-11-04 to
+    2026-12-09 the top was min(⌊0.2 N_C⌋, the highest q with B > 0, 2.19 √N_C), C150 +26 (+30 before) and C216 +32
+    (+43); `Params(disruption=disruption.HOLM11)` gives that rule. Both limits scale with the radius.
+  - **Past an emission-limited top, an ion** (pahchem audit A2, the user's choice of 2026-11-05; `Population._routed`).
+    The next charge emits at once. While the molecule holds H that is a proton: the step returns it to the top with an
+    H less, as the "Hp" channel does below it. The share p0 of the molecules that are bare skeletons emits a C⁺ (the
+    grains' ion field emission; the user's choice of 2026-12-09) and leaves the library one carbon smaller
+    (`chain_overflow`, `destruction_rates["Cp"]` events and `["Cp_atoms"]` carbons, `gas_rates["carbon_ion_source"]`);
+    from 2026-11-05 to 2026-12-09 it exploded. The redirected steps enter the charge fixed point, the protons the
+    hydrogenation chain (one H per event) and `gas_rates["proton_source"]`. Before 2026-11-05, every step past the top
+    was an explosion that took all N_C carbons. Without `Params.fission` every step past any top is an explosion.
+    - *Check* (`check_a2_routing.py`, 2026-12-09; X-rays only at G0-equivalent 10⁴, where the large molecules keep
+      their H): with fission C150H30 and C216H36 take 1.0×10⁻¹³ and 3.5×10⁻¹⁴ steps per second past their tops, keep
+      their H, and leave the library at ~10⁻⁴⁶ and ~10⁻⁵⁷ s⁻¹; without fission they explode at 1.2×10⁻¹⁰ and
+      4.4×10⁻¹¹ s⁻¹ (lifetimes 2.7×10² and 7.2×10² yr; 1.1×10³ and 5.9×10³ yr with the tops before the law); C24H12,
+      at the cold limit, explodes on every step either way. In 10⁷ K gas they are bare skeletons (C130H28: p0 = 1.000),
+      so every step there is a C⁺ emission for N_C ≥ 100 and an explosion below.
+    - *Effect* (CALIMA_GSD_dev `studies/disruption_law_20261208` and `_b_20261209`; C24, C54, C96, C110, C150, C216 ×
+      EUV ψ 10⁴, 10⁶ and X-rays G0-equivalent 10⁴): ⟨Z⟩ and lifetimes unchanged except C110H26 under X-rays, whose
+      1.2×10⁻¹⁴ s⁻¹ of explosions past +22 (2.6 Myr) became proton emissions past +20 (~10²⁵ yr). The C⁺ source is
+      ≤ 8×10⁻³⁶ s⁻¹ per PAH there. The GSD P0 truth (fields cut at 13.6 eV) is unchanged to the bit.
   - No astrophysical model prescribes either law:
   - PAH codes truncate (Murga+22: −2 … +8; Montillaud+13: 0, +1).
   - Grain physics (WDB06 §10.2.1, Hoang+15: Coulomb explosion or ion field emission) scales as a² ∝ N_C^(2/3), C216
     ~12–14. It puts coronene and C₆₀ at ~3, against coronene⁴⁺ and C₆₀¹²⁺ seen intact, so for molecules it is a lower
     bound.
-- *Thresholds* (`check_fission_c2h2.py`): proton emission falls below the 4.41 eV H loss from +4 in C24 (3.95 eV), +5 in
-  C54, +8 in C96, +12 in C216, and to 0.03–0.7 eV at the tops of C96–C216.
-- *Effects* (off → on):
+- *Thresholds* (`check_fission_c2h2.py`, rerun 2026-12-09 with the disruption law's tops): proton emission falls below
+  the 4.41 eV H loss from +4 in C24 (3.95 eV), +5 in C54, +8 in C96, +12 in C216, and to 0.6–0.7 eV at the tops of
+  C96–C216 (0.03–0.7 eV at the tops before the law).
+- *Effects* (off → on; 2026-11-05's values in brackets where the rerun differs. C24–C96 keep their tops, so their
+  ≤ 0.012 moves are other changes since; C150's and C216's larger ones are mostly their lower tops):
   - **PDRs and EUV.** ⟨Z⟩ moves ≤ 0.01. Only highly charged molecules that are still intact are stripped: C96 at
-    ψ = 10⁵, f(N_H0) 0.949 → 0.060; C150 at 10⁶, 1.000 → 0.205. The small ones are bare there already.
+    ψ = 10⁵, f(N_H0) 0.948 → 0.050 [0.949 → 0.060]; C150 at 10⁶, 1.000 → 0.203 [0.205]. The small ones are bare there
+    already.
     - C96 sits at the edge of stripping there. The ~1 eV the captured electrons now bring at 10⁴ K (pahchem audit M2,
       2026-11-05) takes it from 0.967 → 0.463 to 0.949 → 0.060: with their kinetic energy set to 0 the old values
       return exactly.
   - **X-rays only, G0-equivalent 10⁴.** Hot C 1s products shed protons, with proton emission outrunning electron capture
-    by up to 40×. ⟨Z⟩ falls by 0.16 (C24), 0.88 (C54), 1.02 (C96), 0.87 (C150) and 0.65 (C216). f(N_H0) rises for
-    C54 and C96 (0.778 → 0.872, 0.828 → 0.867): lower charges deposit less on recombination.
+    by up to 40×. ⟨Z⟩ falls by 0.17 (C24), 0.89 (C54), 1.01 (C96), 0.81 (C150) [0.87] and 0.57 (C216) [0.65]. f(N_H0)
+    rises for C54 and C96 (0.779 → 0.874, 0.840 → 0.874 [0.778 → 0.872, 0.828 → 0.867]): lower charges deposit less on
+    recombination.
   - **C₂H₂ loss.** Catacondensed C22H14 isomers lose C₂H₂ at ~5×10⁻⁸ s⁻¹ in X-ray gas (G0-equivalent 10⁴), from the
     C 1s products' heat: the loose transition state beats H loss at high energy, as for anthracene⁺. In PDRs it is
-    10⁻¹²–10⁻¹⁰ s⁻¹ there, because those molecules are stripped and their fate is the bare skeleton's.
+    3×10⁻¹⁴–7×10⁻¹² s⁻¹ at G0 = 10³ [10⁻¹²–10⁻¹⁰] and less in brighter ones, because those molecules are stripped and
+    their fate is the bare skeleton's.
 
 ### 2.2f The bare skeleton and the destruction of PAHs (2026-11-04)
 
@@ -769,8 +790,9 @@ higher charges, as before). In the population every molecule runs from its lowes
   - **X-rays only.** The molecules stay hydrogenated, and Coulomb explosions from C 1s multi-ionisation dominate: at
     G0-equivalent 10⁴, C24 1.3 yr, C54 41 yr, C96 1.2×10⁵ yr.
     - Before the audit's C1 and M1 the outgoing electrons added more charges at high charge: 1.2 yr, 20 yr, 7×10³ yr.
-    - C150 and C216 emit protons past their barrier-limited tops (§2.2e, A2) and none is bare, so they do not explode:
-      > 10³⁰ yr (C216 9×10⁵ yr before).
+    - C150 and C216 emit protons past their emission-limited tops (§2.2e, A2) and none is bare, so they do not explode:
+      > 10³⁰ yr (C216 9×10⁵ yr before). Since 2026-12-09 (the disruption law, §2.2e) C110 is routed too: its
+      1.2×10⁻¹⁴ s⁻¹ of explosions past +22 (2.6 Myr) became proton emissions past +20 (~10²⁵ yr).
   - **Cosmic rays** (§2.2d): 1.4–5.3×10⁸ yr at ζ_H = 10⁻¹⁶.
 - *Not yet:*
   - (C₂H₂ loss in the deeply dehydrogenated states: not modelled, §2.2e);
@@ -955,9 +977,13 @@ higher charges, as before). In the population every molecule runs from its lowes
       from 3×10⁶ K (6–340×). Their carbon-loss lifetimes are 11–640× pahchem's destruction lifetimes from 10⁶ K
       (10–400×). Before the fixes the carbon loss was 5–850× theirs from 10⁶ K.
     - The step-2 comparison above stands for the passages; its ⟨Z⟩ and lifetimes are superseded.
-    - The ladder top (`impact.coulomb_limit`, min(0.2 N_C, the proton-emission barrier)) sets the hot-gas lifetimes
+    - The ladder top (`impact.coulomb_limit`, then min(0.2 N_C, the proton-emission barrier)) sets the hot-gas lifetimes
       from ~3×10⁶ K, and that top is an extrapolation beyond N_C ~ 24. Past a barrier-limited top (C150, C216) a step
       emits a proton (§2.2e, A2).
+    - These numbers predate the disruption law (2026-12-09, §2.2e): the tops of N_C ≥ 100 are 1–3 lower (C216 +29),
+      and a bare skeleton past such an emission-limited top now emits a C⁺ (one carbon) instead of exploding (N_C).
+      The destruction lifetimes (1/events) keep their meaning; the carbon loss of N_C 100–200 from ~3×10⁶ K, where
+      the bare skeletons sit at their tops, is no longer a whole molecule per event (not rerun).
 - *Not yet:*
   - `PAH_sputtering`'s per-bin tables through pahchem (step 4, deferred by the user);
   - the electron-impact ionisation's 1.3–2.3× excess over BEB (gate G2), inherited here;
@@ -977,7 +1003,8 @@ steady state by `network.gth_banded`. The default (`"charge_averaged"`) is uncha
     photoionisation, whose threshold shifts (below).
   - **Hydrogen steps.** Taken per charge, not averaged.
   - **Protons.** dZ = −1, dN_H = −1.
-  - **The barrier-limited top.** Steps past it land on the top with an H less per charge.
+  - **The emission-limited top** (§2.2e). Steps past it land on the top with an H less per charge; from the bare
+    skeleton (N_H = 0) they leave the network as C⁺ emissions (since 2026-12-09).
   - **Deposit-driven losses.** Each moves a share of the charge step it rides on to N_H − 1 or N_H − 2.
   - **Above N_H0.** BaselineModel's chemistry: the photo-loss of an extra H (`superh_loss_table`, its own disk cache),
     H addition (barriers 0.06 / 0.035 eV on the first and third extra H), and Eley–Rideal abstraction releasing H2 (counted

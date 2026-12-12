@@ -32,9 +32,11 @@ grains stick below the Chokshi et al. (1993) threshold of HY09 eq. 8,
     v_coag = 2.14 F_stick [(a1^3 + a2^3) / (a1 + a2)^3]^(1/2)
              gamma^(5/6) / (E^(1/3) R12^(5/6) rho^(1/2)),
 
-R12 = a1 a2 / (a1 + a2), 1/E = 2 (1 - nu)^2 / E_Y for one material (as
-printed in HY09; Chokshi et al. write (1 - nu^2)), F_stick = 10; between
-the thresholds they bounce.
+R12 = a1 a2 / (a1 + a2), 1/E = 2 (1 - nu^2) / E_Y for one material (the
+Hertzian reduced modulus of Chokshi et al. 1993; HY09 print (1 - nu)^2,
+which pyCALIMA used until 2026-11-26: v_coag was low by
+((1 + nu)/(1 - nu))^(1/3), x0.89 for nu = 0.17, x0.69 for graphite's 0.5),
+F_stick = 10; between the thresholds they bounce.
 
 Relative velocities come either from a ``velocities.RelativeVelocity``
 (Brownian + Ormel & Cuzzi 2007 turbulence + optional drift, with the
@@ -60,7 +62,7 @@ from pycalima.gsd._jit import njit
 
 from .collisions import (Channel, _bounded_hw, _deposit_segment, _fragments, _node_lo, run_rows,
                          threads_for)
-from .velocities import RelativeVelocity, coulomb_rate_factor, flux_quantile, log_flux_above
+from .velocities import DV_MIN, RelativeVelocity, coulomb_rate_factor, flux_quantile, log_flux_above
 
 _E2 = 4.80320471e-10 ** 2
 
@@ -125,11 +127,14 @@ def ejected_mass(material, m1, m2, v, law="KT10", f_M=0.4):
 
 
 def coagulation_threshold(material, a1, a2, F_stick=10.0):
-    """HY09 eq. 8 (Chokshi et al. 1993) [cm/s]."""
+    """HY09 eq. 8 (Chokshi et al. 1993) [cm/s], with CTH93's reduced modulus 1/E = 2 (1 - nu^2) / E_Y (module doc).
+
+    F_stick = 10 (Blum 2000, via YLD04/HY09) and a dry surface energy (~10x the 0.025 J m^-2 of CTH93) are two
+    explanations of the same laboratory gap (Kimura+15, Steinpilz+19): use one, not both."""
     a1 = np.asarray(a1, float)
     a2 = np.asarray(a2, float)
     R12 = a1 * a2 / (a1 + a2)
-    E = material.E_young / (2.0 * (1.0 - material.nu) ** 2)
+    E = material.E_young / (2.0 * (1.0 - material.nu ** 2))
     return (2.14 * F_stick * np.sqrt((a1 ** 3 + a2 ** 3) / (a1 + a2) ** 3)
             * material.gamma ** (5.0 / 6.0) / (E ** (1.0 / 3.0) * R12 ** (5.0 / 6.0)
                                               * np.sqrt(material.rho)))
@@ -172,12 +177,21 @@ class GrainCollisions:
     ``n_speed`` = 4 is converged to ~1% against 8 in a 10 Myr WIM run; 2
     costs ~3% and halves the time.
     ``a_frag_min`` [cm] is the smallest fragment (HK13: the grid minimum).
-    ``collector``: ``"remove"`` (HK13) or ``"smallest"`` (HY09)."""
+    ``collector``: ``"remove"`` (HK13) or ``"smallest"`` (HY09).
+    ``pair_rule``: a ``pairs.PairRule`` for carbon's molecules (no molecule-molecule outcome; molecule + larger
+    particle by impact speed); it needs a ``RelativeVelocity`` and ``collector="remove"``, and takes the generic
+    pair sum (the fused table paths have no destroy channel). None (default): every pair as grains."""
 
     def __init__(self, material, velocity, law="KT10", alpha_f=3.3, f_M=0.4,
                  a_frag_min=3e-8, collector="remove", coagulation=False, F_stick=10.0,
                  v_shat: Optional[float] = None, n_speed=4, table_ppd: Optional[float] = 24,
-                 threads: Optional[int] = None, prune: float = 1e-12):
+                 threads: Optional[int] = None, prune: float = 1e-12, pair_rule=None):
+        if pair_rule is not None:
+            if not isinstance(velocity, RelativeVelocity):
+                raise ValueError("pair_rule needs a RelativeVelocity")
+            if collector != "remove":
+                raise ValueError("pair_rule needs collector='remove' (destroyed molecules go to the gas)")
+        self.pair_rule = pair_rule
         self.material = MATERIALS[material] if isinstance(material, str) else material
         self.velocity = velocity
         self.law = law
@@ -237,7 +251,7 @@ class GrainCollisions:
         M1, M2 = m[:, None], m[None, :]
         sig = np.pi * (A1 + A2) ** 2
         dV, mu = vel.pair_statistics(a, m, self.material.rho)
-        alpha = np.sqrt(1.5) / np.maximum(dV, 1e-300)
+        alpha = np.sqrt(1.5) / np.maximum(dV, DV_MIN)
         s = alpha * mu
         v_mean = vel.collision_speeds(dV, mu, 0.0, 1)[0]
         m_red = M1 * M2 / (M1 + M2)
@@ -312,8 +326,8 @@ class GrainCollisions:
 
     def pair_terms(self, grid, m_nodes, w, wid, a, m):
         """(F, L, H) of the collision operator from the fused, threaded pair
-        sum (``_shatter_rows``), with a pair table; None otherwise."""
-        if not (self.table_ppd and isinstance(self.velocity, RelativeVelocity)):
+        sum (``_shatter_rows``), with a pair table; None otherwise (also with a pair rule)."""
+        if self.pair_rule is not None or not (self.table_ppd and isinstance(self.velocity, RelativeVelocity)):
             return None
         t = self._ensure_table(a, m)
         la = np.log(t["a"])
@@ -349,7 +363,8 @@ class GrainCollisions:
         changed numbers, rebuild the table; a provider mutated in place needs
         ``refresh()``)."""
         v = self.velocity
-        return (v.T, v.n_H, v.mu, v.v_turb, v.L, v.sigma_neutral, v.y_star, v.brownian,
+        return (v.T, v.n_H, v.mu, v.rho_gas, v.mu_particle, v.x_ion, v.v_turb, v.L,
+                v.sigma_neutral, v.y_star, v.brownian,
                 id(v.drift), id(v.charges), self.v_shat, self.n_speed, self.coagulation,
                 self.F_stick, self.material)
 
@@ -365,8 +380,8 @@ class GrainCollisions:
     def stacked_channels(self, a, m):
         """Channel arrays (K, rem, frag, a_hi, a_lo) for the collision kernel
         directly, compiled, from the pair table (``table_ppd`` set); None
-        otherwise (``collisions`` then stacks ``channels``)."""
-        if not (self.table_ppd and isinstance(self.velocity, RelativeVelocity)):
+        otherwise (``collisions`` then stacks ``channels``), and with a pair rule."""
+        if self.pair_rule is not None or not (self.table_ppd and isinstance(self.velocity, RelativeVelocity)):
             return None
         self._fields(a[:2], m[:2]) if self._table is None else None
         t = self._table
@@ -405,6 +420,8 @@ class GrainCollisions:
             out.append(Channel(K_stick, rem1=M1 + M2))
         if not out:
             out.append(Channel(np.zeros(K_shat.shape)))
+        if self.pair_rule is not None:
+            out = self.pair_rule.apply(out, a, m, self.velocity, self.material.rho, self.a_frag_min)
         return out
 
 

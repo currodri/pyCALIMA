@@ -916,16 +916,36 @@ def fission_barrier(nc: int, charge) -> np.ndarray:
     return a - b * np.asarray(charge, dtype=float) / np.sqrt(nc)
 
 
-def coulomb_limit(nc: int) -> int:
-    """The highest charge a cold PAH of ``nc`` carbons survives: floor(``COLD_CHARGE_PER_C`` N_C), or the highest charge
-    whose proton-emission barrier is still positive (``fission_barrier``, q < (a / b) sqrt(N_C)) where that is lower (the
-    user's choice, 2026-11-04). The two agree up to N_C ~ 115; above it the barrier limits: C150 26 (not 30), C216 32 (not
-    43). Both the thermodynamic and the barrier limits scale with the radius, sqrt(N_C). No astrophysical model prescribes
-    either: PAH codes truncate (Murga+22 -2 ... +8, Montillaud+13 0, +1); grain physics (WDB06 Sect. 10.2.1, Hoang+15:
-    Coulomb explosion or ion field emission) scales as a^2 ~ N_C^(2/3), C216 ~12-14, but puts coronene and C60 at ~3,
-    against coronene4+ and C60^12+ seen intact, so for molecules it is a lower bound."""
-    a, b = FISSION_BARRIER
-    return int(min(np.floor(COLD_CHARGE_PER_C * nc), np.ceil(a / b * np.sqrt(nc)) - 1))
+def coulomb_limit(nc: int, law=None) -> int:
+    """The highest charge a cold PAH of ``nc`` carbons survives: the top of the shared disruption law
+    (``pycalima.models.dust_charge.disruption``; ``law`` default ``disruption.PAH``, ``Params.disruption``) at its radius
+    a = 10 A (N_C / 468)^1/3 (density ``disruption.RHO_PAH``). The same law gives the grain bins theirs, so the top has
+    no jump at the molecule-grain seam (the user's choice, 2026-12-09; CALIMA_GSD_dev studies/disruption_law_20261208).
+
+    - The thermodynamic limit floor(``COLD_CHARGE_PER_C`` N_C) (Holm+11's DFT, coronene4+ and C60^12+ seen intact)
+      binds up to N_C 99.
+    - Above it the emission limit, (E_inf a^2 / e)^2 + c_em^2 N_C with c_em from C60's q = 14 (Diaz-Tendero+05):
+      C110 20, C150 24, C216 29, C400 40. A step past such a top emits an ion instead of exploding (``Population._routed``).
+      Holm+11's proton-emission barrier (``FISSION_BARRIER``, c_em = 2.19), this function's rule from 2026-11-04 to
+      2026-12-09, is the top of the law's c_em range: ``law=disruption.HOLM11`` gives that rule's
+      min(floor(0.2 N_C), ceil(2.19 sqrt(N_C)) - 1) exactly (C150 26, C216 32).
+
+    No astrophysical model prescribes either: PAH codes truncate (Murga+22 -2 ... +8, Montillaud+13 0, +1); grain physics
+    with a constant strength (WDB06 Sect. 10.2.1, Hoang+15) scales as a^2 ~ N_C^(2/3) and puts coronene and C60 at ~3,
+    against coronene4+ and C60^12+ seen intact."""
+    from pycalima.models.dust_charge import disruption
+
+    law = disruption.PAH if law is None else law
+    return int(law.top(disruption.radius(nc, disruption.RHO_PAH, law.m_atom), nc)[0])
+
+
+def coulomb_channel(nc: int, law=None) -> str:
+    """What a step past ``coulomb_limit(nc, law)`` does: "th" or "f" (the molecule explodes) or "em" (it emits an ion
+    and returns to the top: a proton while it holds H, a C+ once bare; ``Population._routed``)."""
+    from pycalima.models.dust_charge import disruption
+
+    law = disruption.PAH if law is None else law
+    return str(law.top(disruption.radius(nc, disruption.RHO_PAH, law.m_atom), nc)[1])
 
 
 def multifragmentation_energy(nc: int, charge) -> np.ndarray:
@@ -1203,7 +1223,7 @@ def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: f
 
 
 def destruction_rates(spectrum: dict, nc: int, nh: int, charge: int, chain: FragmentationChain,
-                      coulomb: str = "cold_and_hot") -> dict:
+                      coulomb: str = "cold_and_hot", law=None) -> dict:
     """Per projectile: the rates [s^-1 per molecule] of what passages do to C_{nc}H_{nh}^Z.
 
     ``spectrum`` is a ``passage_spectrum`` result. The keys are:
@@ -1214,7 +1234,7 @@ def destruction_rates(spectrum: dict, nc: int, nh: int, charge: int, chain: Frag
     - ``carbon``, ``hydrogen``: atoms lost per second by statistical fragmentation
       (``chain``), from passages that neither explode nor go beyond the grid.
     - ``exploded``: passages that end in Coulomb explosion. With ``coulomb="cold_and_hot"`` (default) those are
-      the ones ending above the cold limit ``coulomb_limit(nc)`` whatever their E*, and those whose E* exceeds
+      the ones ending above the cold limit ``coulomb_limit(nc, law)`` whatever their E*, and those whose E* exceeds
       ``multifragmentation_energy`` at their final charge. ``"charge_only"`` is Chabot+20's reading, charge >=
       ``COULOMB_CHARGE_PER_C`` x N_C at any E* (it makes cold C24H12 dications explode; lab ones are stable).
     - ``beyond``: passages with E* beyond the grid.
@@ -1223,7 +1243,7 @@ def destruction_rates(spectrum: dict, nc: int, nh: int, charge: int, chain: Frag
     """
     if coulomb not in ("cold_and_hot", "charge_only"):
         raise ValueError(f"coulomb must be 'cold_and_hot' or 'charge_only', not {coulomb!r}")
-    q_max = coulomb_limit(nc) if coulomb == "cold_and_hot" else int(np.ceil(COULOMB_CHARGE_PER_C * nc)) - 1
+    q_max = coulomb_limit(nc, law) if coulomb == "cold_and_hot" else int(np.ceil(COULOMB_CHARGE_PER_C * nc)) - 1
     if charge > q_max:
         raise ValueError(f"charge {charge} is already above the highest stable charge {q_max}")
     out = {}

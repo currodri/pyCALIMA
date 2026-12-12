@@ -38,11 +38,13 @@ def velocity_table(adot, a_lo, a_hi, n=4000):
     return ta, np.asarray(adot(ta), dtype=float)
 
 
-def advance(table, a, dt):
-    """Radii after dt along the characteristics of a velocity table."""
+def advance(table, a, dt, walk=False):
+    """Radii after dt along the characteristics of a velocity table. ``walk``: cell by cell (``_kernels.advance_walk``),
+    for velocities spanning many decades (the field emission's); else by the cumulative crossing times."""
     ta, tf = table
     a = np.asarray(a, dtype=float)
-    return K.advance(ta, tf, a.ravel(), float(dt)).reshape(a.shape)
+    k = K.advance_walk if walk else K.advance
+    return k(ta, tf, a.ravel(), float(dt)).reshape(a.shape)
 
 
 def flow_map(adot, a, dt, n_table=8000, span=1e3):
@@ -96,6 +98,34 @@ def remap(grid, N, M, image, n_pieces=4, profile=None, method=None):
     N1, M1, lost, oN, oM = K.remap_profiles(a_e, grid.rho, N, prof.A, prof.lam, prof.delta,
                                             prof.u_delta, nodes, X)
     return (*realisable(grid, N1, M1, tiny=1e-30 * max(N.sum(), 1e-300)), lost, oN, oM)
+
+
+def spike_jump(grid, N, M, image, method=None, profile=None, skip=0):
+    """The mass at the start [g cm^-3] of the spikes (a bin's or a piece's grains at one radius) that ``image`` carries
+    below the grid: each leaves whole, a jump in whichever step holds its crossing, which RAMSES leaves out of its dUU
+    (gsd_remap's and gsd_remap_bins's lost_spm, gsd_jump_m; merged audit CODE B1). ``method``, ``profile`` as
+    ``remap``; ``skip``: the spikes of the lowest ``skip`` bins are not counted (a composition's molecular bins, which
+    RAMSES's chains do not hold)."""
+    from .closures import Pieces, pieces, resolve
+
+    N = np.asarray(N, float)
+    M = np.asarray(M, float)
+    meth = resolve(method)
+    if meth.closure != "pl2m":
+        P = profile if isinstance(profile, Pieces) else pieces(grid, N, M, meth)
+        sel = P.spike & (P.n != 0.0)
+        sel[:skip] = False
+        a, n = (P.aL[:, None] * P.u1)[sel], P.n[sel]
+    else:
+        prof = profile if profile is not None else BinProfile(grid, N, M)
+        sel = prof.delta & (N != 0.0)
+        sel[:skip] = False
+        a, n = (prof.aL * prof.u_delta)[sel], N[sel]
+    if not a.size:
+        return 0.0
+    X = np.asarray(image(a), float)
+    gone = (X < grid.a_edges[0]) | (X <= 0.0)
+    return float(np.sum(n[gone] * (4.0 / 3.0 * np.pi * grid.rho) * a[gone] ** 3))
 
 
 def realisable(grid, N, M, tiny=0.0):

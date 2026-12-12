@@ -592,11 +592,11 @@ def test_bare_skeletons_cool_as_calibrated_and_are_destroyed_only_where_stripped
     assert p0[1e3][1] < 1e-30 and bare(d[1e3], 1) < 1e-30            # the exact chain's tail (lstsq rounded it to 0)
     assert p0[1e5][0] > 0.5 and 0.0 < bare(d[1e3], 0) < bare(d[1e5], 0)
     for r in d.values():
-        parts = [v for c, v in r.items() if c not in ("events", "carbon")]
+        parts = [v for c, v in r.items() if c not in ("events", "carbon", "Cp_atoms")]
         assert np.allclose(r["events"], sum(parts))
         n = {c[0]: c[1] for c in population.bare_channels(pop.library[0], pop.p)}
         expect = sum(n[c] * r[c][0] for c in n) + 2.0 * r["C2H2"][0] + pop.nc[0] * (
-            r["explosions"][0] + r["cr_beyond"][0] + r["hot_beyond"][0])
+            r["explosions"][0] + r["cr_beyond"][0] + r["hot_beyond"][0]) + r["Cp_atoms"][0]
         assert r["carbon"][0] == pytest.approx(expect, rel=1e-12)
 
 
@@ -829,20 +829,32 @@ def test_a_capture_deposits_the_threshold_and_the_electron_s_kinetic_energy():
         np.testing.assert_allclose(inp[-1], population.state_threshold(pop.library[0], z) + population.REC_KE_NODES_EV)
 
 
-def test_past_a_barrier_limited_top_a_molecule_emits_a_proton_rather_than_exploding():
-    """``Population._routed`` (pahchem audit A2): with ``Params.fission``, a molecule whose top is the proton-emission
-    barrier limit, below floor(0.2 N_C) (N_C >~ 115), returns to the top with an H less from a step past it; a small one,
-    whose top is the cold limit, explodes; without fission every one does."""
+def test_past_an_emission_limited_top_a_molecule_emits_rather_than_exploding():
+    """``Population._routed`` (pahchem audit A2): with ``Params.fission``, a molecule whose top is the field-emission
+    limit of ``Params.disruption``, below floor(0.2 N_C) (N_C >= 100 at the seam law, ~115 at Holm+11's), returns to the
+    top from a step past it, with an H less while it has one, one C less (a C+ emitted, the grains' channel) once bare;
+    a small one, whose top is the cold limit, explodes; without fission every one does. The C+ leaves through
+    ``destruction_rates``' "Cp" and "Cp_atoms" (one C per charge past the top), not "explosions"."""
+    from pycalima.models.dust_charge import disruption
     from pycalima.pahchem import impact
     from pycalima.pahchem.baseline import Params
 
     lib = _library()
     small, big = next(m for m in lib if m.nc <= 24), next(m for m in lib if m.nc >= 130)
-    pop = population.Population([small, big], WINDOWS)
-    for m in pop.library:
-        assert max(m.charges) == impact.coulomb_limit(m.nc)
-    assert pop._routed().tolist() == [False, True]
+    for law in (disruption.PAH, disruption.HOLM11):
+        pop = population.Population([small, big], WINDOWS, params=Params(disruption=law))
+        for m in pop.library:
+            assert max(m.charges) == impact.coulomb_limit(m.nc, law)
+        assert pop._routed().tolist() == [False, True]
+        assert [impact.coulomb_channel(m.nc, law) for m in pop.library] == ["th", "em"]
+    assert impact.coulomb_limit(big.nc, disruption.PAH) < impact.coulomb_limit(big.nc, disruption.HOLM11)
     assert not population.Population([small, big], WINDOWS, params=Params(fission=False))._routed().any()
+    pop = population.Population([small, big], WINDOWS)
+    env = Environment("hii", 1e6, 1.0, 1e2, 1e4, 40000, field_e_max_ev=100.0)
+    r, boom = pop.destruction_rates(env), pop.chain_overflow(env)
+    assert boom[1] > 0.0 and r["explosions"][1] == 0.0 and r["Cp"][1] == pytest.approx(boom[1], rel=1e-12)
+    assert r["Cp_atoms"][1] >= r["Cp"][1] and r["Cp"][0] == 0.0 and r["Cp_atoms"][0] == 0.0
+    assert r["explosions"][0] == pytest.approx(boom[0], rel=1e-12)
 
 
 def test_the_cosmic_ray_induced_field_charges_pahs_more_as_zeta_rises():

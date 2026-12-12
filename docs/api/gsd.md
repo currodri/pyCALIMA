@@ -112,6 +112,98 @@ hash of the charge code and its data, so a physics change rebuilds them). `Photo
   Tazaki, Ichikawa & Kokubo 2020), zero where ion field emission caps the
   charge first; `destroy` applies such a rate to a population.
 
+`AreaNodeCharging` is RAMSES's grain-rate method (decided 2026-11-18): one
+charge solve per bin at its area node
+$a^* = \int a^3\,dN / \int a^2\,dN$ (`closures.area_node`). The node's table
+is blended in $\ln a$ from tables at a few radii per bin (`blend_table`), and
+the bin's area-like rates are $w\,g(a^*)$ with
+$w = \int a^2\,dN / a^{*2}$. This is exact for rates proportional to $a^2$
+and $a^3$.
+
+`cell` is the per-cell operator, the two calls RAMSES-CALIMA makes per
+cooling substep. `precool` mirrors `compute_dust_precool` and gives the
+charges at the area nodes, the photoelectric heating, the recombination
+cooling and the grain area. `update` mirrors `compute_dust_update` and
+advances the dust in this order: collisions, then the Coulomb explosion,
+then sputtering, then the exchange with the gas.
+Carbon's molecular bins (`Composition.molecular_bins`, N$_{\rm C}$ up to 400)
+skip the grain explosion and accretion. A molecule's charge and fission
+follow pahchem's routing in the PAH operator, and molecular growth is off.
+The exchange's growth law and its options are described in
+{ref}`The growth law of the cell <gsd-growth-law>`.
+
+`sinks` removes grains at a size-dependent rate $k(a)$ without moving them
+along the size axis. Held fixed over a step, the exact solution is
+$dN/da\,e^{-k\,\Delta t}$, so each bin keeps $\int e^{-k\Delta t}\,dN$ and
+$\int m\,e^{-k\Delta t}\,dN$ over its reconstruction. N and M decay at their
+own rates (the per-moment rule of 2026-11-17), and the survivors stay
+realisable. `deposit_power_law` places an $a^{-\alpha}$ fragment spectrum
+exactly. The cell's Coulomb explosion uses both. Its rate between the area
+nodes is taken log-linear in $a$ (labelled).
+
+`optics.PseudoBinOptics` holds a bin's RT optics as 5 PL2M pseudo-bins
+(the Chebyshev in-bin states $s_k$), blended linearly in the cell's $s$, as
+RAMSES's cool step does (decided 2026-11-18). From them it gives the group
+absorption, the absorbed power and UV photons, the Planck means and the
+equilibrium dust temperature per bin. The covalent a-C(:H) bins also carry a
+band-gap axis. `hydrogen.equilibrium_gap` finds their steady band gap from
+the UV loss and H addition, and `material_optics` builds the tables of a GSD
+material, cached under a hash of their code and data.
+
+`pairs` is carbon's pair rule (decided 2026-11-23). Molecules (N$_{\rm C}$ up
+to 400) have no outcome with each other. With a larger particle, by impact
+speed, they stick below 4 km/s, rebound between, and are destroyed above
+7 km/s, their carbon going to the gas (labelled). Grain-grain pairs are
+unchanged. `GrainCollisions(pair_rule=...)` applies it. `release` gives the
+sticking factor $S_{\rm eff} = 1/(1 + R_{\rm abs}(P_{\rm th} + Y_{\rm pd})
+t_{\rm bury})$ on every host. $P_{\rm th}$ is the single-photon thermal
+release, which matters only on ~1 nm hosts. $Y_{\rm pd}$ is a labelled
+calibrated photodesorption yield, default 0.
+
+`drift` moves a bin's number and mass at their own velocities,
+$w^N = \int w\,dN/N$ and $w^M = \int w\,m\,dN/M$, over the bin's PL2M
+profile, after Diallo et al. (2026) for cosmic-ray momentum bins (the rule of
+2026-11-17). Inside a bin the drift $w(a)$ follows a law through its values at
+fixed sizes (`law_radii`, `LAWS`): piecewise linear in $a$ through the bin's
+edges and geometric centre, one quadratic through the same, or one cubic
+through the edges and the geometric thirds (the default, `DEFAULT_LAW`). All are exact for $w \propto a$
+and hold a direction change or a maximum inside the bin; the drift CFL is on
+the law's own maximum (`law_max_abs`). `tva_step` mirrors one direction of RAMSES's TVA step. Its face states
+are $N$ and $M$ with limited slopes, scaled together so both stay inside the
+bin, and each grain crosses a face at its own velocity with a MUSCL-Hancock
+predictor. Under the drift CFL ($c\,\max|w| \le 1/2$) every cell then
+stays realisable, with $N$ and $M$ conserved exactly. `tva_fluxes` gives the
+face fluxes, for an AMR level's refluxing, and `prolong` and `restrict` are
+the level operations (children at their parent's in-bin state).
+`beta_tables` gives the tables of $\beta$ that RAMSES interpolates, in the log
+mean mass $q = \ln(\bar m/m_L)/\ln\eta$ (in the linear in-bin state the lower
+half of a wide bin fell inside the table's first interval).
+`tva_step_velocities` takes one velocity per moment and cell, for
+comparisons; it can leave the bin.
+
+`pah_kernels` holds the per-anchor kernels of the PAH lean operator. The
+molecular bins are in equilibrium per cell, and each is represented by compact
+anchor molecules (no quartet H). The kernels read pahchem's joint
+$(Z, N_{\rm H})$ chain read-only (`Population.joint_networks`,
+`joint_state_observables`) on basis environments: each a difference from a
+regulariser, with every charge of the ladder live. Per anchor they give:
+- the processes merged into their $(\Delta Z, \Delta N_{\rm H})$ jumps;
+- the observables per state: photoelectric heating of the gas, the PAH's own
+  heating (its IR power, with the deposits pahchem puts on the charge that emits
+  them, `Population.joint_deposit_powers`), recombination cooling, absorbed
+  power, carbon loss split into erosion and catastrophic loss, H$_2$, H uptake,
+  and the free electrons, with the $\Delta Z = +2, +3$ steps counted;
+- linear photon kernels per RT group and in-group slope, per unit group photon
+  flux;
+- collision columns per unit $n_e$, $n({\rm H\,I})$ and ion density, on
+  $\log T$.
+
+`AnchorKernels` folds them with a cell's group fluxes and gas into a network
+and solves its steady state. The multiphoton processes are linearised through
+pahchem's lowest table node. The groups below 1 eV, pahchem's lowest photon
+energy, have no kernels; those reaching the C K edge (the top standard group)
+are built since pahchem PR #40. The kernels store their pahchem `Params`.
+
 `materials` holds one record per grain material (bulk density, optics set,
 shattering constants, sputtering, sublimation and charging inputs, with
 sources), so every operator reads the same density; constants borrowed from
@@ -131,6 +223,74 @@ step RAMSES would take; see {doc}`/physics/grain-hydrogen`.
 environment on a log-radius grid (linear on triangles split along the
 diagonal, where Ormel & Cuzzi's velocity has a cusp) and interpolates
 them, which matters once the rates are averaged over charge points.
+
+(gsd-growth-law)=
+## The growth law of the cell
+
+The exchange of `cell.update` (accretion and sublimation) takes its law from
+`Options.growth`, an `exchange.GrowthOptions`. Every choice is a run-time
+parameter with the default decided on 2026-11-28, so that runs can
+marginalise over the accretion modelling:
+
+| option | default | choices |
+|---|---|---|
+| `law` | `'reactants'` | `'reactants'`: poptrans's law (below); `'lebourlot12'`: RAMSES's classic law, $S(T) = 1/(1 + 10^{-4} T^{1.5})$ (Le Bourlot et al. 2012, an H-atom law) $\times$ the ice factor, the element totals, RAMSES's flux rule for the key, the cap; `'gd89'`: the earlier mirror law (`Population`, GD89 condensation with $\alpha = 0.1$), for parity |
+| `sticking` | `'esmerian26'` | the low-$T_d$ sticking of `'reactants'`: Esmerian et al. (2026) Table 2 per element (`materials.esmerian26_sticking`; molecular dynamics on amorphous carbon, applied to every material; Mg takes Si's fit and every ion stage its neutral atom's, both assumptions); `'unity'`; `'constant'` (`alpha`, e.g. 0.3); `'lebourlot12'` |
+| `alpha` | 0.3 | the constant of `sticking='constant'` |
+| `ice` | the law's own | `'bare'` (default of `'reactants'`): growth on the ice-free surface only, $s_{\rm ice} = f_{\rm bare}$ ($s_{\rm ice,0} = 0$); `'lebourlot12'` (default of `'lebourlot12'`): RAMSES's $S_{\rm ice} = 0.1 + 0.9 f_{\rm bare}$ in $[0.1, 1]$; `'none'` (default of `'gd89'`) |
+| `co` | `'auto'` | carbon in CO does not grow grains: `'auto'` uses the cell's $n_{\rm CO}$ (`CellInputs.n_CO`, RAMSES with `-DCO`; its C and O are excluded) if given, else `'dubois'`: no gas carbon above $n_{\rm H}$ = `co_density` = $10^3$ cm$^{-3}$ (Dubois et al. 2024, Sect. 3.4); `'cell'`; `'none'` |
+| `cap` | $10^{-7}$ s$^{-1}$ | `'lebourlot12'` only: RAMSES's `max_accretion_rate` on $\dot M/M$, i.e. $\dot a \le$ cap $a/3$; `None` switches it off |
+
+**`'reactants'`.** Per grain, $\dot a(a) = n_k G_k(a) - E(a)$ with
+
+$$G_k = \frac{V_F}{\nu_k}\,\alpha_k(T, T_d)\,s_{\rm ice}\,\bar v_k \sum_z x_{k,z} D_z(a)/4,
+\qquad E = V_u J(T_d)\,e^{\min(\theta N_u^{-1/3}/T_d,\,700)} .$$
+
+- $V_F$ is the volume of the material's formula unit (`materials.GrowthData`;
+  silicate is RAMSES's O4MgSiFe), $\nu_k$ the key element's stoichiometry.
+- The key $k$ is chosen per cell: the least area-weighted arrival per
+  stoichiometric unit, $\arg\min_e n_e \sum_b A_b G_{e,b}$ with $A_b$ the bins'
+  $\int a^2\,dN$. At RTZ's default gas fractions O4MgSiFe is Fe-limited.
+- Each ion stage $z$ of the key accretes with its own Coulomb factor $D_z$ at
+  the grains' charge (`Precool.focus`: precool's area-node charge state,
+  $\langle\tilde J(Z, z)\rangle$ over the exact $P(Z)$); $x_{k,z}$ are the
+  stage fractions of the free gas (`CellInputs.stages`).
+- $\alpha_k$ is the `sticking` option up to `GrowthData.T_lo` (1000 K) and the
+  vapour's evaporation coefficient from `T_hi` (1160 K for silicate, 2250 K for
+  carbon), log-linear in $T_d$ between: growth and sublimation then balance at
+  the vapour's saturation.
+- $f_{\rm bare}$ per bin is `cell.bare_fraction`, the hook the effective ice
+  model will replace. Until then it is the Hollenbach et al. (2009) Eq. 22
+  coverage as RAMSES's `Hollenbach2009_icemodel` computes it,
+  $\exp(-2 n_{\rm O} v_{\rm O}/(G_0 F_0 Y))$ with $F_0 Y = 3\times10^5$
+  cm$^{-2}$ s$^{-1}$, no ice at $T_d \ge 100$ K, and without RAMSES's 0.1
+  floor (it has no source).
+- $E$ is the laboratory ('fiducial') sublimation of `GrowthData.vapour`. It is
+  skipped where every bin's $T_d$ lies below `exchange.sublimation_gate`, the
+  temperature at which a 1 nm grain sublimates by 1 nm in 10 Gyr: exact to that
+  tolerance. `'lebourlot12'` has the same sublimation term.
+
+`exchange.CellLaw` evaluates `'reactants'` and `'lebourlot12'` once per cell
+and substep: the per-bin quantities, $G_k$ at the area nodes (log-log between
+them) and $G_k$, $E$ cached on the velocity table, as RAMSES will cache them.
+`exchange.chain_exchange` then advances the chain:
+- the key by backward Euler in its density (conserved to round-off);
+- every other element of the formula by stoichiometry. One that would go
+  negative raises `StepRejected`, and `update` restores the compositions so
+  the caller retries a shorter step (as RTZ halves its substep);
+- each element's ion stages by their area-weighted flux share. A stage asked
+  for more than it holds passes the excess to the others, as poptrans's
+  `GrowthSystem.settle` does.
+
+Everything returned to the gas goes to every element of the formula, into
+the stages in their existing fractions (labelled). `UpdateResult.d_stages`
+gives the per-stage changes and `UpdateResult.keys` the key elements.
+
+`python -m pycalima.gsd.export_exchange --materials themis_ac silicate`
+writes each chain's constants for RAMSES, `gsd_exchange_Chain_NN.dat` (under
+1 kB each, with the pyCALIMA commit in the header): the formula, the sticking
+ramp and Esmerian+26 coefficients, the vapour channels and $\theta$, the GD89
+constants and the sublimation gate.
 
 (gsd-methods)=
 ## Methods
@@ -249,6 +409,13 @@ charging (phases 2a-2e of the plan). The AGN rim on the solver follows.
    pycalima.gsd.velocities
    pycalima.gsd.grain_motion
    pycalima.gsd.charging
+   pycalima.gsd.isrf_table
+   pycalima.gsd.cell
+   pycalima.gsd.sinks
+   pycalima.gsd.pairs
+   pycalima.gsd.release
+   pycalima.gsd.drift
+   pycalima.gsd.pah_kernels
    pycalima.gsd.optics
    pycalima.gsd._kernels
    pycalima.gsd._jit

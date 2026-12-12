@@ -1,0 +1,1239 @@
+"""The per-cell GSD operator: the two calls RAMSES-CALIMA makes per cooling substep.
+
+RAMSES calls the dust twice per cooling substep (``calima/dust_interface.f90``):
+- ``precool`` mirrors ``compute_dust_precool``. At the substep's starting state it gives what the gas needs and what
+  the dust update uses, per bin: the charge state at the bin's area node, the photoelectric heating, the
+  recombination cooling, the grain area and the Coulomb-explosion rate.
+- ``update`` mirrors ``compute_dust_update``. It advances the dust over the substep with the precool charges, in
+  this operator splitting:
+  1. collisions (``collisions.collide``), with the precool charges in the Coulomb factors and, for carbon, the
+     pair rule of its molecules (``pairs``);
+  2. Coulomb explosion, a size-dependent sink applied per moment (``sinks.sink_per_moment``); the exploded grains go
+     to a^-alpha fragments (``sinks.deposit_power_law``), themselves sunk again within the substep where they land on
+     grains that explode (``_explode``), or to the gas;
+  3. erosion by thermal sputtering (``sputtering.sputter``) and by ion field emission (``_emission_speed``), one
+     remap;
+  4. the exchange with the gas (accretion and sublimation, ``exchange.chain_exchange``), last, as the stiffest
+     coupling. Its growth law and every option of it are ``Options.growth`` (``exchange.GrowthOptions``; default
+     'reactants', decided 2026-11-28). A composition with a material record (``Composition.grain``) exchanges every
+     element of its formula, each ion stage of each element with its own Coulomb factor; ``update`` returns the
+     per-stage gas changes.
+
+The explosion and the field emission follow one disruption law (``Composition.disruption``,
+``pycalima.models.dust_charge.disruption``; the user's choice of 2026-12-09): the highest charge Z_top(a) a grain holds,
+and whether a step past it destroys the grain (thermodynamic or fracture limit: the explosion's sink) or sheds an ion
+and returns it to Z_top (emission limit: an erosion). ``Options.processes`` with 'emission' needs 'explosion', as
+RAMSES's gsd_field_emission needs gsd_coulomb_explosion (its precool computes the samples with the explosion only;
+merged audit CODE C4). The PAHs' ladder ends at the same law's top
+(``pahchem.impact.coulomb_limit``), so the top has no jump at the molecule-grain seam.
+
+Carbon's molecular bins (``Composition.molecular_bins``) skip the grain explosion, the field emission and accretion.
+Their own physics comes from the PAH operator (J1).
+
+Precool also gives the exchange, per bin, the Coulomb factor D_z of every ion charge z present in the gas at the area
+nodes (``Precool.focus``) and the ice-free fraction of the grain surface (``Precool.f_bare``; until the effective ice
+model, the Hollenbach+09 coverage of ``exchange.bare_fraction_h09``, computed in ``bare_fraction``, the hook that model
+replaces).
+
+These two calls are the whole interface. Their inputs and outputs are plain per-cell quantities, and nothing outside
+this module calls the operators below for a cell.
+
+On a grid without the overflow bin (every RAMSES layout), what the collisions or the exchange grow past the grid's
+top goes into its top bin right after that process, as RAMSES's gsd_top_deposit (``Options.top_deposit``; merged
+audit CODE C1): the mass exact, the number raised to the top bin's mass over the top edge where its mean mass would
+pass it (labelled: the true grains are heavier). ``Options.top_deposit = False`` keeps it apart in
+``Composition.overflow_M`` instead (the mirror before C1; the number is dropped).
+
+A composition's grid may end in the overflow bin (``grid.MassGrid.with_overflow``, 1-10 um, decided 2026-11-23).
+While it holds at most ``Options.overflow_gate`` of the composition's mass it is carried passively: the operators
+run on the grid below it, and what grows past that grid's top is added to it. Above the gate it is an ordinary bin
+(what grows past it goes to ``Composition.overflow_M``). ``update`` reports its share, with a warning above
+``Options.overflow_warn`` (``strict``: an error).
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+
+import math
+import warnings
+
+import numpy as np
+
+from .exchange import GrowthOptions, StepRejected
+from .grid import MassGrid
+
+C_CGS = 2.99792458e10                # [cm/s], the photon rates' default speed of light (``CellInputs.c_red``)
+SMALL_NP = 1e-50                     # [cm^-3]: a photon group at or below this is empty (RAMSES's dinfo%smallNp; F22)
+X_TRACE = 1e-6                       # dUU's trace floor in units of the element mass (RAMSES dust_commons x_trace)
+EROSION_CACHE = 64                   # cell conditions (T, n_H, ions) of ``Composition.erosion`` kept per composition
+
+#: the processes ``update`` knows; ``Options.processes`` switches them
+PROCESSES = frozenset({"shattering", "coagulation", "explosion", "emission", "sputtering", "accretion"})
+
+
+@dataclass
+class Composition:
+    """One composition's grains in a cell, and what acts on them.
+
+    - ``N`` [cm^-3] and ``M`` [g cm^-3]: per bin of ``grid``.
+    - ``key``: the gas element the grains are made of and return to ('C', 'Si'); ``per_gram``: its atoms per gram of
+      grains.
+    - ``material``: the shattering material (a ``shattering.MATERIALS`` entry, or a ``materials.GrainMaterial``'s
+      ``shatter``).
+    - ``sputtering``: the ``sputtering.erosion_rate`` material ('graphite', 'a-c', 'graphite_t94', 'silicate',
+      'olivine', 'forsterite', 'enstatite', 'iron', or a custom dict), a callable (T, n_H) -> da/dt(a), or None.
+    - ``sublimation``: the ``sublimation_kinetics`` model of accretion and sublimation, or None.
+    - ``charging``: a ``charging.AreaNodeCharging``, or None for neutral grains.
+    - ``optics``: an ``optics.PseudoBinOptics`` on ``grid``, or None. With it, precool computes the dust temperature
+      per bin (which the exchange uses) and the group absorption. ``hydrogen`` is then the ``hydrogen.BinHydrogen`` of
+      its covalent bins (``optics.gap_bins``, in order): precool also finds their equilibrium band gap, at which the
+      optics and the charging (with the same ``gap_bins``) are taken.
+    - ``pair_rule``: carbon's ``pairs.PairRule`` (what molecules do in collisions), or None: every pair as grains.
+    - ``molecular_bins``: how many of the lowest bins are molecules (carbon's PAH bins, N_C up to 400; 4 on
+      ``CarbonLayout``). Two grain processes skip them:
+      - the grain Coulomb explosion, since a molecule's charge and fission follow pahchem's routing in the PAH
+        operator (R1);
+      - accretion, since molecular growth is off (decided 2026-11-23).
+      Fragments of exploding grains still land in them, and collisions treat them by the pair rule.
+    - ``a_frag_min``: the smallest fragment radius [cm]; default the grid's lowest edge.
+    - ``disruption``: the disruption law (a ``disruption.DisruptionLaw``) that sets the grains' top charge and what a
+      step past it does (module doc; ``ChargeState.disruption_rates``). None (default): ``disruption.for_material`` of
+      the charging's material (``charging.charging_material``: silicate, or carbon for graphite and the a-C family),
+      unless ``s_max`` is given.
+    - ``s_max``: None, or the rule before the law (2026-12-09), so that old scripts run unchanged: the 'continuum' law
+      of tensile strength ``s_max`` [erg cm^-3] (``ChargeState.explosion_rate``; 1e10 for flawed grains, labelled), no
+      explosion above the 3e8 V/cm field, no field emission, today's window and no cap, bit for bit.
+    - ``charge_cap``: 'law' (default) truncates every P(Z) at the law's top (``ChargeState.capped``: drag, collisions,
+      focusing, heating, cooling and recombination see the grains that exist; the user's choice of 2026-12-09); None,
+      the solve's P(Z). With ``s_max`` there is no cap.
+    - ``explosion_refine``: the disruption rate, near a step in size (a charge threshold at the smallest grains), is
+      also solved at the charge-table radii of the bins near that threshold, so the sink integrates it over their
+      profile from more than the area nodes (``precool``). Off: the area nodes only (before 2026-11-28; a bin then
+      explodes or not by where its node falls, and the result changed by 3-5 % from 64 to 128 bins).
+    - ``overflow_M``: collects the mass that leaves the top of the grid where it is not deposited in the top bin
+      (``Options.top_deposit`` False, or an active overflow bin).
+    - ``collisional_heating``: the gas-grain collisional heating of the grains, a callable (inputs, area, T_d) ->
+      [erg s^-1 cm^-3] for a grain area per volume ``area`` [cm^2 cm^-3] (``Precool.area``) at dust temperature T_d,
+      in the dust temperature's balance (``precool(..., grain_energy=True)``; RAMSES's BH80 law, labelled: the mirror
+      has no gas-grain law of its own). None: no collisional heating.
+    - ``grain``: the material record (``materials.get_material``) whose growth data the exchange reads: the formula
+      (every element of it is exchanged with the gas and returned to it), the sticking ramp and the vapour. The growth
+      laws 'reactants' and 'lebourlot12' need it. None: the key element alone, with the 'gd89' law of
+      ``sublimation``. With a formula, ``per_gram`` must be its key element's atoms per gram.
+    - ``focus``: the P(Z) of the growth's Coulomb factors D_z (RAMSES ``gsd_growth_focus``): 'exact', the exact P(Z)
+      (``ChargeState.exact_distribution``); 'model', the charge solve's own model of it
+      (``ChargeState.model_distribution``; the same for a discrete P(Z))."""
+
+    grid: MassGrid
+    N: np.ndarray
+    M: np.ndarray
+    key: str
+    per_gram: float
+    material: object
+    method: object = None
+    sputtering: str | Callable | None = None
+    sublimation: object = None
+    charging: object = None
+    optics: object = None
+    hydrogen: list | None = None
+    pair_rule: object = None
+    molecular_bins: int = 0
+    a_frag_min: float | None = None
+    s_max: float | None = None
+    disruption: object = None
+    charge_cap: str | None = "law"
+    explosion_refine: bool = True
+    overflow_M: float = 0.0
+    grain: object = None
+    collisional_heating: Callable | None = None
+    focus: str = "exact"
+    _erosion: dict = field(default_factory=dict, repr=False)
+    _collision_model: object = field(default=None, repr=False)
+    _collision_key: tuple = field(default=None, repr=False)
+
+    def atoms_per_gram(self) -> dict:
+        """Atoms of each element per gram of these grains: the formula's (the key at ``per_gram``), or the key alone."""
+        if self.grain is None or self.grain.growth is None:
+            return {self.key: self.per_gram}
+        apg = self.grain.growth.atoms_per_gram()
+        if self.key not in apg or not np.isclose(apg[self.key], self.per_gram, rtol=1e-12, atol=0.0):
+            raise ValueError(f"per_gram ({self.per_gram:.6e}) is not the {self.key} atoms per gram of "
+                             f"{self.grain.name!r}'s formula ({apg.get(self.key, 0.0):.6e})")
+        apg[self.key] = self.per_gram
+        return apg
+
+    def law(self):
+        """(the disruption law, legacy): ``disruption`` (or the charging material's default law), legacy False; or,
+        with ``s_max``, the 'continuum' law of today's rule, legacy True (``Composition.s_max``)."""
+        from pycalima.models.dust_charge import disruption
+
+        if self.s_max is not None:
+            if self.disruption is not None:
+                raise ValueError("give Composition.disruption or s_max, not both")
+            return disruption.continuum(S_max=self.s_max), True
+        if self.disruption is not None:
+            return self.disruption, False
+        material = "silicate" if self.charging is None else self.charging.wdb06_material
+        return disruption.for_material(material), False
+
+    def capped(self) -> bool:
+        """True if the composition's P(Z) is truncated at its law's top (``charge_cap``)."""
+        if self.charge_cap not in ("law", None):
+            raise ValueError(f"charge_cap must be 'law' or None, not {self.charge_cap!r}")
+        return self.charge_cap == "law" and not self.law()[1]
+
+    @property
+    def exchanges(self) -> bool:
+        """True if the composition takes part in the exchange (accretion and sublimation)."""
+        return self.sublimation is not None or self.grain is not None
+
+    def erosion(self, T, n_H, elements=None) -> Callable:
+        """The thermal sputtering da/dt(a) [cm/s] at (T, n_H), cached per cell condition. With a material name, by the
+        projectiles of ``elements`` (the cell's element densities [cm^-3] by symbol, ``sputtering.cell_ions``: RAMSES's
+        set_sputtering_law sums its table over the cell's elements; merged audit CODE C5), or without them the solar H,
+        He, C, O gas of ``sputtering.SOLAR_IONS`` at n_H (labelled). A callable ``sputtering`` takes (T, n_H) only."""
+        from .sputtering import SOLAR_IONS, cell_ions, erosion_rate
+
+        if callable(self.sputtering):
+            return self._cached_erosion((float(T), float(n_H)), lambda: self.sputtering(T, n_H))
+        ions = SOLAR_IONS if elements is None else cell_ions(elements, n_H)
+        return self._cached_erosion((float(T), float(n_H), ions),
+                                    lambda: erosion_rate(self.sputtering, T, n_H, rho=self.grid.rho, ions=ions))
+
+    def _cached_erosion(self, key, make):
+        """The erosion of ``key`` from the cache, else ``make()``: at most ``EROSION_CACHE`` conditions, the oldest
+        dropped first (merged audit CODE B10)."""
+        if key not in self._erosion:
+            while len(self._erosion) >= EROSION_CACHE:
+                self._erosion.pop(next(iter(self._erosion)))
+            self._erosion[key] = make()
+        return self._erosion[key]
+
+
+@dataclass
+class CellInputs:
+    """A cell's conditions over the substep.
+
+    - ``T`` [K], ``n_H`` [cm^-3], ``n_e`` [cm^-3].
+    - ``gas``: the number densities of the compositions' key elements in the gas [cm^-3]; ``update`` returns their new
+      values.
+    - ``T_d``: the dust temperature [K].
+    - ``v_turb`` [cm/s] and ``L`` [cm]: the turbulence and its driving scale.
+    - ``photons`` (``charging.PhotonGroups``), ``G0_bg`` [Habing] and ``ions`` [(n, z, m)]: for the charge. Give every
+      ion of the cell (RAMSES's NGSD=1 charge takes all of RTZ's singly charged ions, as one effective H+:
+      ``charging.effective_ions``); None: H+ at n_e (labelled).
+    - ``neutral``: the neutral fraction of each key element in the gas (1 if absent). Its ionised part accretes with
+      the grains' Coulomb factor from precool. ``stages`` supersedes it.
+    - ``n_HI``: the atomic hydrogen [cm^-3] that re-hydrogenates the covalent bins (None: n_H, all atomic, labelled).
+    - ``stages``: per element, the fractions of its free (atomic) gas in the ion stages z = 0, 1, ... (RTZ's), each
+      accreting with its own Coulomb factor; elements absent are neutral (or follow ``neutral``).
+    - ``n_CO`` [cm^-3]: the cell's CO (RAMSES with -DCO): its carbon and oxygen are in ``gas`` but do not grow grains
+      (``exchange.available_gas``). None: no CO given (``GrowthOptions.co`` then decides).
+    - ``G0``: the local FUV field [Habing] of the ice coverage (RAMSES's local_G0); None: ``G0_bg``.
+    - ``rho_gas`` [g cm^-3], ``mu_gas`` (mean mass per particle [m_H]) and ``x_ion`` (n_e/n_H): the local gas of the
+      collision velocities (``velocities.RelativeVelocity``: the stopping time, the thermal speed and the viscosity
+      with the ions; RAMSES's local_rho, local_mu and n_e/n_H). None: 1.4 n_H m_H, 1.4 and the neutral viscosity.
+    - ``c_red`` [cm/s]: the speed of light of the photon rates, flux = c_red N_g (the charging's photoemission and the
+      optics' absorption; RAMSES-RT's reduced c, its local_c). None: c.
+    - ``T_cmb`` [K]: the CMB temperature, 2.725/aexp (RAMSES's DustChemistryInfo%T_cmb, set by RTZ). The grains absorb
+      its power, their emission at T_cmb per gram (``optics.cmb_power``: Kirchhoff, T^(4+beta) below the lowest node),
+      in the dust temperature (review P1, 2026-12-09). None: no CMB.
+    - ``photo_active``: per photon group, whether it can drive a photoprocess (``photo_active``, F22). None: every
+      group; ``precool`` and ``update`` set it from their compositions.
+    - ``elements``: the gas-phase densities [cm^-3] of the cell's elements by symbol (all stages; RAMSES's nElement,
+      the ten RTZ elements of ``sputtering.ELEMENTS``), the thermal sputtering's projectiles (RAMSES sums its table
+      over them; merged audit CODE C5). None: the solar H, He, C, O gas of ``sputtering.SOLAR_IONS`` at n_H
+      (labelled: up to 17 % off at 1 nm in hot metal-poor gas).
+
+    A cell without photons (``photon_free``: no RT photons in the photo-active groups and no UV background) has no
+    photoprocess (F22)."""
+
+    T: float
+    n_H: float
+    n_e: float
+    gas: dict
+    T_d: float = 20.0
+    v_turb: float = 0.0
+    L: float = 0.0
+    photons: object = None
+    G0_bg: float = 0.0
+    ions: list | None = None
+    neutral: dict | None = None
+    n_HI: float | None = None
+    stages: dict | None = None
+    n_CO: float | None = None
+    G0: float | None = None
+    rho_gas: float | None = None
+    mu_gas: float | None = None
+    x_ion: float | None = None
+    c_red: float | None = None
+    T_cmb: float | None = 2.725
+    photo_active: object = None
+    elements: dict | None = None
+    G0_cr: float = 1.0e-4
+    zeta_cr: float | None = None
+    o_sticking: bool = True
+
+    @property
+    def photon_free(self) -> bool:
+        """F22 (the user's decision of 2026-12-10; on the photo-active groups, the user's choice of 2026-12-11): no
+        RT photons in the groups that can drive a photoprocess (``photons`` None, or every N_g at or below
+        ``SMALL_NP`` where ``photo_active``; the others, such as the IR group the dust's own emission fills, do not
+        count) and no UV background (``G0_bg`` <= 0). Such a cell has no photoprocess (``precool``): its charge is
+        collisional only (the solve with no photons: no photoemission, Gamma = 0), the explosion samples take no
+        photons, the covalent bins' band gaps no UV (no photo-dehydrogenation) and the bare fraction no
+        photodesorption (``bare_fraction``). The dust temperature keeps the CMB and every group's absorbed power."""
+        if self.photons is None:
+            no_rt = True
+        else:
+            N = np.asarray(self.photons.N, float)
+            act = np.ones(N.size, bool) if self.photo_active is None else np.asarray(self.photo_active, bool)
+            no_rt = bool(np.all((N <= SMALL_NP) | ~act))
+        return no_rt and float(self.G0_bg) <= 0.0
+
+    @property
+    def c_photons(self) -> float:
+        """The speed of light of the photon rates: ``c_red``, else c."""
+        return C_CGS if self.c_red is None else float(self.c_red)
+
+    def stage_fractions(self, element) -> np.ndarray:
+        """The fractions of ``element``'s free gas per ion stage: ``stages`` (normalised), else (x_n, 1 - x_n) from
+        ``neutral``, else all neutral."""
+        from .exchange import stage_fractions
+
+        if self.stages is not None and element in self.stages:
+            return stage_fractions(self.stages, element)
+        if self.neutral is not None and element in self.neutral:
+            x_n = float(self.neutral[element])
+            return np.array([x_n, 1.0 - x_n]) if x_n < 1.0 else np.array([1.0])
+        return np.array([1.0])
+
+
+@dataclass
+class Options:
+    """Switches and numerical parameters of the operator."""
+
+    processes: frozenset = PROCESSES
+    errmax: float = 1e-3                 # collide's error control
+    n_speed: int = 4                     # GrainCollisions' shattering channels
+    table_ppd: float | None = 24         # GrainCollisions' pair table
+    threads: int | None = 1
+    alpha_frag: float = 3.3              # fragments' dN/da ~ a^-alpha (shattering and explosion)
+    explosion_route: str = "fragments"   # 'fragments' (decided 2026-11-23) or 'gas'
+    explosion_cascade: bool = True       # fragments landing on exploding grains explode within the substep (_explode)
+    top_deposit: bool = True             # past a grid's top into its top bin (no overflow bin; RAMSES; CODE C1)
+    overflow_gate: float = 1e-6          # the overflow bin is passive at or below this share of the mass
+    overflow_warn: float = 0.01          # warn above this share
+    strict: bool = False                 # raise instead of warning
+    growth: GrowthOptions = field(default_factory=GrowthOptions)   # the growth law and its options
+
+
+@dataclass
+class Precool:
+    """What precool gives the gas and the update, per composition (lists in the order of the compositions):
+    - heating and cooling [erg s^-1 cm^-3] per bin;
+    - the charge state on the area nodes (``charging.ChargeState``, or None for neutral grains);
+    - the bins' weights w = int a^2 dN / a*^2 [cm^-3];
+    - the grain area per unit volume [cm^2 cm^-3] per bin;
+    - the disruption law's rates (``DisruptionSamples``), or with ``Composition.s_max`` the Coulomb-explosion rate per
+      grain [s^-1] as samples (a, k); None for neutral grains;
+    - with optics: the dust temperature per bin [K], the group absorption kappa_g = sum_i M_i kappa_g,i [cm^-1] per
+      group and, with covalent bins, their band gaps [eV] (None otherwise);
+    - for the exchange: the Coulomb factors (a*, D) with D[i, z] that of ion charge z at bin i's area node a*_i, for
+      every charge present in the gas of the composition's elements (column 0: the neutrals' 1), or None for neutral
+      grains or neutral gas; and the ice-free fraction of the surface per bin (``bare_fraction``);
+    - with ``precool(..., recombination=True)``: the grain-assisted recombination per bin, w_i alpha_i(a*_i)
+      [cm^-3 s^-1 per ion of the gas: bins x ``rt_group_charging.RECOMB_IONS``], or None for neutral grains."""
+
+    heating: list
+    cooling: list
+    states: list
+    weights: list
+    area: list
+    explosion: list
+    t_dust: list = field(default_factory=list)
+    absorption: list = field(default_factory=list)
+    e_gap: list = field(default_factory=list)
+    focus: list = field(default_factory=list)
+    f_bare: list = field(default_factory=list)
+    recombination: list = field(default_factory=list)
+    keys: list = field(default_factory=list)
+
+    @property
+    def total_heating(self):
+        return float(sum(np.sum(h) for h in self.heating))
+
+    @property
+    def total_cooling(self):
+        return float(sum(np.sum(c) for c in self.cooling))
+
+
+@dataclass
+class UpdateResult:
+    """The update's bookkeeping:
+    - ``gas``: the key elements' gas densities after the substep;
+    - ``duu``: the update's share of RTZ's dUU, as RAMSES computes it (gsd_dust_update): the largest of the key
+      elements' relative changes in the gas, and of each composition's grain mass (the bins above
+      ``molecular_bins`` plus ``overflow_M``; gsd_chain_duu, not bin by bin) and each molecular bin (the ODE's PAH
+      bins) against its start plus ``X_TRACE`` times the mass the composition's scarcest element could make
+      (trace_reference_masses, with the element totals at the start). Left out of the grain and gas terms, as
+      RAMSES does: the start mass of the spikes an erosion or a sublimation carries below the chain's lower edge
+      (gsd_jump_m, gsd_jump_el: a spike's crossing is a jump no shorter substep removes, and counting it rejected
+      the substeps without end; merged audit CODE B1, which aligned the mirror and added the exchange's jump);
+    - ``conservation``: the relative change of each element (dust + gas + overflow), which is round-off;
+    - ``overflow_share``: each composition's overflow-bin share of its mass (0 without one);
+    - ``d_stages``: per element, the change of each ion stage's density [cm^-3] over the substep (the exchange draws
+      its uptake by flux share, everything returned to the gas adopts the existing fractions);
+    - ``keys``: each composition's key element in the exchange (None where it did not run)."""
+
+    gas: dict
+    duu: float
+    conservation: dict
+    overflow_share: list
+    d_stages: dict = field(default_factory=dict)
+    keys: list = field(default_factory=list)
+
+
+def photo_active(compositions, L1) -> np.ndarray:
+    """F22's photo-active groups (the UV groups, the user's choice of 2026-12-11): per group of upper bounds L1 [eV],
+    whether it exceeds the photo-threshold of the compositions, the smallest of the photodesorption band's lower edge
+    (``charging.PD_BAND_LO``) and their charging models' thresholds, the photoemission threshold of a neutral grain
+    over their radii (``charging.AreaNodeCharging.photo_threshold``, computed once per model; a model without one
+    makes every group active). Photodetachment from Z < 0 is left out (``charging.photo_threshold``: its effect and
+    the warm-gas caveat). RAMSES computes it once at start-up over its chains (dust_charging's rtgroups_gsd_photo,
+    gsd_photo_active)."""
+    from .charging import PD_BAND_LO
+
+    e = PD_BAND_LO
+    for c in compositions:
+        if c.charging is not None:
+            e = min(e, float(getattr(c.charging, "photo_threshold", -np.inf)))
+    return np.asarray(L1, float) > e
+
+
+def _with_photo_mask(compositions, inputs):
+    """``inputs`` with ``photo_active`` set from the compositions where it is None and the cell has photons."""
+    import dataclasses
+
+    if inputs.photo_active is not None or inputs.photons is None:
+        return inputs
+    return dataclasses.replace(inputs, photo_active=photo_active(compositions, inputs.photons.L1))
+
+
+def precool(compositions, inputs: CellInputs, recombination: bool = False, grain_energy: bool = False,
+            growth=None) -> Precool:
+    """The dust at the substep's start, for the gas and the update (module doc).
+
+    For a composition with a charging model, there is one charge solve per bin at its area node
+    (``charging.AreaNodeCharging``). The heating is Gamma_i = w_i Gamma(a*_i) and the cooling
+    Lambda_i = w_i (Lambda + Lambda_auto)(a*_i). Without a charging model the grains are neutral: no heating or
+    cooling. The grain area pi int a^2 dN per bin is always given. The explosion rate is computed at each area node
+    with the composition's disruption law (``Composition.law``), and with ``Composition.explosion_refine`` also at the
+    table radii of the bins near the threshold (``_disruption_samples``; ``_explosion_samples`` with ``s_max``); with
+    ``Composition.charge_cap`` the charge state is then capped at the law's top (``ChargeState.capped``) before the
+    heating, cooling, recombination and Coulomb factors are taken from it. For the exchange it gives the Coulomb
+    factors of the ion charges in the gas at the area nodes and the bare fraction per bin. With ``recombination``, the
+    grain-assisted recombination w_i alpha_i per bin (``AreaNodeCharging.solve(recomb="cell")``: RAMSES's
+    dust_ion_recombination). With ``grain_energy``, the dust temperature of a composition with optics balances, per
+    gram, the absorbed power plus the energy the captured electrons bring and the photo-electrons take, (Lambda -
+    Gamma)_i at its area node, plus ``Composition.collisional_heating`` (RAMSES's update_T_dust, per gram of the bin:
+    ``optics.PseudoBinOptics.dust_temperature(heating=...)``); without it the temperature is radiative.
+
+    ``growth`` (an ``exchange.GrowthOptions``: give ``Options.growth`` when the update runs 'growth'; RAMSES's
+    gsd_growth): an ion that hits a grain sticks or recombines, never both (review P3, 2026-12-09), so the grain
+    recombination of an ion whose element a composition's grains take up is scaled, on its grain bins, by the release
+    fraction 1 - alpha s (``exchange.growth_stick`` at each bin's T_d and bare fraction; the molecular bins and the
+    other ions unscaled). The law 'gd89' (mirror-only) and compositions without growth data are left unscaled.
+
+    A cell without photons (``CellInputs.photon_free``, F22; on the photo-active groups, ``photo_active``, set here
+    from the compositions where ``inputs`` has none) has no photoprocess: the charge and the explosion samples take
+    no photons (in any group), the band gaps no UV and the bare fraction no photodesorption.
+
+    A bin with number and no mass (M <= 0) is taken as empty here: no closure spike at its lower edge, no explosion
+    samples (RAMSES's precool zeroes its Nb, and the cooling step the number of a bin with no mass; merged audit CODE
+    B4).
+
+    A composition whose ``AreaNodeCharging`` has another ``method`` than its own is refused (merged audit CODE B10):
+    the charge is solved at the charging's area nodes."""
+    from .charging import PhotonGroups
+    from .closures import area_node, resolve
+
+    inputs = _with_photo_mask(compositions, inputs)
+    out = Precool([], [], [], [], [], [])
+    for c in compositions:
+        if c.charging is not None and hasattr(c.charging, "method") \
+                and resolve(c.method) != resolve(c.charging.method):
+            raise ValueError(f"{c.key} grains: the charging's method differs from the composition's: the charge "
+                             "would be solved at other area nodes than the explosion's and the heating's weights")
+        if np.any((np.asarray(c.N, float) > 0.0) & (np.asarray(c.M, float) <= 0.0)):
+            c = replace(c, N=np.where(np.asarray(c.M, float) > 0.0, c.N, 0.0))
+        a_star, w = area_node(c.grid, c.N, c.M, c.method)
+        st, expl, focus, rec = None, None, None, None
+        parts = _optics_parts(c, inputs) if c.optics is not None else None
+        t_d, kap, gap = (None, None, None) if parts is None else (parts["t_d"], parts["kappa"], parts["gap"])
+        heat, cool = np.zeros(c.grid.n_bins), np.zeros(c.grid.n_bins)
+        if c.charging is not None:
+            ph = inputs.photons
+            if ph is None:
+                L0, L1 = c.charging.L0, c.charging.L1
+                ph = PhotonGroups(L0, L1, np.zeros(L0.size), np.sqrt(L0 * L1))
+            elif inputs.photon_free:
+                ph = PhotonGroups(ph.L0, ph.L1, np.zeros(np.asarray(ph.L0).size), ph.egy)
+            gaps = None
+            if gap is not None and c.charging.gap_bins.size:
+                if not np.array_equal(c.charging.gap_bins, c.optics.gap_bins):
+                    raise ValueError("the charging's covalent bins differ from the optics'")
+                gaps = gap
+            st, w = c.charging.solve(c.N, c.M, ph, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg,
+                                     c_red=inputs.c_photons, gaps=gaps, recomb="cell" if recombination else None)
+            if c.law()[1]:
+                expl = _explosion_samples(c, st, ph, inputs, gaps)
+            else:
+                expl = _disruption_samples(c, st, ph, inputs, gaps)
+                if c.capped():
+                    st = st.capped(expl.top(st.a)[0])
+            heat = w * st.Gamma
+            if recombination:
+                rec = w[:, None] * st.alpha
+            cool = w * st.Lambda
+            focus = _coulomb_factors(c, st, inputs)
+        if grain_energy and parts is not None:
+            t_d = _balanced_temperature(c, inputs, parts, w, a_star, heat, cool)
+        t_bins = np.full(c.grid.n_bins, float(inputs.T_d)) if t_d is None else np.asarray(t_d, float)
+        f_bare = bare_fraction(c, inputs, t_bins)
+        law_key = None
+        law_pre = None
+        if recombination and growth is not None and growth.law != "gd89" \
+                and c.grain is not None and c.grain.growth is not None:
+            if all(e in inputs.gas for e in c.grain.growth.elements) \
+                    and not (growth.co == "cell" and inputs.n_CO is None):
+                law_pre = _precool_cell_law(c, inputs, growth, t_bins, f_bare, a_star, focus)
+                law_key = law_pre.key
+        if rec is not None and growth is not None:
+            rec = rec * release_fraction(c, inputs, growth, t_bins, f_bare, law=law_pre)
+        for lst, v in ((out.heating, heat), (out.cooling, cool), (out.states, st), (out.weights, w),
+                       (out.area, np.pi * w * a_star ** 2), (out.explosion, expl), (out.t_dust, t_d),
+                       (out.absorption, kap), (out.e_gap, gap), (out.focus, focus), (out.f_bare, f_bare),
+                       (out.recombination, rec), (out.keys, law_key)):
+            lst.append(v)
+    return out
+
+
+def _precool_cell_law(c, inputs, growth, t_d, f_bare, a_star, focus):
+    """Build the grain-bin CellLaw during precool so precool's CODE A4 partner release and
+    update's exchange share the exact same key element and fluxes."""
+    from .closures import pieces, radius_moments
+    from .exchange import CellLaw, available_gas
+
+    mb, nb = c.molecular_bins, c.grid.n_bins
+    gg = MassGrid(c.grid.m_edges[mb:], c.grid.rho)
+    Ng, Mg = np.asarray(c.N, float)[mb:], np.asarray(c.M, float)[mb:]
+    area = radius_moments(pieces(gg, Ng, Mg, c.method), 2)
+    a_nodes = np.asarray(a_star, float)[mb:]
+    D = None if focus is None else np.asarray(focus[1], float)[mb:nb]
+    elems = c.grain.growth.elements
+    avail = available_gas({e: inputs.gas[e] for e in elems}, growth, inputs.n_H, inputs.n_CO)
+    stages = {e: inputs.stage_fractions(e) for e in elems}
+    return CellLaw(c.grain, gg, growth, float(inputs.T), np.asarray(t_d, float)[mb:], avail, stages,
+                   area, a_nodes, D=D, f_bare=np.asarray(f_bare, float)[mb:])
+
+
+def release_fraction(c, inputs, growth, t_d, f_bare, law=None):
+    """Per bin and ``rt_group_charging.RECOMB_IONS`` ion, the fraction of the ion's grain collisions that do not stick
+    (CODE A4, ``precool``'s ``growth``).
+
+    For the key element k, sticking is alpha_{k,b} s_b (release = 1 - alpha_{k,b} s_b).
+    For a non-key partner element e, stoichiometric incorporation scales its sticking by
+    lambda_e = (nu_e / nu_k) * (F_k / F_e) <= 1 using the cell-total area-weighted arrival fluxes
+    F_e (``CellLaw.element_fluxes``), so f_{stick,e,b} = alpha_{e,b} s_b lambda_e and
+    sticking + release = capture holds identically per element and ion stage (CODE C6 (2)).
+    Under 'gd89' or without growth data, returns 1 throughout."""
+    from ..models.dust_charge.rt_group_charging import RECOMB_IONS
+    from .closures import area_node
+    from .exchange import growth_stick
+
+    rel = np.ones((c.grid.n_bins, len(RECOMB_IONS)))
+    if growth.law == "gd89" or c.grain is None or c.grain.growth is None:
+        return rel
+    mb = c.molecular_bins
+    if law is None and all(e in inputs.gas for e in c.grain.growth.elements) \
+            and not (growth.co == "cell" and inputs.n_CO is None):
+        a_star, _ = area_node(c.grid, c.N, c.M, c.method)
+        law = _precool_cell_law(c, inputs, growth, t_d, f_bare, a_star, None)
+    if law is not None:
+        F = law.element_fluxes()
+        k = law.key
+        Fk = F[k]
+        nu_k = law.nu[k]
+        stick = {}
+        for e in law.elements:
+            if e == k:
+                lam = 1.0
+            elif Fk > 0.0 and F[e] > 0.0:
+                lam = min(1.0, (law.nu[e] / nu_k) * (Fk / F[e]))
+            else:
+                lam = 0.0
+            stick[e] = np.clip(law.alpha[e] * law.s_ice * lam, 0.0, 1.0)
+    else:
+        stick = growth_stick(c.grain, growth, float(inputs.T), np.asarray(t_d, float)[mb:],
+                             np.asarray(f_bare, float)[mb:])
+    for j, (name, _m, _ip) in enumerate(RECOMB_IONS):
+        if name in stick:
+            rel[mb:, j] = 1.0 - stick[name]
+    return rel
+
+
+def _coulomb_factors(c, st, inputs):
+    """(a*, D) of the composition's charge state: D[i, z] = <J~(Z, z)> over the P(Z) at bin i's area node that
+    ``c.focus`` names (``ChargeState.ion_focusing``), for every ion charge z present in the gas of the composition's
+    elements; None if the gas is neutral. A P(Z) on more than ``charging.NPZ_CAP`` = 1024 charges takes staging's
+    Gaussian WD99 factors at the solve's <Z>, sigma, as RAMSES (GSD_NPZ)."""
+    from .charging import NPZ_CAP
+
+    if c.focus not in ("exact", "model"):
+        raise ValueError(f"focus must be 'exact' or 'model', not {c.focus!r}")
+    z_max = max(int(np.flatnonzero(inputs.stage_fractions(e) > 0.0).max()) for e in c.atoms_per_gram())
+    if z_max == 0:
+        return None
+    D = np.ones((np.size(st.a), z_max + 1))
+    for z in range(1, z_max + 1):
+        D[:, z] = st.ion_focusing(float(z), model=c.focus == "model", cap=NPZ_CAP)
+    return np.asarray(st.a, float), D
+
+
+def bare_fraction(c, inputs, t_d):
+    """The ice-free fraction of each bin's grain surface [0-1], for the exchange's ice factor. Until the effective ice
+    model (Phase 2b, I2) replaces this hook it is the Hollenbach+09 coverage of RAMSES's routine
+    (``exchange.bare_fraction_h09``) at each bin's T_d, from the gas O not in CO, the gas temperature and the local
+    field (``CellInputs.G0``, else ``G0_bg``). Without O in ``gas`` there is no ice (f_bare = 1). A cell without
+    photons (``CellInputs.photon_free``, F22) has no photodesorption: no ice-free surface below 100 K."""
+    from .exchange import bare_fraction_h09
+
+    n_O = max(float(inputs.gas.get("O", 0.0)) - float(inputs.n_CO or 0.0), 0.0)
+    G0 = inputs.G0_bg if inputs.G0 is None else inputs.G0
+    return np.asarray(bare_fraction_h09(n_O, float(inputs.T), float(G0), np.asarray(t_d, float),
+                                        dark=inputs.photon_free, G0_cr=inputs.G0_cr,
+                                        zeta_cr=inputs.zeta_cr, o_sticking=inputs.o_sticking), float)
+
+
+K_EXPLODE_MIN = 1e-20     # [s^-1]: an explosion rate below this (once per 3 Gyr) is negligible (``_explosion_samples``)
+
+
+def _explosion_samples(c, st, photons, inputs, gaps=None):
+    """The Coulomb-explosion rate per grain as samples (radii [cm], rates [s^-1]) for the sink (``_explode``): at the
+    area nodes, and with ``Composition.explosion_refine`` also at the charge-table radii (``AreaNodeCharging.node_radii``)
+    of the grain bins where it varies too steeply for one node per bin.
+
+    The rate falls steeply with size (a charge threshold at the smallest grains). Refined are the bins whose area node
+    explodes (k > ``K_EXPLODE_MIN``), the first bin above them (the threshold can lie between two nodes), and the
+    lowest grain bin when its lower edge explodes (one solve there). A cell where nothing explodes pays one solve."""
+    k_star = st.explosion_rate(S_max=c.s_max)
+    if not c.explosion_refine:
+        return st.a, k_star
+    gap_of = {} if gaps is None else dict(zip(c.charging.gap_bins.tolist(), np.asarray(gaps, float), strict=True))
+    grain = np.arange(c.grid.n_bins) >= c.molecular_bins
+    filled = np.asarray(c.N, float) > 0.0
+    hot = grain & filled & (np.asarray(k_star, float) > K_EXPLODE_MIN)
+    refine = hot.copy()
+    refine[1:] |= hot[:-1]
+    a_s, k_s = [np.asarray(st.a, float)], [np.asarray(k_star, float)]
+    i0 = int(c.molecular_bins)
+    if i0 < c.grid.n_bins and filled[i0] and not refine[i0]:
+        a_lo = np.array([float(c.grid.a_edges[i0])])
+        edge = c.charging.solve_radii(i0, a_lo, photons, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg,
+                                      c_red=inputs.c_photons, gap=gap_of.get(i0))
+        k_lo = np.asarray(edge.explosion_rate(S_max=c.s_max), float)
+        a_s.append(a_lo); k_s.append(k_lo)
+        refine[i0] = bool(k_lo[0] > K_EXPLODE_MIN)
+    for i in np.flatnonzero(refine & grain & filled):
+        sub = c.charging.solve_radii(i, c.charging.node_radii[i], photons, inputs.T, inputs.n_e, inputs.ions,
+                                     inputs.G0_bg, c_red=inputs.c_photons, gap=gap_of.get(int(i)))
+        a_s.append(np.asarray(sub.a, float))
+        k_s.append(np.asarray(sub.explosion_rate(S_max=c.s_max), float))
+    a, k = np.concatenate(a_s), np.concatenate(k_s)
+    a, idx = np.unique(a, return_index=True)
+    return a, k[idx]
+
+
+@dataclass
+class DisruptionSamples:
+    """The disruption law's rates on a composition's radii, for the explosion's sink and the field emission's erosion
+    (``_disruption_samples``).
+
+    - ``law``, ``rho``: the law and the grains' bulk density (N = ``disruption.atoms(a, rho, law.m_atom)``);
+    - ``a`` [cm, increasing], ``z_top``, ``channel``, ``k`` [s^-1]: the samples and ``ChargeState.disruption_rates``
+      there;
+    - ``n_first``, ``k_n``: per sample, the first charge and the rates k_n of the steps (``ChargeState.disruption_steps``)
+      for every top the radii between its neighbours reach;
+    - ``a_min`` [cm]: the lowest grain radius (the molecular bins' top edge); below it no rate.
+
+    ``rate(a, channels)`` is k(a) = k_{Z_top(a)+1}(a): at fixed n log-linear in a between the bracketing samples (constant
+    beyond the first and last, labelled), so the steps of Z_top inside a bin are exact at every radius rather than
+    smoothed over its samples (CALIMA_GSD_dev studies/explosion_radii_20261208); zero where the channel at a is not in
+    ``channels``."""
+
+    law: object
+    rho: float
+    a: np.ndarray
+    z_top: np.ndarray
+    channel: np.ndarray
+    k: np.ndarray
+    n_first: np.ndarray
+    k_n: list
+    a_min: float
+
+    def __post_init__(self):
+        sizes = np.array([v.size for v in self.k_n], dtype=np.int64)
+        self._off = np.concatenate([[0], np.cumsum(sizes)[:-1]]) if sizes.size else np.zeros(0, np.int64)
+        self._size = sizes
+        flat = np.concatenate(self.k_n) if sizes.sum() else np.zeros(1)
+        self._lnk = np.log(np.maximum(flat, 1e-300))
+        self._la = np.log(self.a)
+
+    def top(self, a):
+        """(Z_top, channel) of the law at radii ``a``."""
+        from pycalima.models.dust_charge import disruption
+
+        a = np.asarray(a, float)
+        return self.law.top(a, disruption.atoms(a, self.rho, self.law.m_atom))
+
+    def has(self, channels) -> bool:
+        """True if some sample of a channel in ``channels`` has a rate."""
+        return bool(np.any(np.isin(self.channel, channels) & (self.k > 0.0))
+                    or any(np.isin(self.channel[j], channels) and v.size and v.max() > 0.0
+                           for j, v in enumerate(self.k_n)))
+
+    def _ln_at(self, j, n):
+        """ln k_n at samples j (1e-300 where the sample has no rate for n)."""
+        idx = n - self.n_first[j]
+        ok = (idx >= 0) & (idx < self._size[j])
+        return np.where(ok, self._lnk[np.where(ok, self._off[j] + idx, 0)], np.log(1e-300))
+
+    def rate(self, a, channels):
+        """k(a) [s^-1] at radii ``a`` (class doc), zero where the channel is not in ``channels`` or a < a_min."""
+        a = np.asarray(a, float)
+        z, ch = self.top(a)
+        n = z.astype(np.int64) + 1
+        if self.a.size == 1:
+            j0 = j1 = np.zeros(a.shape, np.int64)
+            w = np.zeros(a.shape)
+        else:
+            j0 = np.clip(np.searchsorted(self.a, a, side="right") - 1, 0, self.a.size - 2)
+            j1 = j0 + 1
+            with np.errstate(divide="ignore"):
+                w = np.clip((np.log(a) - self._la[j0]) / (self._la[j1] - self._la[j0]), 0.0, 1.0)
+        k = np.exp((1.0 - w) * self._ln_at(j0, n) + w * self._ln_at(j1, n))
+        return np.where(np.isin(ch, channels) & (a >= self.a_min), k, 0.0)
+
+
+def _disruption_samples(c, st, photons, inputs, gaps=None):
+    """The disruption law's rates as ``DisruptionSamples``: at the area nodes, and with ``Composition.explosion_refine``
+    also at the charge-table radii (``AreaNodeCharging.node_radii``) of the grain bins where they vary too steeply for
+    one node per bin; per sample also the rates of every step of Z_top towards its neighbours (``rate``).
+
+    Refined are the filled grain bins whose area node has a rate (k > ``K_EXPLODE_MIN``, either channel), the bin
+    above any such node, filled or not, whose filled bins are then refined (the threshold can lie between two nodes;
+    the explosion_radii study: with the steps this takes 1e7 K from 48 % N / 20 % M to 3.3 % / 1.0 %), and the lowest
+    grain bin when its lower edge has a rate (one solve there). A cell where nothing has a rate pays one solve."""
+    law, _ = c.law()
+    rho = float(c.grid.rho)
+    node = st.disruption_rates(law, rho)
+    k_star = node["k"]
+    grain = np.arange(c.grid.n_bins) >= c.molecular_bins
+    filled = np.asarray(c.N, float) > 0.0
+    states = [(st, np.asarray(st.a, float))]
+    if c.explosion_refine:
+        gap_of = {} if gaps is None else dict(zip(c.charging.gap_bins.tolist(), np.asarray(gaps, float),
+                                                  strict=True))
+        lit = grain & (k_star > K_EXPLODE_MIN)
+        refine = lit & filled
+        refine[1:] |= lit[:-1]
+        i0 = int(c.molecular_bins)
+        if i0 < c.grid.n_bins and filled[i0] and not refine[i0]:
+            a_lo = np.array([float(c.grid.a_edges[i0])])
+            edge = c.charging.solve_radii(i0, a_lo, photons, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg,
+                                          c_red=inputs.c_photons, gap=gap_of.get(i0))
+            states.append((edge, a_lo))
+            refine[i0] = bool(edge.disruption_rates(law, rho)["k"][0] > K_EXPLODE_MIN)
+        for i in np.flatnonzero(refine & grain & filled):
+            sub = c.charging.solve_radii(i, c.charging.node_radii[i], photons, inputs.T, inputs.n_e, inputs.ions,
+                                         inputs.G0_bg, c_red=inputs.c_photons, gap=gap_of.get(int(i)))
+            states.append((sub, np.asarray(sub.a, float)))
+    # the samples, sorted and unique (the first state holding a radius gives it), and their neighbours' tops
+    a_all = np.concatenate([r for _, r in states])
+    src = np.concatenate([np.full(r.size, q) for q, (_, r) in enumerate(states)])
+    pos = np.concatenate([np.arange(r.size) for _, r in states])
+    a_s, idx = np.unique(a_all, return_index=True)
+    src, pos = src[idx], pos[idx]
+    a_min = float(c.grid.a_edges[c.molecular_bins]) if c.molecular_bins < c.grid.n_bins else float(c.grid.a_edges[-1])
+    z_s, ch_s = law.top(a_s, _atoms(law, a_s, rho))
+    ends = np.array([min(a_min, a_s[0]), max(float(c.grid.a_edges[-1]), a_s[-1])])
+    z_end = law.top(ends, _atoms(law, ends, rho))[0]
+    left = np.concatenate([[z_end[0]], z_s[:-1]]) + 1
+    right = np.concatenate([z_s[1:], [z_end[1]]]) + 1
+    k_s = np.zeros(a_s.size)
+    n_first = np.zeros(a_s.size, np.int64)
+    k_n = [None] * a_s.size
+    for q, (state, _) in enumerate(states):
+        mine = np.flatnonzero(src == q)
+        if mine.size == 0:
+            continue
+        full = state.disruption_rates(law, rho) if q > 0 else node
+        lo_n = np.zeros(np.size(state.a), np.int64)
+        hi_n = np.full(np.size(state.a), -1, np.int64)            # empty: radii of this state not kept
+        lo_n[pos[mine]], hi_n[pos[mine]] = left[mine], right[mine]
+        steps = state.disruption_steps(lo_n, hi_n)
+        for j in mine:
+            k_s[j] = full["k"][pos[j]]
+            n_first[j], k_n[j] = steps[pos[j]]
+    return DisruptionSamples(law, rho, a_s, z_s, ch_s, k_s, n_first, k_n, a_min)
+
+
+def _atoms(law, a, rho):
+    from pycalima.models.dust_charge import disruption
+
+    return disruption.atoms(a, rho, law.m_atom)
+
+
+def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt: Options | None = None):
+    """Advance every composition over dt [s] (module doc). The compositions' N, M and overflow_M are updated in
+    place; returns an ``UpdateResult``.
+
+    Everything a process returns to the gas goes to every element of the composition's formula, stoichiometrically,
+    and into each element's ion stages in the existing fractions. If the exchange would take an element other than its
+    key below zero (``exchange.StepRejected``), the compositions are restored and the exception propagates: the
+    caller retries with a shorter dt, as RTZ halves its substep."""
+    from .collisions import collide
+    from .sputtering import sputter
+
+    opt = opt or Options()
+    inputs = _with_photo_mask(compositions, inputs)         # (F22: the bare fraction's, without a precool)
+    unknown = set(opt.processes) - PROCESSES
+    if unknown:
+        raise ValueError(f"unknown processes {sorted(unknown)}; known: {sorted(PROCESSES)}")
+    if "emission" in opt.processes and "explosion" not in opt.processes:
+        raise ValueError("'emission' needs 'explosion': RAMSES computes the disruption law's samples, along which the "
+                         "field emission erodes, with the Coulomb explosion only, and refuses gsd_field_emission "
+                         "without gsd_coulomb_explosion (merged audit CODE C4)")
+    gas = dict(inputs.gas)
+    for c in compositions:
+        missing = sorted(set(c.atoms_per_gram()) - set(gas))
+        if missing:
+            raise ValueError(f"the cell's gas lacks {missing}, which composition {c.key!r} exchanges")
+    before = _element_totals(compositions, gas)
+    snapshot = [(c.N, c.M, c.overflow_M) for c in compositions]
+    duu, shares, keys, d_st = 0.0, [], [], {}
+    jump_el = {}                                            # the spikes' jumps per element (RAMSES gsd_jump_el)
+    try:
+        # Pass 1: collisions, explosion, sputtering/emission per chain (RAMSES operator order)
+        work = []
+        for k, c in enumerate(compositions):
+            passive = c.grid.overflow and not _overflow_active(c, opt.overflow_gate)
+            if passive:
+                g, N, M = MassGrid(c.grid.m_edges[:-1], c.grid.rho), c.N[:-1].copy(), c.M[:-1].copy()
+            else:
+                g, N, M = c.grid, c.N.copy(), c.M.copy()
+            mb = c.molecular_bins
+            mol0, grain0 = c.M[:mb].copy(), float(np.sum(c.M[mb:])) + c.overflow_M
+            over_N, over_M = 0.0, 0.0                       # grown past g's top this substep
+            deposit = opt.top_deposit and not c.grid.overflow   # into the top bin at once (gsd_top_deposit)
+            jump = 0.0                                      # spikes carried below the grid (RAMSES gsd_jump_m)
+            state = None if pre is None else pre.states[k]
+            if opt.processes & {"shattering", "coagulation"}:
+                r = collide(g, N, M, _collisions(c, inputs, opt, state), dt, errmax=opt.errmax, method=c.method)
+                N, M = r["N"], r["M"]
+                if deposit:
+                    N, M = _top_deposit(g, N, M, r["overflow_N"], r["overflow_M"])
+                else:
+                    over_N, over_M = over_N + r["overflow_N"], over_M + r["overflow_M"]
+                _to_gas(gas, d_st, c, r["sink_M"], inputs)
+            expl = None if pre is None else pre.explosion[k]
+            law_on = isinstance(expl, DisruptionSamples)
+            if law_on:
+                if "explosion" in opt.processes and expl.has(_CATASTROPHIC):
+                    N, M, to_gas = _explode(c, g, N, M, expl, dt, opt)
+                    _to_gas(gas, d_st, c, to_gas, inputs)
+            elif "explosion" in opt.processes and expl is not None and np.any(expl[1] > 0.0):
+                N, M, to_gas = _explode(c, g, N, M, expl, dt, opt)
+                _to_gas(gas, d_st, c, to_gas, inputs)
+            adots = []
+            if "sputtering" in opt.processes and c.sputtering is not None:
+                adots.append(c.erosion(inputs.T, inputs.n_H, inputs.elements))
+            emitting = law_on and "emission" in opt.processes and expl.has(_EMISSION)
+            if emitting:
+                adots.append(_emission_speed(expl))
+            if adots:                                       # one remap for both erosions
+                adot = adots[0] if len(adots) == 1 else (lambda a, f=adots[0], h=adots[1]: f(a) + h(a))
+                if emitting:
+                    N, M, dM, jp = sputter(g, N, M, adot, dt, table_points=EMISSION_TABLE_POINTS, method=c.method,
+                                           walk=True, with_jump=True, jump_skip=mb)
+                else:
+                    N, M, dM, jp = sputter(g, N, M, adot, dt, method=c.method, with_jump=True, jump_skip=mb)
+                jump += jp
+                _to_gas(gas, d_st, c, dM, inputs)
+            work.append([g, N, M, mb, mol0, grain0, over_N, over_M, deposit, jump, state, passive, None])
+
+        # Pass 2: simultaneous multi-chain exchange (REV-P6) with single CO subtraction (CODE D12)
+        if "accretion" in opt.processes:
+            ex_idx = [k for k, c in enumerate(compositions) if c.exchanges]
+            if ex_idx:
+                from .exchange import available_gas, multi_chain_exchange
+
+                avail_all = available_gas(gas, opt.growth, inputs.n_H, inputs.n_CO)
+                ex_chains = []
+                stages_all = {}
+                exchanged_els = set()
+                for k in ex_idx:
+                    c = compositions[k]
+                    g, N, M, _mb, _mol0, _g0, _oN, _oM, _dep, _jp, state, _pas, _key = work[k]
+                    gas_unchanged = all(
+                        np.isclose(gas[e], inputs.gas[e], rtol=1e-12, atol=0.0)
+                        for e in c.atoms_per_gram()
+                    )
+                    pop, key, per_gram, shares_k = _prepare_exchange(
+                        c, g, N, M, inputs, pre, k, state, opt.growth, avail_all,
+                        use_pre_key=gas_unchanged,
+                    )
+                    for e in per_gram:
+                        exchanged_els.add(e)
+                        if e not in stages_all:
+                            stages_all[e] = inputs.stage_fractions(e)
+                    ex_chains.append((pop, key, per_gram, shares_k))
+                res_list, gas_new, d_st_ex = multi_chain_exchange(ex_chains, avail_all, stages_all, inputs.T, dt)
+                for e in exchanged_els:                     # the free gas changed; what is in CO did not
+                    gas[e] = (gas[e] - avail_all[e]) + gas_new[e]
+                for e, dst_e in d_st_ex.items():
+                    d_st[e] = d_st.get(e, 0.0) + dst_e
+                for k, (pop, *_), res in zip(ex_idx, ex_chains, res_list):
+                    w_k = work[k]
+                    g, N, M, mb = w_k[0], w_k[1], w_k[2], w_k[3]
+                    deposit = w_k[8]
+                    N = np.concatenate([N[:mb], pop.N])
+                    M = np.concatenate([M[:mb], pop.M])
+                    if deposit:
+                        N, M = _top_deposit(g, N, M, pop.overflow_N, pop.overflow_M)
+                    else:
+                        w_k[6] += pop.overflow_N
+                        w_k[7] += pop.overflow_M
+                    w_k[1], w_k[2] = N, M
+                    w_k[9] += res.jump
+                    w_k[12] = res.key
+
+        # Pass 3: commit updated states and compute bookkeeping (duu, overflow shares)
+        for k, c in enumerate(compositions):
+            g, N, M, mb, mol0, grain0, over_N, over_M, _dep, jump, _st, passive, key = work[k]
+            keys.append(key)
+            if passive:                                     # the passive overflow bin takes what grew past g
+                c.N, c.M = np.append(N, c.N[-1] + over_N), np.append(M, c.M[-1] + over_M)
+            else:
+                c.N, c.M = N, M
+                c.overflow_M += over_M
+            floor = X_TRACE * min(before[e] / pg for e, pg in c.atoms_per_gram().items()) + 1e-60
+            grain1 = float(np.sum(c.M[mb:])) + c.overflow_M
+            # without the spikes' jumps, as RAMSES (gsd_chain_duu, the elements' term below; merged audit CODE B1)
+            duu = max(duu, abs(grain1 - grain0 + jump) / (grain0 + floor))
+            for e, pg in c.atoms_per_gram().items():
+                jump_el[e] = jump_el.get(e, 0.0) + jump * pg
+            if mb:
+                duu = max(duu, float(np.max(np.abs(c.M[:mb] - mol0) / (mol0 + floor))))
+            share = float(c.M[-1] / c.M.sum()) if c.grid.overflow and c.M.sum() > 0 else 0.0
+            shares.append(share)
+            if share > opt.overflow_warn:
+                msg = f"composition {k} ({c.key}): the overflow bin holds {100 * share:.2f} % of the mass"
+                if opt.strict:
+                    raise RuntimeError(msg)
+                warnings.warn(msg, stacklevel=2)
+    except StepRejected:
+        for c, (N0, M0_, o0) in zip(compositions, snapshot):
+            c.N, c.M, c.overflow_M = N0, M0_, o0
+        raise
+    for e, v in gas.items():
+        duu = max(duu, abs(v - jump_el.get(e, 0.0) - inputs.gas.get(e, 0.0)) / max(inputs.gas.get(e, 0.0), 1e-300))
+    after = _element_totals(compositions, gas)
+    cons = {e: (after[e] - before[e]) / before[e] if before[e] > 0 else 0.0 for e in before}
+    return UpdateResult(gas, duu, cons, shares, d_st, keys)
+
+
+def _top_deposit(g, N, M, oN, oM):
+    """What grew past the top of grid g (oN [cm^-3], oM [g cm^-3]) into its top bin, as RAMSES's gsd_top_deposit:
+    N_top, M_top += oN, oM, then N_top raised to M_top over the top edge if the bin's mean mass would pass it (the
+    mass exact, the number labelled); nothing without mass (merged audit CODE C1)."""
+    if not oM > 0.0:
+        return N, M
+    N, M = np.array(N, float), np.array(M, float)
+    N[-1] += oN
+    M[-1] += oM
+    N[-1] = max(N[-1], M[-1] / g.m_edges[-1])
+    return N, M
+
+
+def _to_gas(gas, d_st, c, dM, inputs):
+    """Mass dM [g cm^-3] returned to the gas: every element of the composition's formula, into its ion stages in the
+    existing fractions (as RAMSES returns sputtered mass; labelled)."""
+    for e, pg in c.atoms_per_gram().items():
+        n = dM * pg
+        gas[e] += n
+        d_st[e] = d_st.get(e, 0.0) + n * inputs.stage_fractions(e)
+
+
+def _prepare_exchange(c, g, N, M, inputs, pre, k, state, gopt, avail_all, use_pre_key: bool = True):
+    """Build ``(pop, key, per_gram, shares)`` for one composition's grain-bin exchange."""
+    from .closures import area_node, pieces, radius_moments
+    from .exchange import CellLaw, Population, gd89_shares
+
+    mb, nb = c.molecular_bins, g.n_bins
+    gg = MassGrid(g.m_edges[mb:], g.rho)
+    Ng, Mg = N[mb:], M[mb:]
+    t_d = None if pre is None or k >= len(pre.t_dust) or pre.t_dust[k] is None else pre.t_dust[k][mb:nb]
+    T_d = np.full(gg.n_bins, float(inputs.T_d)) if t_d is None else np.asarray(t_d, float).copy()
+    per_gram = c.atoms_per_gram()
+    avail = {e: avail_all[e] for e in per_gram}
+    stages = {e: inputs.stage_fractions(e) for e in per_gram}
+    if pre is not None and k < len(pre.focus):
+        focus = pre.focus[k]
+    else:
+        focus = None if state is None else _coulomb_factors(c, state, inputs)
+    a_nodes, D = (None, None) if focus is None else (focus[0][mb:nb], focus[1][mb:nb])
+    if gopt.law == "gd89":
+        model = c.sublimation if c.sublimation is not None else c.grain.sublimation_model("GD89")
+        if not np.isclose(model.density_gcm3, g.rho, rtol=1e-6):
+            raise ValueError(f"the sublimation model's density ({model.density_gcm3} g/cm3) differs from the "
+                             f"grid's ({g.rho} g/cm3)")
+        key = model.key_species
+        x_n = float(stages[key][0])
+        ion = None
+        if D is not None and x_n < 1.0:
+            la, lf = np.log(a_nodes), np.log(np.maximum(D[:, 1], 1e-300))
+            ion = lambda a: np.exp(np.interp(np.log(np.maximum(np.asarray(a, float), 1e-30)), la, lf))  # noqa: E731
+        pop = Population(model, gg, Ng.copy(), Mg.copy(), T_d, nucleation=False, method=c.method,
+                         neutral_fraction=x_n, ion_focusing=ion,
+                         per_gram=per_gram[key])
+        area = radius_moments(pieces(gg, Ng, Mg, c.method), 2)
+        alpha = model.condensation_alpha(T_d)
+        shares = {e: gd89_shares(stages[e], area, alpha, None if D is None else D[:, 1]) for e in per_gram}
+    else:
+        if c.grain is None or c.grain.growth is None:
+            raise ValueError(f"the growth law {gopt.law!r} needs the composition's material record "
+                             "(Composition.grain = materials.get_material(...))")
+        area = radius_moments(pieces(gg, Ng, Mg, c.method), 2)
+        if a_nodes is None:
+            a_nodes = area_node(gg, Ng, Mg, c.method)[0]
+        if pre is not None and k < len(pre.f_bare) and pre.f_bare[k] is not None:
+            f_bare = pre.f_bare[k][mb:nb]
+        else:
+            f_bare = bare_fraction(c, inputs, T_d)
+        key_override = None
+        if use_pre_key and pre is not None and k < len(pre.keys) and pre.keys[k] is not None:
+            key_override = pre.keys[k]
+        law = CellLaw(c.grain, gg, gopt, inputs.T, T_d, avail, stages, area, a_nodes, D=D, f_bare=f_bare,
+                      key=key_override)
+        pop = Population(law.vapour, gg, Ng.copy(), Mg.copy(), T_d, nucleation=False, method=c.method, law=law)
+        key = law.key
+        shares = {e: law.shares(e) for e in per_gram}
+    return pop, key, per_gram, shares
+
+
+def _exchange(c, g, N, M, inputs, pre, k, state, dt, gopt, gas):
+    """Single-composition exchange helper (kept for backwards compatibility)."""
+    from .exchange import available_gas, chain_exchange
+
+    per_gram = c.atoms_per_gram()
+    avail = available_gas({e: gas[e] for e in per_gram}, gopt, inputs.n_H, inputs.n_CO)
+    stages = {e: inputs.stage_fractions(e) for e in per_gram}
+    pop, key, per_gram, shares = _prepare_exchange(c, g, N, M, inputs, pre, k, state, gopt, avail)
+    return pop, chain_exchange(pop, key, per_gram, shares, avail, stages, inputs.T, dt), avail
+
+
+def _overflow_active(c, gate):
+    """True if the composition's overflow bin holds more than ``gate`` of its mass."""
+    tot = float(np.sum(c.M))
+    return tot > 0.0 and c.M[-1] > gate * tot
+
+
+def _collisions(c, inputs, opt, state):
+    """The composition's collision model for the cell's conditions. It is kept while they do not change: its pair
+    table is built once per condition, as RAMSES's tables are. A new precool charge state makes a new one."""
+    from .shattering import GrainCollisions
+    from .velocities import RelativeVelocity
+
+    key = (inputs.T, inputs.n_H, inputs.v_turb, inputs.L, inputs.rho_gas, inputs.mu_gas, inputs.x_ion, id(state),
+           opt.processes, opt.n_speed, opt.table_ppd, opt.alpha_frag)
+    if c._collision_key != key:
+        rv = RelativeVelocity(T=inputs.T, n_H=inputs.n_H, mu=1.4, v_turb=inputs.v_turb, L=inputs.L,
+                              charges=None if state is None else state.charge_points, rho_gas=inputs.rho_gas,
+                              mu_particle=inputs.mu_gas, x_ion=inputs.x_ion)
+        c._collision_model = GrainCollisions(
+            c.material, rv, law="KT10", alpha_f=opt.alpha_frag, coagulation="coagulation" in opt.processes,
+            v_shat=None if "shattering" in opt.processes else 1e30,
+            a_frag_min=float(c.grid.a_edges[0] if c.a_frag_min is None else c.a_frag_min), collector="remove",
+            n_speed=opt.n_speed, table_ppd=opt.table_ppd, threads=opt.threads, pair_rule=c.pair_rule)
+        c._collision_key = key
+    return c._collision_model
+
+
+def _balanced_temperature(c, inputs, parts, w, a_star, heat, cool):
+    """T_d per bin with the grains' energy terms (``precool(grain_energy=True)``): per gram of bin i, (Lambda_i -
+    Gamma_i)/M_i and the collisional heating of its area pi w_i a*_i^2, besides the absorbed power."""
+    M = np.asarray(c.M, float)
+    area = np.pi * w * a_star ** 2
+    extra = np.where(M > 0, (np.asarray(cool) - np.asarray(heat)) / np.where(M > 0, M, 1.0), 0.0)
+
+    def heating(i, T):
+        h = extra[i]
+        if c.collisional_heating is not None and M[i] > 0:
+            h += float(c.collisional_heating(inputs, float(area[i]), float(T))) / M[i]
+        return h
+
+    return c.optics.dust_temperature(parts["s"], parts["power"], parts["gap"], heating=heating, T_cmb=inputs.T_cmb)
+
+
+def _optics(c, inputs):
+    """(T_d per bin [K], the group absorption kappa_g [cm^-1] per group, the covalent bins' band gaps [eV] or None)
+    of a composition with optics (``_optics_parts``)."""
+    p = _optics_parts(c, inputs)
+    return p["t_d"], p["kappa"], p["gap"]
+
+
+def _optics_parts(c, inputs):
+    """A composition's optics in the cell: the in-bin states s, the absorbed power per gram, T_d per bin [K], the group
+    absorption kappa_g [cm^-1] per group, the covalent bins' band gaps [eV] or None.
+
+    Each covalent bin's band gap is the equilibrium of its hydrogen (``hydrogen.equilibrium_gap``): k_UV is Y_CH
+    times the 6.8-13.6 eV photons it absorbs per C atom at each band-gap node, and k_H comes from n(H I) and T. Then
+    the absorbed power at those gaps gives the temperature that radiates it."""
+    from .hydrogen import Y_CH, equilibrium_gap, k_h
+    from .optics import state_s
+
+    po = c.optics
+    s = state_s(c.grid, c.N, c.M)
+    gap = None
+    if po.gap is not None:
+        if c.hydrogen is None or len(c.hydrogen) != po.gap_bins.size:
+            raise ValueError("a composition with covalent bins needs their BinHydrogen (Composition.hydrogen)")
+        # (F22: a cell without photons has no UV, so no photo-dehydrogenation)
+        uv = po.uv_photons(s, None if inputs.photon_free else inputs.photons, inputs.G0_bg,
+                           inputs.c_photons) * _M_CARBON   # photons per C per s
+        kh = k_h(inputs.n_H if inputs.n_HI is None else inputs.n_HI, inputs.T)
+        gap = np.array([equilibrium_gap(bh, Y_CH * np.interp(bh.e_grid, po.gap_nodes, uv[j]), kh)[1]
+                        for j, bh in enumerate(c.hydrogen)])
+    kg, power, _ = po.absorption(s, inputs.photons, inputs.G0_bg, gap, inputs.c_photons)
+    return dict(s=s, power=power, gap=gap, t_d=po.dust_temperature(s, power, gap, T_cmb=inputs.T_cmb), kappa=c.M @ kg)
+
+
+_M_CARBON = 12.011 * 1.66053906660e-24
+
+
+#: the disruption law's channels (``disruption``): the catastrophic ones (the explosion's sink) and the emission
+_CATASTROPHIC = ("th", "f")
+_EMISSION = ("em",)
+#: the explosion cascade (``_explode``): stop once the fresh fragments landing in bins where they explode (k dt > 1)
+#: carry less than this share of the substep's exploded mass, or after CASCADE_MAX generations
+CASCADE_TOL = 1e-8
+CASCADE_MAX = 100
+#: the remap's velocity table with the field emission (``sputtering.sputter``'s table_points; 2000 without it): its
+#: rate is a sawtooth in a, one tooth per step of Z_top (0.1 % wide in a at Z_top ~ 500), which 2000 points over the
+#: table's 5.6 decades alias by up to 7 % in a bin's mass (graphite, 1e7 K); 20000 keep it within 0.14 % of 2e5 points.
+#: The characteristics are walked cell by cell (``sputter(walk=True)``, as RAMSES's gsd_advance): the rate spans hundreds
+#: of decades (a sample without a rate gives 1e-300, a subnormal velocity), where the tabled advance's cumulative
+#: crossing times overflow and lose the fast cells' times against the slow ones' (CALIMA_GSD_dev
+#: studies/disruption_law_b_20261209, RAMSES L2 op 33: whole bins emptied)
+EMISSION_TABLE_POINTS = 20000
+
+
+def _explode(c, g, N, M, expl, dt, opt):
+    """Coulomb explosion over dt, a sink per moment (``sinks.sink_per_moment``). With the disruption law
+    (``DisruptionSamples``) the rate is k(a) = k_{Z_top(a)+1}(a) where the channel at a is catastrophic ('th', 'f'),
+    zero where it is emission ('em', ``_emission_speed``) (``DisruptionSamples.rate``); with ``Composition.s_max`` the
+    rate between the samples is taken log-linear in a, and constant beyond the first and last (labelled). It is zero on
+    the molecular bins (``Composition.molecular_bins``). Returns (N, M, mass to the gas).
+
+    With ``Options.explosion_route`` 'fragments', each bin's exploded mass becomes a^-alpha fragments from
+    ``a_frag_min`` up to the radius of half the exploded grains' mean mass (labelled); fragments below the grid go to
+    the gas. With 'gas', all of it goes to the gas.
+
+    With ``Options.explosion_cascade`` the fragments that land in bins where they explode (their own mass-weighted
+    k dt > 1) are sunk again with the same rates over the same dt, and their fragments in turn, until those carry less
+    than ``CASCADE_TOL`` of the substep's exploded mass (CALIMA_GSD_dev studies/code_review_20261209 P4: otherwise the
+    cascade moves one generation per substep, and its transient depends on dt). Where no fragment lands on an
+    exploding grain the result is the single pass's, bit for bit."""
+    from .sinks import sink_per_moment
+
+    if opt.explosion_route not in ("fragments", "gas"):
+        raise ValueError("explosion_route must be 'fragments' or 'gas'")
+    if isinstance(expl, DisruptionSamples):
+        def k_of_a(a):
+            return expl.rate(a, _CATASTROPHIC)
+    else:
+        la, lk = np.log(expl[0]), np.log(np.maximum(expl[1], 1e-300))
+
+        def k_of_a(a):
+            return np.exp(np.interp(np.log(a), la, lk))
+    active = np.arange(g.n_bins) >= c.molecular_bins
+    N, M, dN, dM = sink_per_moment(g, N, M, k_of_a, dt, c.method, active=active)
+    # At k dt ~ 1e-16 or less the surviving number fraction rounds to 1 while the mass fraction does not: mass removed
+    # without number, a round-off artefact. It stays in its bin (exact conservation, no 0/0 below).
+    lone = (dM > 0.0) & (dN <= 0.0)
+    M, dM = np.where(lone, M + dM, M), np.where(lone, 0.0, dM)
+    if opt.explosion_route == "gas":
+        return N, M, float(dM.sum())
+    a_lo = float(g.a_edges[0] if c.a_frag_min is None else c.a_frag_min)
+    parts, to_gas = _fragments(g, dN, dM, a_lo, opt.alpha_frag)
+    if opt.explosion_cascade:
+        total = float(dM.sum())
+        for _ in range(CASCADE_MAX):
+            if not parts:
+                break
+            fN, fM = np.sum([p[0] for p in parts], axis=0), np.sum([p[1] for p in parts], axis=0)
+            sN, sM, xN, xM = sink_per_moment(g, fN, fM, k_of_a, dt, c.method, active=active)
+            hot = active & (fM > 0.0) & (sM < math.exp(-1.0) * fM)
+            if float(fM[hot].sum()) <= CASCADE_TOL * total:
+                break
+            # the fragments of the other bins and the survivors of the hot ones stay; the rest explode again
+            N, M = N + np.where(hot, sN, fN), M + np.where(hot, sM, fM)
+            xN, xM = np.where(hot, xN, 0.0), np.where(hot, xM, 0.0)
+            lone = (xM > 0.0) & (xN <= 0.0)
+            M, xM = np.where(lone, M + xM, M), np.where(lone, 0.0, xM)
+            parts, gas_part = _fragments(g, xN, xM, a_lo, opt.alpha_frag)
+            to_gas += gas_part
+    for fN, fM in parts:
+        N, M = N + fN, M + fM
+    return N, M, to_gas
+
+
+def _fragments(g, dN, dM, a_lo, alpha):
+    """The fragments of the grains exploded in each bin (dN, dM): a list of the bins' (dN, dM) shares of each bin's
+    a^-alpha fragments (``sinks.deposit_power_law``) from a_lo to the radius of half the exploded grains' mean mass, and
+    the mass below and above the grid (to the gas)."""
+    from .sinks import deposit_power_law
+
+    parts, to_gas = [], 0.0
+    for i in np.flatnonzero(dM > 0.0):
+        m_bar = min(max(dM[i] / dN[i], g.m_edges[i]), g.m_edges[i + 1])     # the exploded grains' mean mass
+        a_hi = float(g.radius(0.5 * m_bar))
+        if a_hi <= a_lo:
+            to_gas += float(dM[i])
+            continue
+        fN, fM, below, above = deposit_power_law(g, float(dM[i]), a_lo, a_hi, alpha)
+        parts.append((fN, fM))
+        to_gas += below + above
+    return parts, to_gas
+
+
+def _emission_speed(expl):
+    """da/dt(a) [cm s^-1] of ion field emission (``DisruptionSamples``): -nu_em m_atom R(a) / (4 pi a^2 rho) with
+    R(a) = k_{Z_top(a)+1}(a) where the channel at a is 'em' (``disruption.DisruptionLaw.emission_speed``). The
+    chain is reflecting at Z_top there, so R is the rate of steps past the top, each shedding nu_em atoms as ions;
+    grains keep their number and shrink, an erosion like sputtering's (CALIMA_GSD_dev
+    studies/disruption_law_20261208 sec. 2)."""
+    def adot(a):
+        return expl.law.emission_speed(a, expl.rate(a, _EMISSION), expl.rho)
+    return adot
+
+
+def _element_totals(compositions, gas):
+    tot = {e: float(v) for e, v in gas.items()}
+    for c in compositions:
+        for e, pg in c.atoms_per_gram().items():
+            tot[e] = tot.get(e, 0.0) + (float(np.sum(c.M)) + c.overflow_M) * pg
+    return tot
