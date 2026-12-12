@@ -376,6 +376,24 @@ def test_cold_coulomb_limit_gives_the_dft_and_laboratory_anchors():
     assert [im.coulomb_limit(n) for n in (10, 12, 14, 16, 24, 60)] == [2, 2, 2, 3, 4, 12]
 
 
+def test_the_coulomb_limit_is_the_seam_law_and_holm11_s_rule_on_request():
+    """Above N_C ~ 100 the field-emission limit of ``disruption.PAH`` binds (DESIGN of studies/disruption_law_20261208:
+    C110 20, C150 24, C216 29, C400 40), up to three below Holm+11's 6.30/2.88 sqrt(N_C) rule to N_C ~ 2000, above it
+    beyond, where the bulk field term (E_inf a^2, ~N_C^2/3) outgrows sqrt(N_C); ``disruption.HOLM11`` gives that rule
+    exactly at every N_C."""
+    from pycalima.models.dust_charge import disruption
+
+    assert [im.coulomb_limit(n) for n in (100, 110, 150, 216, 400)] == [19, 20, 24, 29, 40]
+    assert [im.coulomb_channel(n) for n in (60, 100, 110, 400)] == ["th", "em", "em", "em"]
+    n = np.arange(1, 5001)
+    old = np.minimum(np.floor(0.2 * n), np.ceil(6.30 / 2.88 * np.sqrt(n)) - 1.0).astype(int)
+    assert [im.coulomb_limit(int(k), disruption.HOLM11) for k in n] == old.tolist()
+    new = np.array([im.coulomb_limit(int(k)) for k in n])
+    small, large = n <= 2000, n >= 2200
+    assert np.all(new[small] <= old[small]) and np.all(old - new <= 3) and np.all(new[large] >= old[large])
+    assert np.all(np.diff(new) >= 0)
+
+
 def test_multifragmentation_energy_is_chabot_fig7_and_falls_with_charge():
     assert np.isinf(im.multifragmentation_energy(60, 2)) and np.isinf(im.multifragmentation_energy(54, 2))
     assert im.multifragmentation_energy(60, 3) == pytest.approx(105.0) and im.multifragmentation_energy(60, 5) == pytest.approx(60.0)

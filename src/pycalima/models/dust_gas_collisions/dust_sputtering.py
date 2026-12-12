@@ -319,8 +319,9 @@ def sputtering_yield(dust_radius,surface_energy,Kparam,rho_dust,
         return 0.0
         
     if do_size_correction:
-        # 2. Compute the ion penetration depth
-        rp = compute_penetration_depth(ion_energy*eV2erg,ion_atomic_number*au2cgs_m,rho_dust,ion_atomic_number,dust_atomic_number,
+        # 2. Compute the ion penetration depth (the ion's mass is its atomic mass: until 2026-12-11 the atomic number
+        #    times the amu was passed, merged audit CODE A1; fixed on pyCALIMA feature/gsd only)
+        rp = compute_penetration_depth(ion_energy*eV2erg,ion_atomic_mass*au2cgs_m,rho_dust,ion_atomic_number,dust_atomic_number,
                                         dust_atomic_mass*au2cgs_m)
         # 3. Compute the size-dependent correction
         x = dust_radius / (0.7 * rp)

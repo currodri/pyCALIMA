@@ -23,6 +23,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.gsd_quick
+
 FIXTURE = Path(__file__).resolve().parent / "data" / "rtgroup_parity_lg5.npz"
 CONFIGS = {"c90wdb": {}, "c90lg": {"lattice": True}}
 M_HION, M_HEION = 1.67262192e-24, 6.6446573e-24

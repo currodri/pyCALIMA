@@ -1001,9 +1001,9 @@ def ladder_step(mol, computed=None):
     return float(computed)
 
 
-def extend_ladder(mol):
-    """``mol`` with its charges up to the cold Coulomb limit floor(0.2 N_C) (``impact.coulomb_limit``;
-    ``Params.charge_ladder = "cold_limit"``); ``mol`` itself if it reaches it already.
+def extend_ladder(mol, law=None):
+    """``mol`` with its charges up to its top charge (``impact.coulomb_limit`` with the disruption law ``law``, default
+    ``Params.disruption``'s; ``Params.charge_ladder = "cold_limit"``); ``mol`` itself if it reaches it already.
 
     - **Thresholds** continue the last computed step, as for a charged conductor (each charge adds e^2/C), and as
       ``top_threshold`` assumed: they reproduce PAHdb's +2 -> +3 of C54H18 and C96H24 to 0.07 eV, and with the
@@ -1018,7 +1018,7 @@ def extend_ladder(mol):
     """
     from pycalima.pahchem import impact
 
-    z_top, top = impact.coulomb_limit(mol.nc), max(mol.charges)
+    z_top, top = impact.coulomb_limit(mol.nc, law), max(mol.charges)
     if z_top <= top:
         return mol
     if top < 1:
@@ -2692,7 +2692,8 @@ class Population:
         # the calibrated thresholds and the ladder to the cold limit, on copies (``calibrate_thresholds``,
         # ``extend_ladder``); the caller's molecules map to them (``_own``)
         own = calibrate_thresholds(given, params)
-        self.library = [extend_ladder(m) for m in own] if params.charge_ladder == "cold_limit" else own
+        self.library = ([extend_ladder(m, params.disruption) for m in own] if params.charge_ladder == "cold_limit"
+                        else own)
         self.windows, self.p = dict(windows_um), params
         # True: N_H0 ... N_H0-3 emit in proportion to the hydrogenation chain (``emission_weights``); False: the
         # intact molecule alone, as before 2026-10-25 (its callers then filter on ``intact_fractions``)
@@ -3669,7 +3670,7 @@ class Population:
         """f[s, slot]: the charge fractions of every molecule over ``self.zs`` (0 for the states its field cannot reach,
         ``_live``). With ``Params.fission`` the protons hot ions emit are down-steps too (``_proton_down``); their rates
         depend on the hydrogenation, which depends on the charge, so the two are iterated to FISSION_TOL (raises past
-        FISSION_ITER_MAX; ``_anderson``). Past a barrier-limited top (``_routed``) the H-bearing share 1 - f(N_H = 0) lands
+        FISSION_ITER_MAX; ``_anderson``). Past an emission-limited top (``_routed``) the H-bearing share 1 - f(N_H = 0) lands
         on the top, which also couples the two. The last CHAIN_MEMO environments are kept."""
         if env in self._charges:
             return self._charges[env]
@@ -3765,14 +3766,17 @@ class Population:
         return up
 
     def _routed(self):
-        """routed[s]: an ionisation past the molecule's top is a proton emission, not a Coulomb explosion (pahchem audit
-        A2, the user's choice of 2026-11-05). With ``Params.fission`` where the top is the barrier limit of
-        ``impact.coulomb_limit``, below floor(0.2 N_C) (N_C >~ 115: C150 +26, C216 +32): the next charge has no barrier and
-        emits a proton at once, so the molecule returns to the top with an H less. A bare skeleton has none to emit, and
-        explodes."""
+        """routed[s]: an ionisation past the molecule's top emits an ion, not a Coulomb explosion (pahchem audit A2, the
+        user's choice of 2026-11-05). With ``Params.fission`` where the top is the emission limit of the disruption law
+        (``impact.coulomb_channel`` "em", which lies strictly below floor(0.2 N_C): N_C >= 100 by default, C110 +20,
+        C150 +24, C216 +29): the next charge emits at once, so the molecule returns to the top with one atom less. While
+        it holds H that is a proton; the bare skeleton emits a C+ (the user's choice of 2026-12-09, as the grains' ion
+        field emission; before it, the bare skeleton exploded) and leaves the library one carbon smaller, a sequential
+        loss ("Cp", "Cp_atoms" of ``destruction_rates``)."""
         if not self.p.fission:
             return np.zeros(len(self.library), dtype=bool)
-        return np.array([max(m.charges) == impact.coulomb_limit(m.nc) < np.floor(impact.COLD_CHARGE_PER_C * m.nc)
+        law = self.p.disruption
+        return np.array([max(m.charges) == impact.coulomb_limit(m.nc, law) and impact.coulomb_channel(m.nc, law) == "em"
                          for m in self.library])
 
     def _past_top(self, env, up):
@@ -3986,8 +3990,10 @@ class Population:
           minus those captured (in steady state it equals the protons emitted, ``proton_source``, minus the ion-driven
           up-flux: PAHs pass the ions' charge to electrons, and theirs to protons);
         - ``proton_source`` [s^-1]: protons hot ions emit (``Params.fission``; ``_proton_down`` at ``f``, and past a
-          barrier-limited top, ``_routed``), an H+ source; ``electron_overflow`` [s^-1]: the electrons freed by the steps
-          past the top that the chain does not follow (the explosions; ionisation events before 2026-11-05);
+          emission-limited top, ``_routed``), an H+ source; ``carbon_ion_source`` [s^-1]: the C+ the bare skeletons emit past
+          an emission-limited top (``_routed``); ``electron_overflow`` [s^-1]: the electrons freed by the steps past the
+          top that the chain does not follow (the explosions and the bare skeletons' C+ emissions; ionisation events
+          before 2026-11-05);
         - ``gamma_pe``, ``lambda_rec`` [erg s^-1]: photoelectric heating and recombination cooling;
         - ``lambda_coll`` [erg s^-1]: in hot gas (``Params.hot_gas``) the collisional cooling, what the thermal electrons'
           and ions' passages take from the gas: the heat they leave in the molecule (``_hot_rates`` power) and the
@@ -4027,12 +4033,14 @@ class Population:
         gamma = self.photoelectric_heating(env)[0]
         lam = self.recombination_cooling(env)[0]
         protons = (f * self._proton_down(env, f)).sum(axis=1) if self.p.fission else np.zeros(len(self.library))
-        # the steps past the top: the H-bearing share of a barrier-limited top's lands on it (``_routed``), freeing its
+        # the steps past the top: the H-bearing share of an emission-limited top's lands on it (``_routed``), freeing its
         # electrons and emitting its charges past the top as protons; the rest leave the chain (chain_overflow)
         routed = self._routed()
         stay = np.where(routed, 1.0 - self._bare_share(env), 0.0) if routed.any() else np.zeros(len(self.library))
         freed = (f * self._past_top(env, env.g0 * k_up)[2]).sum(axis=1)
-        protons = protons + stay * (f * self._past_top(env, self._single_up(env))[1]).sum(axis=1)
+        past = (f * self._past_top(env, self._single_up(env))[1]).sum(axis=1)
+        protons = protons + stay * past
+        cplus = np.where(routed, 1.0 - stay, 0.0) * past          # the bare skeleton's C+, one per charge past the top
         lam_coll = np.zeros(len(self.library))
         hot = self._hot_rates(env)
         if hot is not None:
@@ -4050,7 +4058,7 @@ class Population:
         return {"alpha_mn": alpha_mn, "alpha_ct": alpha_ct, "alpha_ct_cations": alpha_cat, "proton_source": float(x @ protons),
                 "carbon_accretion": 0.4 * alpha_ct.get("C+", 0.0),
                 "electron_source": float(x @ ((f * photo_up).sum(axis=1) - (f * capture).sum(axis=1) + stay * freed)),
-                "electron_overflow": float(x @ ((1.0 - stay) * freed)),
+                "electron_overflow": float(x @ ((1.0 - stay) * freed)), "carbon_ion_source": float(x @ cplus),
                 "gamma_pe": float(x @ gamma), "lambda_rec": float(x @ lam), "lambda_coll": float(x @ lam_coll), "f": f}
 
     # -- the bare skeleton and destruction ---------------------------------------------------------------------------
@@ -4115,10 +4123,12 @@ class Population:
     def destruction_rates(self, env):
         """Per molecule at ``env`` [s^-1]: {"fold", "C", "C2", "C3", ...: the bare skeleton's destruction events (its
         share f(N_H = 0) of the chain, photon-driven from ``_bare_stack`` and after the deposits the tables do not hold,
-        ``bare_event_yields``), "C2H2" (``loss_rates``), "explosions" (``chain_overflow``), "cr_beyond" (``cr_beyond``),
-        "hot_beyond" (``hot_beyond``), "knockout" (thermal ions' C knock-outs, ``_hot_rates``; one C each),
-        "events": their sum, the rate at which the molecule leaves the library, and "carbon": the C atoms lost per second
-        (a whole molecule for an explosion or a passage beyond)}. The chain is quasi-static: these are slow leaks from its
+        ``bare_event_yields``), "C2H2" (``loss_rates``), "explosions" (``chain_overflow`` past a thermodynamic or fracture
+        top), "Cp" (``chain_overflow`` past an emission-limited top, ``_routed``: the bare skeleton's C+ emissions) and
+        "Cp_atoms" (the C+ ions they emit, one per charge past the top), "cr_beyond" (``cr_beyond``), "hot_beyond"
+        (``hot_beyond``), "knockout" (thermal ions' C knock-outs, ``_hot_rates``; one C each), "events": their sum (not
+        "Cp_atoms"), the rate at which the molecule leaves the library, and "carbon": the C atoms lost per second (a whole
+        molecule for an explosion or a passage beyond)}. The chain is quasi-static: these are slow leaks from its
         steady state. With ``Params.hydrogen_chain = "joint"``: the sums of ``joint_state_observables``' weights over the
         joint steady state (the bare skeleton's own charge shares f(Z, N_H = 0), each deposit in its source state's share)."""
         if self._joint_on():
@@ -4146,15 +4156,21 @@ class Population:
                 pe = float(W[idx] @ p) if W is not None else float(p[idx])
                 out.setdefault(c, np.zeros(len(self.library)))[s] += rate * p0[s] * pe
         out["C2H2"] = self.loss_rates(env)["C2H2"]
-        out["explosions"] = self.chain_overflow(env)
+        boom, routed = self.chain_overflow(env), self._routed()
+        out["explosions"] = np.where(routed, 0.0, boom)
+        out["Cp"] = np.where(routed, boom, 0.0)            # past an emission-limited top, the bare skeleton's C+
         out["cr_beyond"] = self.cr_beyond(env)
         out["hot_beyond"] = self.hot_beyond(env)
         hot = self._hot_rates(env)
         out["knockout"] = (f * hot["knockout_c"]).sum(axis=1) if hot is not None else np.zeros(len(self.library))
+        # one C+ per charge carried past the top (a +j step from below can carry more than one)
+        cp_atoms = (np.where(routed, p0 * (f * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
+                    if routed.any() else np.zeros(len(self.library)))
         nc_lost = {name: n for m in self.library for name, n, *_ in bare_channels(m, self.p)}
         carbon = sum(nc_lost.get(c, 0) * v for c, v in out.items()) + 2.0 * out["C2H2"] + out["knockout"] \
-            + self.nc * (out["explosions"] + out["cr_beyond"] + out["hot_beyond"])
+            + self.nc * (out["explosions"] + out["cr_beyond"] + out["hot_beyond"]) + cp_atoms
         out["events"] = sum(out.values())
+        out["Cp_atoms"] = cp_atoms
         out["carbon"] = carbon
         return out
 
@@ -4178,10 +4194,11 @@ class Population:
     def chain_overflow(self, env):
         """Steps out of each molecule's ladder that the chain does not hold [s^-1 per molecule]: the ionisations, and the
         ions' charge transfers (counted since 2026-11-05, pahchem audit m10), that land past the top state
-        (``_past_top``). With ``Params.charge_ladder = "cold_limit"`` these are the molecule's Coulomb explosions, a
-        destruction rate: all of them, or past a barrier-limited top (``_routed``) the bare skeleton's share f(N_H = 0),
-        the H-bearing rest emitting protons instead. With "library", EUV photons above Y_UNITY_EV out of the library's top
-        charge, a truncation that is harmless where it is small against the chain's rates."""
+        (``_past_top``). With ``Params.charge_ladder = "cold_limit"`` the molecule leaves the library: all of them are
+        Coulomb explosions ("explosions" of ``destruction_rates``), or past an emission-limited top (``_routed``) only the
+        bare skeleton's share f(N_H = 0) leaves, by C+ emission ("Cp"), the H-bearing rest emitting protons and staying.
+        With "library", EUV photons above Y_UNITY_EV out of the library's top charge, a truncation that is harmless where
+        it is small against the chain's rates."""
         if self._joint_on():                     # the steps the joint network drops, over its states (_joint_build)
             return np.array([float((dropped * F).sum()) for _, F, _, dropped in self._joint_distributions(env)])
         f = self.charge_matrix(env)
@@ -4329,7 +4346,7 @@ class Population:
         dlh, dlh2, _, dlhp = self._deposit_losses(env, f) if deposit_losses is None else deposit_losses   # the deposits
         lh, lh2 = lh + dlh + dlhp, lh2 + dlh2
         k_add = np.einsum("sz,sz->s", f, self._addition_rates(env))
-        # every H-bearing state: the protons of the steps past a barrier-limited top (one H per charge past it, whatever
+        # every H-bearing state: the protons of the steps past an emission-limited top (one H per charge past it, whatever
         # N_H), and the thermal ions' H knock-outs (N_H times the rate per atom, pahchem audit m3)
         routed = self._routed()
         per_mol = (np.where(routed, (f * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
@@ -4571,17 +4588,19 @@ class Population:
         return self._arrays[key]
 
     def _joint_build(self, env):
-        """[(lo, network.PAHNetwork, dropped[slot - lo, N_H], deposits)] of every molecule at ``env``: its (Z, N_H) network
-        over its live charges (slots lo, lo + 1, ...) and N_H = 0 ... N_H0 + superh_levels, the one source of the joint
-        chain's rates (``joint_networks``, ``_joint_distributions``, ``_joint_weights``); dropped, the rate of the steps it
-        leaves out (past the top, and not landed on it), per molecule in each state; deposits, ``_joint_deposits``'.
+        """[(lo, network.PAHNetwork, dropped[slot - lo, N_H], deposits, cplus)] of every molecule at ``env``: its (Z, N_H)
+        network over its live charges (slots lo, lo + 1, ...) and N_H = 0 ... N_H0 + superh_levels, the one source of the
+        joint chain's rates (``joint_networks``, ``_joint_distributions``, ``_joint_weights``); dropped, the rate of the
+        steps it leaves out (past the top, and not landed on it), per molecule in each state; deposits,
+        ``_joint_deposits``'; cplus[slot - lo, N_H], past an emission-limited top (``_routed``, the top live), the C+ the
+        dropped steps emit per molecule in each state (one per charge past the top beyond its N_H protons), else None.
         What the processes hold (``joint_networks`` lists them by name):
 
         - **Charge steps** (dN_H = 0): those of ``charge_matrix``'s chain (photoionisation and detachment, C 1s,
           double ionisation, passages and ions' charge transfer as ``_jump_rates``; captures), the same at every N_H except
           the valence single photoionisation and detachment, scaled by ``_threshold_factors``, and the neutral's
           attachment, by ``_attachment_factors`` (each with its deposits). Steps past the top are dropped, as there,
-          or past a barrier-limited top (``_routed``) land on it with an H less per charge carried past.
+          or past an emission-limited top (``_routed``) land on it with an H less per charge carried past.
         - **H steps** per charge: the ladders' photon-driven H, H2 loss and protons (dZ = -1, dN_H = -1) of N_H0 ...
           N_H0-3, deeper states by ``_chain_rates``' mapping; the thermal ions' H knock-outs; H addition as
           ``_addition_rates`` below N_H0. Above it the super-hydrogenated states, by ``Params.superh_chemistry``: the
@@ -4729,7 +4748,9 @@ class Population:
             add("H addition", A, 0, +1)
             add("associative detachment", AD, +1, +1)
             top_live = lo + nz - 1 == max(mol.charges) - self.zmin
-            dropped = np.zeros((nz, nn))                   # the steps out of the library: its explosions
+            dropped = np.zeros((nz, nn))                   # the steps out of the library: its explosions, or its C+
+            cplus = np.zeros((nz, nn))                     # past an emission-limited top: the C+ they emit
+            nh_idx = np.arange(nn)
             for dz, rate in C.items():
                 if dz < 0:
                     add(f"electron capture (dZ {dz:+d})", np.where(iz + dz >= 0, rate, 0.0), dz, 0)
@@ -4737,7 +4758,7 @@ class Population:
                 inside = iz + dz < nz
                 add(f"ionisation (dZ {dz:+d})", np.where(inside, rate, 0.0), dz, 0)
                 dropped += np.where(inside, 0.0, rate)
-                if routed[s] and top_live:                         # past a barrier-limited top: a proton per charge
+                if routed[s] and top_live:                      # past an emission-limited top: a proton per charge
                     for past in range(1, dz + 1):                  # from slot nz - 1 + past - dz, to the top
                         a = nz - 1 + past - dz
                         if a < 0:
@@ -4748,7 +4769,10 @@ class Population:
                             add(f"ionisation (dZ {dz:+d}) past the top, {past} proton{'s' * (past > 1)} emitted", land,
                                 dz - past, -past)
                             dropped -= land
-            out.append((lo, net, np.maximum(dropped, 0.0), deposits))
+                        # the states with fewer H than charges past: N_H protons, then past - N_H C+ (they leave)
+                        short = nh_idx < past
+                        cplus[a, short] += rate[a, short] * (past - nh_idx[short])
+            out.append((lo, net, np.maximum(dropped, 0.0), deposits, cplus if routed[s] and top_live else None))
         return out
 
     def _joint_distributions(self, env):
@@ -4759,7 +4783,7 @@ class Population:
         if env in self._joints:
             return self._joints[env]
         out = []
-        for (lo, net, dropped, _), mol in zip(self._joint_build(env), self.library):
+        for (lo, net, dropped, *_), mol in zip(self._joint_build(env), self.library):
             try:
                 F = net.steady_state_closed()
             except ValueError as e:
@@ -4890,7 +4914,7 @@ class Population:
 
         - "ionisation (dZ +j)" (+j, 0), j = 1 ... (single, double, C 1s and passage steps, ions' charge transfer), and
           "electron capture (dZ -1)" (-1, 0): each less the shares its deposits move;
-        - "ionisation (dZ +j) past the top, k proton(s) emitted" (j - k, -k): past a barrier-limited top (``_routed``),
+        - "ionisation (dZ +j) past the top, k proton(s) emitted" (j - k, -k): past an emission-limited top (``_routed``),
           the landing on the top with k H less;
         - "H loss" (0, -1: photo-loss, the extra H of super-H states, hot ions' knock-outs), "H2 loss" (0, -2; 1),
           "proton loss" (-1, -1); with ``Params.superh_chemistry = "deep"`` also "photo-loss of n extra H" (0, -n),
@@ -4920,7 +4944,8 @@ class Population:
         - "h2" [s^-1]: ``hydrogenation_summary(env)["h2"]``, the H2 the network's processes release.
         - Every key of ``destruction_rates(env)`` [s^-1; "carbon" in C atoms s^-1]: the bare skeleton's channels (at
           N_H = 0: its photon-driven tables and the deposits landing on it), "C2H2" (``loss_rates``), "explosions" (the
-          network's dropped steps, ``_joint_build``), "cr_beyond", "hot_beyond", "knockout", "events" and "carbon".
+          network's dropped steps, ``_joint_build``; past an emission-limited top "Cp" instead, with the C+ they emit
+          "Cp_atoms"), "cr_beyond", "hot_beyond", "knockout", "events" and "carbon".
 
         A deposit's losses (C2H2, and the bare skeleton's events) are taken in its source state's own share, F[Z_src, N_H]:
         the rate per molecule there, times its product's loss probability at that N_H. The charge-averaged chain multiplies
@@ -5035,7 +5060,8 @@ class Population:
         ``_joint_build``: "C2H2" and "Hp" of ``loss_rates`` (the ladders' tables of the emitting states N_H0 ... N_H0-3,
         the super-hydrogenated states taking the parent's, or every state the parent's without
         ``dehydrogenated_emission``, as ``emission_weights``; their deposits in the source state's own share), "explosions"
-        (the network's dropped steps), "cr_beyond", "hot_beyond", "knockout" (as ``destruction_rates``) and "h2" (the H2 of
+        (the network's dropped steps; past an emission-limited top "Cp" and "Cp_atoms" instead), "cr_beyond", "hot_beyond",
+        "knockout" (as ``destruction_rates``) and "h2" (the H2 of
         the network's processes); with ``bare``, also the bare skeleton's channels, "events" and "carbon"
         (``destruction_rates``). The last FLOW_MEMO are kept."""
         key = (env, bool(bare))
@@ -5050,7 +5076,7 @@ class Population:
         sc = self._interp_g0(self._superh_stack(shape)[1], env.g0, shape) if K else None
         nc_lost = {name: n for m in self.library for name, n, *_ in bare_channels(m, self.p)}
         out = []
-        for s, ((lo, net, dropped, deposits), mol) in enumerate(zip(self._joint_build(env), self.library)):
+        for s, ((lo, net, dropped, deposits, cplus), mol) in enumerate(zip(self._joint_build(env), self.library)):
             nz, nn = net.shape
             nh0, sl = mol.nh, slice(lo, lo + nz)
             per_slot = lambda r: np.repeat(r[s, sl][:, None], nn, axis=1)            # noqa: E731
@@ -5072,8 +5098,10 @@ class Population:
                 W[name] = w
             if K:
                 W["C2H2"][:, nh0 + 1:] += sc[s, sl]
-            W["explosions"] = dropped
             zero = np.zeros((nz, nn))
+            W["explosions"] = dropped if cplus is None else zero      # past an emission-limited top: C+, not explosions
+            W["Cp"] = zero if cplus is None else dropped
+            W["Cp_atoms"] = zero if cplus is None else cplus
             W["cr_beyond"] = per_slot(cr["beyond"]) if cr is not None else zero
             W["hot_beyond"] = per_slot(hot["beyond"]) if hot is not None else zero
             W["knockout"] = per_slot(hot["knockout_c"]) if hot is not None else zero
@@ -5100,15 +5128,16 @@ class Population:
             out.append(W)
         if bare:
             channels = list(dict.fromkeys(c for W in out for c in W if c not in
-                                          ("C2H2", "Hp", "explosions", "cr_beyond", "hot_beyond", "knockout", "h2")))
+                                          ("C2H2", "Hp", "explosions", "Cp", "Cp_atoms", "cr_beyond", "hot_beyond",
+                                           "knockout", "h2")))
             for s, W in enumerate(out):
                 zero = np.zeros_like(W["C2H2"])
                 for c in channels:
                     W.setdefault(c, zero.copy())
-                W["events"] = sum((W[c] for c in channels + ["C2H2", "explosions", "cr_beyond", "hot_beyond", "knockout"]),
-                                  zero)
+                W["events"] = sum((W[c] for c in channels + ["C2H2", "explosions", "Cp", "cr_beyond", "hot_beyond",
+                                                             "knockout"]), zero)
                 W["carbon"] = sum((nc_lost.get(c, 0) * W[c] for c in channels), zero) + 2.0 * W["C2H2"] + W["knockout"] \
-                    + self.nc[s] * (W["explosions"] + W["cr_beyond"] + W["hot_beyond"])
+                    + self.nc[s] * (W["explosions"] + W["cr_beyond"] + W["hot_beyond"]) + W["Cp_atoms"]
         if len(self._joint_wts) >= FLOW_MEMO:
             del self._joint_wts[next(iter(self._joint_wts))]
         self._joint_wts[key] = out

@@ -155,7 +155,7 @@ def population_chains(pop, env):
 
     The chain is the population's own (``Population._chain_distributions``): N_H = 0 ... N_H0 at Z = 0 only, its
     H and H2 loss and H addition averaged over the intact molecule's charge fractions, with the deposits, the
-    protons past a barrier-limited ladder top and the hot ions' knock-outs. Its steady state is the population's
+    protons past an emission-limited ladder top and the hot ions' knock-outs. Its steady state is the population's
     (tests/test_pahchem_hydrogen_tracking.py). It has no super-hydrogenated states, and its charge is the intact
     molecule's at every N_H. ``Population.joint_networks`` (``Params.hydrogen_chain = "joint"``) gives the joint
     (Z, N_H) networks instead, with super-hydrogenated states and a charge per N_H."""

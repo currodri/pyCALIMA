@@ -14,6 +14,8 @@ from pycalima.gsd.grid import MassGrid
 from pycalima.gsd.pl2m import BinProfile, int_pow, mean_mass_ratio, solve_beta
 from pycalima.gsd.remap import flow_map, inject, remap, trajectory
 
+pytestmark = pytest.mark.gsd_quick
+
 RHO = 2.24
 
 
@@ -227,6 +229,23 @@ def test_tabled_characteristics_match_the_cell_walk():
             assert np.allclose(a, b, rtol=1e-11, atol=0)
 
 
+def test_a_node_whose_rate_is_below_round_off_is_not_reached():
+    """A node whose velocity is below round-off of the cell's other node gives z = g (a1 - x) / f(x) = -1 - 2e-16,
+    where log1p is NaN (merged audit CODE B5: RAMSES's gsd_advance trapped there in a debug build): the grain stays
+    in the cell, at its in-cell advance, in the cell walk and in the tabled form; the next cell is not crossed."""
+    from pycalima.gsd import _kernels as K
+
+    a0, a1, f0, f1 = 3.436899152393396e-08, 3.492554352467637e-08, 1.0828103710843283e-18, 5.0925953944354605e-45
+    g = (f1 - f0) / (a1 - a0)
+    assert g * (a1 - a0) / f0 < -1.0
+    ta, tf = np.array([a0, a1, 2 * a1]), np.array([f0, f1, f1])
+    for dt in (1e8, 1e12, 1e16):
+        x = a0 + f0 * dt * K._phi(g * dt)
+        assert np.isfinite(x) and a0 < x <= a1
+        assert K.advance_one(ta, tf, a0, dt) == x
+        assert K.advance(ta, tf, np.array([a0]), dt)[0] == x
+
+
 def test_constant_growth_moves_number_and_mass_exactly():
     g = _grid()
     N, M = _lognormal(g)
@@ -336,21 +355,83 @@ def test_constant_sputtering_is_the_exact_shift_and_returns_the_mass():
 def test_size_corrected_sputtering_spares_the_smallest_grains():
     """Ions cross nm grains without depositing their energy (Bocchio et al.
     2016): at 1e7 K the corrected rate tends to the semi-infinite one for
-    large grains and is < 3% of it at 0.5 nm. Mass is still conserved with
-    the gas."""
+    large grains and is < 8% of it at 0.5 nm (7.2% graphite, 2.5% silicate;
+    2.5% and 0.8% before the ion's atomic mass replaced Z amu in its range,
+    merged audit CODE A1, 2026-12-11). Mass is still conserved with the
+    gas."""
     from pycalima.gsd.sputtering import erosion_rate, sputter
 
     for material in ("graphite", "silicate"):
         bulk = erosion_rate(material, 1e7, 1.0, size_correction=False)(1e-4)
         corr = erosion_rate(material, 1e7, 1.0, size_correction=True)
         assert corr(1e-4) == pytest.approx(bulk, rel=0.02)
-        assert abs(corr(5e-8)) < 0.03 * abs(bulk)
+        assert abs(corr(5e-8)) < 0.08 * abs(bulk)
     g = _grid()
     N, M = _lognormal(g, a0=3e-7, sig=1.0)
     adot = erosion_rate("graphite", 1e6, 1.0, rho=RHO)
     N1, M1, dM = sputter(g, N, M, adot, 5e-6 / abs(adot(1e-4)))
     assert 0.0 < dM < M.sum()
     assert M1.sum() + dM == pytest.approx(M.sum(), rel=1e-13)
+
+
+def test_the_size_correction_takes_the_ions_atomic_mass(monkeypatch):
+    """Merged audit CODE A1 (2026-12-11): the range R_p of the Bocchio size
+    correction is computed with the ion's mass, its atomic mass in amu (it
+    was the atomic number times the amu: He and C ranges 1.3-1.6x too long
+    below 3 keV, the rate of 1 nm grains at 1e7 K 2.1x (graphite) and 2.4x
+    (silicate) too low)."""
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    seen = []
+    real = ds.compute_penetration_depth
+
+    def spy(E, m_ion, *a, **kw):
+        seen.append(m_ion)
+        return real(E, m_ion, *a, **kw)
+
+    monkeypatch.setattr(ds, "compute_penetration_depth", spy)
+    s = ds._get_composition_sputtering_setup("graphite", 1e-3)
+    fit = s["bocchio_fitparams"]
+    for A, Z in ((1.008, 1), (4.0026, 2), (12.011, 6), (15.999, 8)):
+        seen.clear()
+        y = ds.sputtering_yield(1e-7, s["surface_energy"], s["Kparam"], s["rho_dust"], s["am_dust"], A, s["an_dust"], Z,
+                                Z, fit, fit["E_exec"], 3e3, do_size_correction=True)
+        assert y > 0.0 and seen == [pytest.approx(A * ds.au2cgs_m, rel=1e-15)]
+
+
+# NIST ASTAR (ICRU 49), He in graphite (material 906, queried 2026-12-11): projected and CSDA ranges [g cm^-2]
+_ASTAR_HE_GRAPHITE = {1: (1.686e-6, 3.630e-6), 3: (4.872e-6, 8.755e-6), 10: (1.543e-5, 2.253e-5),
+                      30: (3.987e-5, 5.008e-5)}
+
+
+@pytest.mark.xfail(strict=True, reason="compute_penetration_depth's dE/dx: both per-atom stopping cross sections times "
+                   "n_dust = rho/M_d Z_d, the electron density (Z_d x the atom density), and an electronic term with "
+                   "the screening length for a0 and a Fermi velocity for the Bohr velocity: R_p 0.49-0.78 of ASTAR's "
+                   "projected range for He in graphite, 0.49-0.6 of K19's fit for C at 1-30 keV (CALIMA_GSD_dev "
+                   "studies/decisions_20261210, follow-up of 2026-12-11; batch B1 fixes it with the table rebuild)")
+def test_the_ion_range_matches_the_reference_ranges():
+    """The range R_p of the size correction (``compute_penetration_depth``,
+    with the ion's atomic mass) against reference ranges, within 25%: NIST
+    ASTAR's projected range for He in graphite at 1-30 keV (the SRIM-
+    equivalent standard; ASTAR starts at 1 keV), and Kirchschlager et al.
+    (2019)'s SRIM-based fit in the same module (``penetration_depth``,
+    alpha_P = -4.73) for C in carbon at 0.3-30 keV. No reference for O in
+    silicate: K19's silicate fit (alpha_P = -3.34) gives 29 nm at 1 keV,
+    which cannot be right. Expected to fail until the integrator is fixed
+    (the xfail's reason)."""
+    from pycalima.models.dust_gas_collisions import dust_sputtering as ds
+
+    ev = 1.602176634e-12
+    s = ds._get_composition_sputtering_setup("graphite", 0.1)
+    rho, Md, Zd = s["rho_dust"], s["am_dust"] * ds.au2cgs_m, s["an_dust"]
+    got, want = [], []
+    for E_keV, (rp, _csda) in _ASTAR_HE_GRAPHITE.items():
+        got.append(ds.compute_penetration_depth(E_keV * 1e3 * ev, 4.0026 * ds.au2cgs_m, rho, 2, Zd, Md))
+        want.append(rp / rho)
+    for E_keV in (0.3, 1.0, 3.0, 10.0, 30.0):
+        got.append(ds.compute_penetration_depth(E_keV * 1e3 * ev, 12.011 * ds.au2cgs_m, rho, 6, Zd, Md))
+        want.append(ds.penetration_depth(6, ds.size_correction_fitparams["C"]["alpha_P"], E_keV * 1e3))
+    np.testing.assert_allclose(got, want, rtol=0.25)
 
 
 def test_sputtering_rate_is_smooth_in_T_where_the_old_tail_cut_jumped():
@@ -421,6 +502,35 @@ def test_closed_box_relaxes_to_the_saturated_density_conserving_carbon():
         assert gas["C"] + pop.key_atoms() == pytest.approx(total, rel=1e-13)
     n_sat = float(ds.saturated_key_density(pop.model, 1e-5, 1700.0, 1e4))
     assert gas["C"] == pytest.approx(n_sat, rel=0.01)
+
+
+def test_accretion_that_empties_the_gas_conserves_carbon_to_round_off():
+    """Cold grains in a PDR-like cell take up all the gas carbon. Once the gas left at equilibrium falls below the
+    implicit solve's tolerance (rtol x total), the root could land where the dust exceeds the total. The gas was then
+    clamped at 0, creating up to rtol x total of carbon (4.6e-10 here). The step now takes the root's side where the
+    dust stays within the total: carbon is conserved to round-off, and the gas stays >= 0 without a clamp."""
+    from pycalima.gsd.carbon import CarbonLayout
+    from pycalima.gsd.exchange import Population, exchange_step
+    from pycalima.gsd.materials import get_material
+
+    grid = CarbonLayout().grid()
+    a = grid.a_centres
+    m = np.sqrt(grid.m_edges[:-1] * grid.m_edges[1:])
+    N = a ** -2.5
+    N *= 0.005 * 1.4 * 1.6735575e-24 * 5e4 / np.sum(N * m)
+    pop = Population(get_material("themis_ac").sublimation_model(), grid, N, N * m, np.full(grid.n_bins, 20.0),
+                     nucleation=False)
+    ref = Population(pop.model, grid, pop.N.copy(), pop.M.copy(), pop.T_d.copy(), nucleation=False)
+    gas, gas_ref = {"C": 1e-4 * 5e4}, {"C": 1e-4 * 5e4}
+    total = gas["C"] + pop.key_atoms()
+    for _ in range(8):
+        exchange_step([pop], gas, 600.0, 0.5e6 * 3.15576e7)
+        exchange_step([ref], gas_ref, 600.0, 0.5e6 * 3.15576e7, rtol=1e-13)
+        assert gas["C"] >= 0.0
+        assert abs(gas["C"] + pop.key_atoms() - total) <= 1e-14 * total
+        # the gas is within the tolerance of the solution, not left ~(1 + k dt) rtol total too high
+        assert abs(gas["C"] - gas_ref["C"]) <= 2e-10 * total
+    assert gas["C"] < 1e-9 * total                                  # the gas has been taken up
 
 
 def test_above_saturation_all_dust_evaporates():
@@ -1395,3 +1505,73 @@ def test_hydrogen_step_is_exact_for_frozen_rates_and_relaxes_to_equilibrium(bin_
     for _ in range(2000):
         x = bh.step(x, c, 5.0 * YR)
     assert bh.step(x0, c, 1e4 * YR) == pytest.approx(x, rel=0.05)
+
+
+def test_equal_radii_at_rest_give_finite_collision_shares():
+    """Without turbulence or Brownian motion, equal radii have dV = 0. The speed-dispersion floor DV_MIN keeps the flux
+    share above a cut speed and its quantile speeds finite. With a 1e-300 floor, (alpha v)^2 overflowed into NaN."""
+    from pycalima.gsd.velocities import RelativeVelocity
+
+    rv = RelativeVelocity(T=100.0, n_H=30.0, v_turb=0.0, brownian=False)
+    a = np.array([1e-6, 1e-6])
+    dV, mu = rv.pair_statistics(a, 4.0 / 3.0 * np.pi * 1.6 * a ** 3, 1.6)
+    v_mean, share, v_q = rv.collision_speeds(dV, mu, 1e5, 2)
+    assert np.all(np.isfinite(v_mean)) and np.all(np.isfinite(share)) and np.all(np.isfinite(v_q))
+    assert np.all(share == 0.0)
+
+
+def test_the_undrifted_coulomb_factor_closed_form_equals_the_general_path():
+    """coulomb_rate_factor at s = 0 takes the closed form P(U_a) - P(U_b), P(U) = (1 + U^2 - alpha^2 vC2) e^-U^2.
+    It equals the general path, flux_above - alpha^2 vC2 inverse_moment_above at s = 0, for attraction, repulsion and
+    neutral pairs, full and windowed (stick below v_hi; destroy above v_lo)."""
+    from pycalima.gsd.velocities import coulomb_rate_factor, flux_above, inverse_moment_above
+
+    rng = np.random.default_rng(7)
+    alpha = 10 ** rng.uniform(-6.5, -4.0, 400)
+    vC2 = rng.choice([-1.0, 0.0, 1.0], 400) * 10 ** rng.uniform(6.0, 12.0, 400)
+    for v_lo, v_hi in ((0.0, np.inf), (0.0, 4e5), (7e5, np.inf), (1e5, 2e5)):
+        got = coulomb_rate_factor(alpha, 0.0, vC2, v_lo, v_hi)
+        uC2 = alpha ** 2 * vC2
+
+        def part(v):
+            if not np.isfinite(v):
+                return 0.0
+            U = alpha * np.sqrt(np.maximum(v ** 2 + vC2, 0.0))
+            return flux_above(U, 0.0) - uC2 * inverse_moment_above(U, 0.0)
+
+        want = np.maximum(part(v_lo) - part(v_hi), 0.0)
+        np.testing.assert_allclose(got, want, rtol=1e-10, atol=1e-300)     # 7.5e-12 at shares ~1e-88 (tails)
+
+
+@pytest.mark.parametrize("name", ["silicate", "graphite"])
+def test_the_sticking_threshold_takes_the_hertzian_reduced_modulus(name):
+    """HY09 eq. 8 with CTH93's 1/E = 2 (1 - nu^2) / E_Y. For equal grains of radius r it is
+    v = 2.14 (1/2) 2^(7/6) F [gamma^5 (1 - nu^2)^2 / (r^5 rho^3 E_Y^2)]^(1/6). It is ((1 + nu)/(1 - nu))^(1/3) above HY09's
+    printed (1 - nu)^2, the form pyCALIMA used until 2026-11-26."""
+    from pycalima.gsd.shattering import MATERIALS, coagulation_threshold
+
+    m = MATERIALS[name]
+    r = np.array([3e-7, 1e-5, 1e-4])
+    v = coagulation_threshold(m, r, r, F_stick=10.0)
+    want = 2.14 * 0.5 * 2 ** (7 / 6) * 10.0 * (m.gamma ** 5 * (1 - m.nu ** 2) ** 2
+                                               / (r ** 5 * m.rho ** 3 * m.E_young ** 2)) ** (1 / 6)
+    np.testing.assert_allclose(v, want, rtol=1e-12)
+    old = want * ((1 - m.nu) ** 2 / (1 - m.nu ** 2)) ** (1 / 3)
+    np.testing.assert_allclose(v / old, ((1 + m.nu) / (1 - m.nu)) ** (1 / 3), rtol=1e-12)
+
+
+def test_the_kelvin_term_is_held_at_one_unit_below_a_monomer():
+    """Below the radius of one unit the Kelvin factor exp(theta N^-1/3 / T_d) is that of N = 1 (as poptrans): the
+    sublimation rate no longer diverges as a -> 0. Above it nothing changes."""
+    from pycalima.gsd.exchange import Population
+    from pycalima.gsd.materials import get_material
+
+    model = get_material("themis_ac").sublimation_model()
+    pop = Population.empty(model, 3e-8, 1e-6, 4, T_d=1500.0, nucleation=False)
+    r1 = (3.0 * model.unit_volume_cm3 / (4.0 * np.pi)) ** (1.0 / 3.0)
+    rate = pop.adot(0.0, 1500.0)
+    below = rate(np.array([0.2 * r1, 0.5 * r1, r1]))
+    assert np.all(np.isfinite(below)) and below[0] == pytest.approx(below[2], rel=1e-12)
+    assert below[1] == pytest.approx(below[2], rel=1e-12)
+    above = rate(np.array([2 * r1, 5 * r1]))
+    assert np.all(np.abs(above) < np.abs(below[2]))           # larger clusters sublimate more slowly

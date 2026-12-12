@@ -135,9 +135,10 @@ def full_distribution(gt, Zs, width):
     return Z[k], P / P.sum(), stride
 
 
-def _node(gt, T, x, Z_guess):
-    """One node (G0 = 1, n_e = x): the solve, then everything on its exact P(Z)."""
-    ions = [(x, 1.0, rg.M_HION)]
+def _node(gt, T, x, Z_guess, y=1.0):
+    """One node (G0 = 1, n_e = x): the solve, then everything on its exact P(Z). ``y``: the singly charged ions as
+    H+ at n = y n_e (the effective ion of ``gsd.charging.effective_ions``; 1: the WDB06isrf tables' H+ = n_e)."""
+    ions = [(y * x, 1.0, rg.M_HION)]
     r = gt.solve(np.zeros(gt.t["L0"].size), 0.0, T, x, ions, G0_bg=1.0, Z_guess=Z_guess, recomb=None)
     Z, P, stride = full_distribution(gt, r["Zstar"], max(r["Zsigma"], 0.5))
     zmean = float(P @ Z)
@@ -152,18 +153,18 @@ def _node(gt, T, x, Z_guess):
 
 
 def _row(args):
-    tab, lt, lx = args
+    tab, lt, lx, y = args
     gt = rg.GroupChargingTable(tab, kernels="pchip")
     out = np.zeros((len(QUANTITIES), lx.size))
     zg = None
     for j, l in enumerate(lx):                          # warm start along x
-        out[:, j], zg = _node(gt, 10.0 ** lt, 10.0 ** l, zg)
+        out[:, j], zg = _node(gt, 10.0 ** lt, 10.0 ** l, zg, y)
     return out
 
 
-def build_isrf_table(tab, workers=1, lT=LT, lX=LX):
-    """The table of one dust bin (a ``read_bin_table`` dict)."""
-    args = [(tab, lt, np.asarray(lX, float)) for lt in lT]
+def build_isrf_table(tab, workers=1, lT=LT, lX=LX, y=1.0):
+    """The table of one dust bin (a ``read_bin_table`` dict); ``y``: the ions (``_node``)."""
+    args = [(tab, lt, np.asarray(lX, float), float(y)) for lt in lT]
     if workers > 1:
         with ProcessPoolExecutor(workers) as ex:
             rows = list(ex.map(_row, args))

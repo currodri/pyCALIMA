@@ -1887,6 +1887,10 @@ class GroupChargingTable:
         R = lambda k: self._irates(k)    # noqa: E731
         out = dict(discrete=bool(sl < SIGMA_DISCRETE), Lambda_auto=0.0, lg_window=nw)
         kw = [k0 + j for j in range(nw - 1)]
+        # the nodes of the solve's own model of g (gsd.charging.ChargeState.model_distribution): the window, and
+        # below _wide_moments' outer nodes where used
+        out["lg_kw"], out["lg_gw"] = np.array(kw, float), np.array(gg[:nw - 1], float)
+        out["lg_outer"] = (np.array([], float), np.array([], float))
         if not out["discrete"]:
             gb, mz = gg[tm], float(k0 + tm)
             mu, var = 0.5 - gb / sc, -1.0 / sc
@@ -1912,6 +1916,7 @@ class GroupChargingTable:
                 out.update(dZmean_dlnT=dmu, dZsigma_dlnT=0.5 * (dsc / (sc * sc)) / np.sqrt(var),
                            dGamma_dlnT=(r1["gam"] - r0["gam"]) * dmu,
                            dLambda_dlnT=(r1["lam"] - r0["lam"]) * dmu + (1.0 - fr) * r0["dlam"] + fr * r1["dlam"])
+            out["lg_outer"] = (np.array(outer[0], float), np.array(outer[1], float))
             used, at, Dt = self._tail_sums(m, sl, kw, gg, out["Zmean"], want_tail_a, wD, *outer)
             out["D_abs"] = bool(used and wD)
             if out["D_abs"]:
