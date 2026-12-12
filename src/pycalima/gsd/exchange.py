@@ -516,17 +516,29 @@ def sticking(opt: GrowthOptions, growth, vapour, element: str, T_gas, T_d, scale
 
 
 #: RAMSES's ``Hollenbach2009_icemodel`` (calima/dust_surface_chemistry.f90): O's mean speed per sqrt(T)
-#: [cm s^-1 K^-1/2], F0 Y = 1e8 cm^-2 s^-1 x 3e-3, monolayers per unit H2O coverage (the mantle taken half H2O), no ice
-#: at T_d >= 100 K or T_gas >= 1e4 K.
+#: [cm s^-1 K^-1/2], F0 Y = 1e8 cm^-2 s^-1 x 3e-3, monolayers per unit H2O coverage (the mantle taken half H2O).
+#: Thermal desorption of H2O ice (Hollenbach+09 Table 1 / Eq. 6-8): N_s * nu_0 = 1e27 cm^-2 s^-1, E_b/k_B = 4800 K.
 #: Cosmic-ray-induced UV floor: F_CR,UV ~ 1e4 photons cm^-2 s^-1 at zeta_CR = 1e-16 s^-1
 #: (Prasad & Tarafdar 1983; Shen et al. 2004; Hollenbach et al. 2009) => G0_cr = F_CR,UV / F0 = 1e-4 Habing.
 H09_V_O = 3624.65
 H09_F0_Y = 3e5
 H09_LAYERS = 2.0
 H09_T_ICE = 100.0
-H09_T_GAS_MAX = 1.0e4
+H09_NS_NU0 = 1.0e27
+H09_EB_H2O = 4800.0
 H09_G0_CR_REF = 1.0e-4
 H09_ZETA_CR_REF = 1.0e-16
+
+
+def hm79_o_sticking(T_gas, T_d):
+    """Hollenbach & McKee (1979, ApJS 41, 555, Eq. 3.7) / Burke & Hollenbach (1983) smooth
+    physisorption sticking probability of O atoms onto grain surfaces.
+
+    Rolls off smoothly as T_gas^-2 at high temperature (zero hard cutoff)."""
+    T = np.maximum(np.asarray(T_gas, float), 0.0)
+    Td = np.maximum(np.asarray(T_d, float), 0.0)
+    x = T / 100.0
+    return 1.0 / (1.0 + 0.4 * np.sqrt((T + Td) / 100.0) + 0.2 * x + 0.08 * x * x)
 
 
 def growth_stick(material, opt: GrowthOptions, T_gas, T_d, f_bare) -> dict:
@@ -555,42 +567,39 @@ def growth_stick(material, opt: GrowthOptions, T_gas, T_d, f_bare) -> dict:
 def bare_fraction_h09(n_O, T, G0, T_d, dark=False, G0_cr=H09_G0_CR_REF, zeta_cr=None, o_sticking=True):
     """The ice-free fraction of the grain surface, until the effective ice model replaces it (CODE D5).
 
-    Hollenbach+09 Eq. 22 gives the H2O-ice coverage from O sticking against photodesorption,
-    f_s = alpha_O(T) n_O v_O / (G0_eff F0 Y), with Y = 3e-3 and F0 = 1e8 cm^-2 s^-1.
-    Hollenbach+09 (arXiv:0809.1642, lines 509 & 684) assumed unit O sticking; multiplying by
-    ``esmerian26_sticking('O', T)`` (when ``o_sticking=True``) adds the gas-temperature sticking
-    without double-counting. Above ``H09_T_GAS_MAX`` (1e4 K) or ``T_d >= 100 K``, no ice forms
-    (returns 1.0).
+    With ``o_sticking=True`` (default), both the gas-temperature and dust-temperature transitions
+    are C^inf-smooth with zero hard cutoffs:
+    - O physisorption sticking uses Hollenbach & McKee (1979, Eq. 3.7) ``hm79_o_sticking(T, T_d)``,
+      rolling off smoothly as T^-2 in warm/hot gas.
+    - Desorption sums photodesorption ``(G0 + G0_cr_eff) * F0 * Y`` with H2O thermal desorption
+      ``N_s * nu_0 * exp(-E_b / T_d)`` (Hollenbach+09 Table 1: N_s nu_0 = 1e27 cm^-2 s^-1, E_b = 4800 K).
+    - Cosmic-ray-induced UV floor ``G0_cr_eff = G0_cr * (zeta_cr / 1e-16)`` applies in ``dark=True``
+      (photon-free) cells whenever > 0.
 
-    Cosmic-ray-induced UV photodesorption floor: ``G0_cr_eff = G0_cr * (zeta_cr / H09_ZETA_CR_REF)``
-    (or ``G0_cr`` when ``zeta_cr`` is None). Because CR-induced UV is generated internally inside
-    molecular clouds, ``G0_cr_eff`` applies in ``dark=True`` (photon-free) cells whenever > 0;
-    if ``dark=True`` and ``G0_cr_eff <= 0`` with ``n_O > 0``, returns 0.0 below 100 K."""
+    With ``o_sticking=False``, reproduces RAMSES's legacy ``Hollenbach2009_icemodel`` (unit sticking,
+    hard step at T_d = 100 K) for backwards-compatible parity."""
     T_d = np.asarray(T_d, float)
     T_f = float(T)
-    if T_f >= H09_T_GAS_MAX:
-        return np.ones_like(T_d, dtype=float)
     G0_cr_eff = float(G0_cr) * (float(zeta_cr) / H09_ZETA_CR_REF) if zeta_cr is not None else float(G0_cr)
     G0_cr_eff = max(G0_cr_eff, 0.0)
-    if dark:
-        if G0_cr_eff <= 0.0:
-            if n_O > 0.0:
-                return np.where(T_d >= H09_T_ICE, 1.0, 0.0)
-            return np.ones_like(T_d, dtype=float)
-        G0_eff = G0_cr_eff
-    else:
-        G0_eff = float(G0) + G0_cr_eff
+    G0_eff = G0_cr_eff if dark else (float(G0) + G0_cr_eff)
+
+    if not o_sticking:
         if G0_eff <= 0.0:
             if n_O > 0.0:
                 return np.where(T_d >= H09_T_ICE, 1.0, 0.0)
             return np.ones_like(T_d, dtype=float)
-    if o_sticking:
-        from .materials import esmerian26_sticking
-        s_o = float(esmerian26_sticking("O", T_f))
-    else:
-        s_o = 1.0
-    N = H09_LAYERS * s_o * float(n_O) * (H09_V_O * math.sqrt(T_f)) / (G0_eff * H09_F0_Y)
-    return np.where(T_d >= H09_T_ICE, 1.0, math.exp(-N))
+        N = H09_LAYERS * float(n_O) * (H09_V_O * math.sqrt(T_f)) / (G0_eff * H09_F0_Y)
+        return np.where(T_d >= H09_T_ICE, 1.0, math.exp(-N))
+
+    if n_O <= 0.0:
+        return np.ones_like(T_d, dtype=float)
+    s_o = hm79_o_sticking(T_f, T_d)
+    r_th = H09_NS_NU0 * np.exp(-np.minimum(H09_EB_H2O / np.maximum(T_d, 1.0), 700.0))
+    denom = G0_eff * H09_F0_Y + r_th
+    num = H09_LAYERS * s_o * float(n_O) * (H09_V_O * math.sqrt(T_f))
+    N = np.where(denom > 0.0, num / np.where(denom > 0.0, denom, 1.0), np.inf)
+    return np.exp(-N)
 
 
 def ice_factor(f_bare, ice: str, s_ice0: float = 0.0):

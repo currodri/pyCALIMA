@@ -844,17 +844,23 @@ def test_a_cell_without_photons_has_no_photoprocess(silicate_charging):
 
 def test_the_bare_fraction_without_photons_is_ice_below_100_k():
     """bare_fraction_h09(dark=True) with CODE D5: internal CR-induced UV floor G0_cr applies in dark cells
-    whenever G0_cr > 0; with G0_cr = 0.0 there is no photodesorption (0 below 100 K, 1 at or above)."""
+    whenever G0_cr > 0; with G0_cr = 0.0 cold dust is fully iced (0) and warm dust smoothly sublimates (~1)."""
     from pycalima.gsd.exchange import bare_fraction_h09
 
-    Td = np.array([10.0, 50.0, 99.9, 100.0, 300.0])
+    Td = np.array([10.0, 50.0, 115.0, 300.0])
     for G0 in (0.0, 1e-8, 1.7):
-        np.testing.assert_array_equal(bare_fraction_h09(1e-4, 100.0, G0, Td, dark=True, G0_cr=0.0), [0, 0, 0, 1, 1])
+        f0 = bare_fraction_h09(1e-4, 100.0, G0, Td, dark=True, G0_cr=0.0)
+        assert f0[0] == 0.0 and f0[1] == 0.0 and f0[2] > 0.999 and f0[3] == pytest.approx(1.0, abs=1e-12)
+        np.testing.assert_array_equal(
+            bare_fraction_h09(1e-4, 100.0, G0, np.array([10.0, 50.0, 99.9, 100.0, 300.0]),
+                              dark=True, G0_cr=0.0, o_sticking=False),
+            [0, 0, 0, 1, 1],
+        )
     np.testing.assert_array_equal(bare_fraction_h09(0.0, 100.0, 0.0, Td, dark=True, G0_cr=0.0), 1.0)
     f_dark = bare_fraction_h09(1e-4, 100.0, 1.7, Td, dark=True)
     f_lit0 = bare_fraction_h09(1e-4, 100.0, 0.0, Td, dark=False)
     np.testing.assert_array_equal(f_dark, f_lit0)
-    assert np.all((f_dark[:3] > 0.0) & (f_dark[:3] < 1.0)) and np.all(f_dark[3:] == 1.0)
+    assert np.all((f_dark[:2] > 0.0) & (f_dark[:2] < 1.0)) and np.all(f_dark[2:] > 0.999)
 
 
 def test_the_photo_threshold_is_the_neutral_grains_photoemission_threshold():

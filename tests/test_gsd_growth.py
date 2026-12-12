@@ -156,11 +156,11 @@ def test_lebourlot12_sticking_falls_with_temperature():
 
 
 def test_the_ice_factors_are_ramses_routine_without_its_floor():
-    """CODE D5: bare_fraction_h09 multiplies O flux by esmerian26_sticking('O', T), returns 1.0 for
-    T >= 1e4 K or T_d >= 100 K, and uses cosmic-ray UV floor G0_cr = 1e-4 * (zeta_cr / 1e-16).
-    With o_sticking=False and G0_cr=1e-5 it reproduces RAMSES's legacy ice_sticking_coefficient bit-for-bit."""
-    from pycalima.gsd.exchange import bare_fraction_h09, ice_factor
-    from pycalima.gsd.materials import esmerian26_sticking
+    """CODE D5: bare_fraction_h09 uses smooth Hollenbach & McKee (1979) O physisorption sticking,
+    H09 H2O thermal desorption (smooth around T_d ~ 100 K, no hard cutoffs), and additive cosmic-ray
+    UV floor G0_cr = 1e-4 * (zeta_cr / 1e-16). With o_sticking=False it reproduces RAMSES's legacy
+    ice_sticking_coefficient bit-for-bit."""
+    from pycalima.gsd.exchange import H09_EB_H2O, H09_NS_NU0, bare_fraction_h09, hm79_o_sticking, ice_factor
 
     def ramses_legacy(G0, nO, T, Td):
         if Td >= 100.0:
@@ -169,10 +169,9 @@ def test_the_ice_factors_are_ramses_routine_without_its_floor():
         return max(0.1, min(0.1 + (1.0 - 0.1) * math.exp(-N_mono), 1.0))
 
     def d5_expected(G0, nO, T, Td, G0_cr=1e-4):
-        if Td >= 100.0 or T >= 1e4:
-            return 1.0
-        s_o = float(esmerian26_sticking("O", T))
-        N_mono = 2.0 * s_o * nO * (3624.65 * math.sqrt(T)) / ((G0 + G0_cr) * 3e5)
+        s_o = float(hm79_o_sticking(T, Td))
+        r_th = H09_NS_NU0 * math.exp(-min(H09_EB_H2O / max(Td, 1.0), 700.0))
+        N_mono = 2.0 * s_o * nO * (3624.65 * math.sqrt(T)) / ((G0 + G0_cr) * 3e5 + r_th)
         return math.exp(-N_mono)
 
     for G0, nO, T, Td in ((1.7, 0.01, 100.0, 18.0), (1e-4, 3.6, 10.0, 10.0), (1e3, 1e-3, 8e3, 60.0),
@@ -183,8 +182,12 @@ def test_the_ice_factors_are_ramses_routine_without_its_floor():
         assert float(f_d5) == pytest.approx(d5_expected(G0, nO, T, Td), rel=1e-15)
         assert float(ice_factor(f_d5, "none")) == 1.0
     assert float(bare_fraction_h09(3.6, 10.0, 1e-4, 10.0)) == 0.0                      # shielded: all iced
-    assert float(bare_fraction_h09(3.6, 10.0, 1e-4, 100.0)) == 1.0
-    assert float(bare_fraction_h09(3.6, 1e4, 1e-4, 10.0)) == 1.0                       # T >= 1e4 K: bare
+    assert float(bare_fraction_h09(3.6, 10.0, 1e-4, 150.0)) > 0.9999                   # warm dust: thermal desorption
+    # Smooth C^inf roll-off in T_gas across 10 K .. 3e4 K (no cliff at 1e4 K!)
+    T_scan = np.geomspace(10.0, 3e4, 200)
+    fb_scan = np.array([float(bare_fraction_h09(0.15, T, 0.05, 15.0)) for T in T_scan])
+    assert float(np.max(np.abs(np.diff(fb_scan)))) < 0.02
+    assert fb_scan[-1] > 0.995
     # CR-induced UV scales linearly with zeta_cr
     f_cr1 = float(bare_fraction_h09(1e-3, 50.0, 0.0, 15.0, dark=True, zeta_cr=1e-16))
     f_cr10 = float(bare_fraction_h09(1e-3, 50.0, 0.0, 15.0, dark=True, zeta_cr=1e-15))
