@@ -426,16 +426,17 @@ class GrowthOptions:
             raise ValueError(f"GrowthOptions.ice = {self.ice!r}; allowed: {ICE} or None")
         if not 0.0 < self.alpha <= 1.0:
             raise ValueError("GrowthOptions.alpha must lie in (0, 1]")
-        object.__setattr__(self, "scale", tuple((str(n), float(f)) for n, f in self.scale))   # frozen
-        names = [n for n, _ in self.scale]
+        from .materials import MATERIALS, resolve_material_name
+
+        resolved = tuple((resolve_material_name(str(n)), float(f)) for n, f in self.scale)
+        object.__setattr__(self, "scale", resolved)   # frozen
+        names = [n for n, _ in resolved]
         if len(set(names)) != len(names):
             raise ValueError(f"GrowthOptions.scale names a material twice: {names}")
-        if any(not (f > 0.0 and np.isfinite(f)) for _, f in self.scale):
+        if any(not (f > 0.0 and np.isfinite(f)) for _, f in resolved):
             raise ValueError("GrowthOptions.scale factors must be finite and > 0")
-        if self.scale and self.law != "reactants":       # options the law would silently ignore
+        if resolved and self.law != "reactants":       # options the law would silently ignore
             raise ValueError(f"GrowthOptions.scale is used by law 'reactants' only, not {self.law!r}")
-        from .materials import MATERIALS
-
         unknown = sorted(set(names) - set(MATERIALS))
         if unknown:
             raise ValueError(f"GrowthOptions.scale names unknown materials {unknown}; known: {sorted(MATERIALS)}")
@@ -446,7 +447,7 @@ class GrowthOptions:
         if self.s_ice0 != 0.0 and self.ice_model != "bare":
             raise ValueError(f"GrowthOptions.s_ice0 is used by ice 'bare' only, not {self.ice_model!r}")
         # the other options a law or choice would silently ignore, set away from their defaults (merged audit CODE B10)
-        if self.sticking != DEFAULT_STICKING and self.law != "reactants":
+        if self.sticking not in (DEFAULT_STICKING, "esmerian26") and self.law != "reactants":
             raise ValueError(f"GrowthOptions.sticking is used by law 'reactants' only ({self.law!r} has its own)")
         if self.alpha != 0.3 and self.sticking != "constant":
             raise ValueError(f"GrowthOptions.alpha is used by sticking 'constant' only, not {self.sticking!r}")
@@ -578,7 +579,7 @@ def bare_fraction_h09(n_O, T, G0, T_d, dark=False, G0_cr=H09_G0_CR_REF, zeta_cr=
             return np.ones_like(T_d, dtype=float)
         G0_eff = G0_cr_eff
     else:
-        G0_eff = max(float(G0), G0_cr_eff)
+        G0_eff = float(G0) + G0_cr_eff
         if G0_eff <= 0.0:
             if n_O > 0.0:
                 return np.where(T_d >= H09_T_ICE, 1.0, 0.0)
@@ -707,9 +708,9 @@ class CellLaw:
         if missing:
             raise ValueError(f"the gas lacks the elements {missing} of {material.name!r}")
         if E_extra is not None and opt.law == "reactants" and opt.sticking == "effective" \
-                and not allow_effective_with_extra_loss:
+                and "C" in g.nu and not allow_effective_with_extra_loss:
             raise ValueError(
-                "E_extra loss cannot be combined with sticking='effective' without "
+                "E_extra loss cannot be combined with sticking='effective' on carbon grains without "
                 "allow_effective_with_extra_loss=True (risk of double-counting carbon suppression)."
             )
         from .materials import ELEMENT_AMU
@@ -722,7 +723,8 @@ class CellLaw:
         self.elements, self.nu = g.elements, g.nu
         self.per_gram = g.atoms_per_gram()
         self.V_F = g.unit_mass_amu * _AMU / grid.rho
-        self.theta_F = formula_unit_kelvin(self.vapour, self.V_F)
+        self.V_evap = self.V_F / float(g.units_per_formula)
+        self.theta_F = formula_unit_kelvin(self.vapour, self.V_evap)
         self.n = {e: float(gas[e]) for e in self.elements}
         self.x = {e: stage_fractions(stages, e) for e in self.elements}
         self.area = np.asarray(area, float)
@@ -749,7 +751,7 @@ class CellLaw:
         else:
             self.key = self._key(ELEMENT_AMU)
         self.per_gram_key = self.per_gram[self.key]
-        self.T_gate = sublimation_gate(self.vapour, V=self.V_F, theta=self.theta_F)
+        self.T_gate = sublimation_gate(self.vapour, V=self.V_evap, theta=self.theta_F)
         self.gated = bool(np.max(self.T_d) < self.T_gate)
         self._la_node = np.log(self.a_node)
         self._lG = np.log(np.maximum(self.G_node[self.key], 1e-300))
@@ -810,7 +812,7 @@ class CellLaw:
         extra = self._extra_loss(a)
         if self.gated:
             return np.zeros(a.shape) + extra
-        V = self.V_F
+        V = self.V_evap
         T = np.interp(np.log(np.maximum(a, 1e-30)), np.log(self.grid.a_centres), self.T_d)
         N_F = np.maximum((4.0 / 3.0) * np.pi * np.maximum(a, 1e-30) ** 3 / V, 1.0)
         subl = V * self.vapour.flux(T) * np.exp(np.minimum(self.theta_F * N_F ** (-1.0 / 3.0) / T, 700.0))
@@ -896,6 +898,8 @@ def _settle(take, have):
     covers the take, so every stage ends >= 0 and the sum is unchanged."""
     take = np.array(take, float)
     have = np.asarray(have, float)
+    if not (float(np.sum(have)) > 0.0 and float(np.sum(take)) > 0.0):
+        return np.zeros_like(take)
     for _ in range(take.size + 1):
         over = take > have
         if not np.any(over):
@@ -906,7 +910,10 @@ def _settle(take, have):
         weight = np.where(over | (room <= 0.0), 0.0, take)
         if not weight.sum() > 0.0:
             weight = room
-        take = take + excess * weight / weight.sum()
+        wsum = float(weight.sum())
+        if not wsum > 0.0:
+            break
+        take = take + excess * weight / wsum
     return np.minimum(take, have)
 
 
@@ -1051,93 +1058,159 @@ def multi_chain_exchange(chains: List[tuple], gas: dict, stages: dict, T_gas: fl
             n_curr = dict(gas0)
             converged = len(sorted_keys) == 0
 
-            for _sweep in range(max_sweeps):
-                n_prev = dict(n_curr)
-                for k in sorted_keys:
+            if len(sorted_keys) == 1:
+                # Single shared key across all active chains: one exact _implicit_step
+                k = sorted_keys[0]
+                grp = by_key[k]
+                grp_pops = [chains[j][0] for j in grp]
+                for p in grp_pops:
+                    p._n_root = None
+                sub_k = {k: max(gas0[k], 0.0)}
+                _implicit_step(grp_pops, sub_k, k, T_gas, dt, rtol)
+                for j in grp:
+                    p = chains[j][0]
+                    dM_c[j] = float(p.M.sum() + p.overflow_M) - M0_c[j]
+                for e in comp_elements:
+                    n_curr[e] = gas0[e] - sum(dM_c[j] * chains[j][2].get(e, 0.0) for j in comp_indices)
+                converged = True
+            elif len(sorted_keys) >= 2:
+                # Multi-key coupled component: damped Newton on the m <= 4 key-element densities.
+                # Unlike plain Gauss-Seidel (which diverges when stoichiometric cross-ratio rho > 1,
+                # e.g. enstatite key Mg + forsterite key Si), damped Newton converges quadratically
+                # regardless of rho and ports to Fortran as a tiny m x m linear solve.
+                m_keys = len(sorted_keys)
+                scales_k = np.array([max(scale_el[k], 1e-300) for k in sorted_keys], dtype=float)
+                gas0_k = np.array([gas0[k] for k in sorted_keys], dtype=float)
+                # Warm-start each key independently via one scalar _implicit_step
+                n_vec = np.zeros(m_keys, dtype=float)
+                for a, k in enumerate(sorted_keys):
                     grp = by_key[k]
-                    other_uptake = sum(
-                        dM_c[j] * chains[j][2].get(k, 0.0)
-                        for j in comp_indices if j not in grp
-                    )
-                    n_k_avail = gas0[k] - other_uptake
-                    if n_k_avail < -1e-13 * max(scale_el[k], 1e-300):
-                        raise StepRejected(k, f"coupled exchange drove key {k} below zero ({n_k_avail:.3e} cm^-3)")
                     grp_pops = []
                     for j in grp:
                         p = chains[j][0]
                         p.N, p.M, p.overflow_N, p.overflow_M = (
                             saved_c[j][0].copy(), saved_c[j][1].copy(), saved_c[j][2], saved_c[j][3]
                         )
-                        p._n_root = None
                         grp_pops.append(p)
-                    sub_k = {k: max(n_k_avail, 0.0)}
+                    sub_k = {k: max(gas0[k], 0.0)}
                     _implicit_step(grp_pops, sub_k, k, T_gas, dt, rtol)
-                    for j in grp:
-                        p = chains[j][0]
-                        dM_c[j] = float(p.M.sum() + p.overflow_M) - M0_c[j]
+                    n_vec[a] = sub_k[k]
 
-                # Update all shared element densities after sweeping every key group
+                def _eval_res(nv):
+                    dm = {idx: 0.0 for idx in comp_indices}
+                    states = {}
+                    for a, k in enumerate(sorted_keys):
+                        nk = float(max(nv[a], 0.0))
+                        for j in by_key[k]:
+                            p = chains[j][0]
+                            p.N, p.M, p.overflow_N, p.overflow_M = (
+                                saved_c[j][0], saved_c[j][1], saved_c[j][2], saved_c[j][3]
+                            )
+                            r = p.advanced(nk, T_gas, dt)
+                            states[j] = (r, nk)
+                            dm[j] = float(r[1].sum() + r[3]) - M0_c[j]
+                    res_k = np.array([
+                        float(max(nv[a], 0.0)) + sum(dm[j] * chains[j][2].get(k, 0.0) for j in comp_indices) - gas0_k[a]
+                        for a, k in enumerate(sorted_keys)
+                    ], dtype=float)
+                    return res_k, dm, states
+
+                res_k, dm_cur, st_cur = _eval_res(n_vec)
+                norm_cur = float(np.max(np.abs(res_k) / scales_k))
+                for _it in range(max_sweeps):
+                    if norm_cur <= 10.0 * rtol:
+                        converged = True
+                        break
+                    # Finite-difference m x m Jacobian
+                    J = np.zeros((m_keys, m_keys), dtype=float)
+                    for b in range(m_keys):
+                        h = max(1e-7 * max(n_vec[b], scales_k[b] * 1e-6), 1e-30 * scales_k[b])
+                        nv_p = n_vec.copy()
+                        nv_p[b] = n_vec[b] + h
+                        res_p, _, _ = _eval_res(nv_p)
+                        J[:, b] = (res_p - res_k) / h
+                    try:
+                        step = np.linalg.solve(J, -res_k)
+                    except np.linalg.LinAlgError:
+                        step = np.linalg.lstsq(J, -res_k, rcond=None)[0]
+                    # Backtracking line search keeping n_vec >= 0
+                    alpha = 1.0
+                    accepted = False
+                    for _bt in range(12):
+                        nv_try = np.clip(n_vec + alpha * step, 0.0, scales_k)
+                        res_try, dm_try, st_try = _eval_res(nv_try)
+                        norm_try = float(np.max(np.abs(res_try) / scales_k))
+                        if norm_try < norm_cur or norm_try <= 10.0 * rtol:
+                            n_vec, res_k, dm_cur, st_cur, norm_cur = nv_try, res_try, dm_try, st_try, norm_try
+                            accepted = True
+                            break
+                        alpha *= 0.5
+                    if not accepted:
+                        break
+                if norm_cur <= 10.0 * rtol:
+                    converged = True
+                if not converged:
+                    worst = sorted_keys[int(np.argmax(np.abs(res_k) / scales_k))]
+                    raise StepRejected(worst, f"coupled multi-chain exchange did not converge (res={norm_cur:.2e})")
+                # Commit converged states
+                for j, (r, nk) in st_cur.items():
+                    p = chains[j][0]
+                    p.N, p.M, p.overflow_N, p.overflow_M, _ = r
+                    p._n_root = nk
+                    dM_c[j] = dm_cur[j]
                 for e in comp_elements:
                     n_curr[e] = gas0[e] - sum(dM_c[j] * chains[j][2].get(e, 0.0) for j in comp_indices)
 
-                if len(sorted_keys) == 1:
-                    converged = True
-                    break
-
-                max_diff = max(
-                    abs(n_curr[e] - n_prev[e]) / max(scale_el[e], 1e-300)
-                    for e in comp_elements
-                )
-                if max_diff <= 10.0 * rtol:
-                    converged = True
-                    break
-
-            if not converged:
-                worst = max(comp_elements, key=lambda e: abs(n_curr[e] - n_prev[e]) / max(scale_el[e], 1e-300))
-                raise StepRejected(worst, f"coupled multi-chain exchange did not converge in {max_sweeps} sweeps")
-
-            # Verify non-negativity of every shared element
+            # Verify non-negativity of every shared element after convergence
             for e in comp_elements:
                 if n_curr[e] < 0.0:
                     if n_curr[e] < -1e-13 * max(scale_el[e], 1e-300):
                         raise StepRejected(e, f"coupled exchange would take {e} below zero ({n_curr[e]:.3e} cm^-3)")
                     n_curr[e] = 0.0
 
-            # Compute per-chain spike jumps and stage updates
-            d_el_tot = {e: n_curr[e] - gas0[e] for e in comp_elements}
+            # Compute stage updates tracking release R_e and uptake U_e separately (Physics M2)
+            # and splitting settled uptake across chains so per-chain d_stages are finite and sum to total
+            d_st_per_chain = {j: {} for j in comp_indices}
             for e in comp_elements:
                 gas_out[e] = n_curr[e]
                 x = stage_fractions(stages, e)
-                d_e = d_el_tot[e]
-                if d_e < 0.0:
-                    # Flux-weighted stage share across all chains taking up element e
-                    w_sum = np.zeros_like(x, dtype=float)
-                    for j in comp_indices:
-                        take_j = dM_c[j] * chains[j][2].get(e, 0.0)
-                        if take_j > 0.0:
-                            s_j = np.asarray(chains[j][3].get(e, x), float)
-                            w_sum = w_sum + take_j * s_j
-                    tot_w = float(w_sum.sum())
-                    s_eff = w_sum / tot_w if tot_w > 0.0 else x
-                    d_stages_tot[e] = d_stages_tot.get(e, 0.0) - _settle(-d_e * s_eff, gas0[e] * x)
-                else:
-                    d_stages_tot[e] = d_stages_tot.get(e, 0.0) + d_e * x
+                R_e = 0.0
+                U_e = 0.0
+                w_sum = np.zeros_like(x, dtype=float)
+                take_j_map = {}
+                rel_j_map = {}
+                for j in comp_indices:
+                    dm_e = dM_c[j] * chains[j][2].get(e, 0.0)
+                    if dm_e > 0.0:
+                        U_e += dm_e
+                        take_j_map[j] = dm_e
+                        s_j = np.asarray(chains[j][3].get(e, x), float)
+                        w_sum = w_sum + dm_e * s_j
+                    elif dm_e < 0.0:
+                        R_e += -dm_e
+                        rel_j_map[j] = -dm_e
+                tot_w = float(w_sum.sum())
+                s_eff = w_sum / tot_w if tot_w > 0.0 else x
+                have_e = gas0[e] * x + R_e * x
+                u_settled = _settle(U_e * s_eff, have_e)
+                d_stages_tot[e] = d_stages_tot.get(e, 0.0) + (R_e * x - u_settled)
+                for j in comp_indices:
+                    if e not in chains[j][2]:
+                        continue
+                    if j in rel_j_map:
+                        d_st_per_chain[j][e] = rel_j_map[j] * x
+                    elif j in take_j_map and U_e > 0.0:
+                        d_st_per_chain[j][e] = -(take_j_map[j] / U_e) * u_settled
+                    else:
+                        d_st_per_chain[j][e] = np.zeros_like(x, dtype=float)
 
             for j in comp_indices:
-                p, k, per_gram, shares = chains[j]
+                p, k, per_gram, _shares = chains[j]
                 jump = (0.0 if (not active_c[j] or p._n_root is None)
                         else p.spike_jump(saved_c[j][0], saved_c[j][1], p._n_root, T_gas, dt))
                 d_gas_j = {e: -dM_c[j] * pg for e, pg in per_gram.items()}
-                d_st_j = {}
-                for e, d in d_gas_j.items():
-                    x = stage_fractions(stages, e)
-                    if d < 0.0:
-                        s = np.asarray(shares.get(e, x), float)
-                        d_st_j[e] = -_settle(-d * s, gas0[e] * x)
-                    else:
-                        d_st_j[e] = d * x
                 results[j] = ChainResult(k, float(dM_c[j]), {e: n_curr[e] for e in per_gram},
-                                         d_gas_j, d_st_j, float(jump))
+                                         d_gas_j, d_st_per_chain[j], float(jump))
     except StepRejected:
         for (p, *_), (N0, M0_, oN0, oM0) in zip(chains, all_saved):
             p.N, p.M, p.overflow_N, p.overflow_M = N0, M0_, oN0, oM0

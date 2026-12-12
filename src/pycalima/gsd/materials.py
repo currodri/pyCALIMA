@@ -82,6 +82,7 @@ class GrowthData:
     T_lo: float
     T_hi: float
     vapour: str = "fiducial"
+    units_per_formula: float = 1.0
     sources: dict = field(default_factory=dict)
 
     @property
@@ -120,10 +121,11 @@ _SILICATE_GROWTH = GrowthData(
                  "'fiducial'), a proxy for O4MgSiFe"))
 _MG_SILICATE_GROWTH = GrowthData(
     (("O", 16), ("Mg", 6), ("Si", 5)), 1000.0, 1160.0,
+    units_per_formula=6.0,
     sources=dict(formula="cosmic olivine-pyroxene Mg6Si5O16 (Mg1.2SiO3.2; decoupled from Fe, accretion_tests_20261129)",
                  T_lo="as forsterite (estimate; poptrans T_alpha_lo)",
                  T_hi="forsterite/enstatite condensation experiment at 1160 K (Tachibana+14)",
-                 vapour="enstatite (74% by mass of Mg6Si5O16; sublimation_models.toml 'fiducial')"))
+                 vapour="enstatite (6 Mg-bearing vapour units per Mg6Si5O16 formula unit; sublimation_models.toml 'fiducial')"))
 _FORSTERITE_GROWTH = GrowthData(
     (("O", 4), ("Mg", 2), ("Si", 1)), 1000.0, 1160.0,
     sources=dict(formula="forsterite Mg2SiO4",
@@ -161,11 +163,20 @@ class GrainMaterial:
     growth: GrowthData | None = None   # what the growth law reads (``GrowthData``)
 
     def sublimation_model(self, dataset="GD89", **overrides):
-        """``sublimation_kinetics`` model of the material at this density."""
+        """``sublimation_kinetics`` model of the material at this density.
+
+        Falls back to ``self.growth.vapour`` (typically ``'fiducial'``) if ``dataset`` is ``'GD89'``
+        and the material has no legacy GD89 entry in ``sublimation_models.toml`` (e.g. enstatite, iron)."""
         from pycalima.models.dust_radiation.sublimation_kinetics import get_sublimation_model
 
-        return replace(get_sublimation_model(self.sublimation, dataset), density_gcm3=self.rho,
-                       **overrides)
+        try:
+            mod = get_sublimation_model(self.sublimation, dataset)
+        except KeyError:
+            if dataset == "GD89" and self.growth is not None and self.growth.vapour != dataset:
+                mod = get_sublimation_model(self.sublimation, self.growth.vapour)
+            else:
+                raise
+        return replace(mod, density_gcm3=self.rho, **overrides)
 
 
 def _record(name, key, rho, optics, shatter, sputtering, charging, sublimation, proxies=(), sources=None,
@@ -221,22 +232,33 @@ MATERIALS = {
                      sublimation="iron (sublimation_models.toml 'fiducial')"),
         growth=_IRON_GROWTH),
 }
-MATERIALS["olivine"] = MATERIALS["silicate"]
+_MATERIAL_ALIASES = {"olivine": "silicate"}
 
 
 def register_material(material: GrainMaterial, overwrite: bool = False) -> GrainMaterial:
     """Register a custom ``GrainMaterial`` in ``MATERIALS`` so ``get_material`` and ``GrowthOptions.scale`` accept it."""
     if not isinstance(material, GrainMaterial):
         raise TypeError(f"expected GrainMaterial, got {type(material).__name__}")
+    if material.growth is not None:
+        unknown_el = [e for e in material.growth.elements if e not in ELEMENT_AMU]
+        if unknown_el:
+            raise ValueError(f"material {material.name!r} has unknown growth elements {unknown_el}; "
+                             f"known: {sorted(ELEMENT_AMU)}")
     if material.name in MATERIALS and not overwrite:
         raise ValueError(f"material {material.name!r} already registered; pass overwrite=True to replace")
     MATERIALS[material.name] = material
     return material
 
 
+def resolve_material_name(name: str) -> str:
+    """Resolve material aliases (e.g. 'olivine' -> 'silicate')."""
+    return _MATERIAL_ALIASES.get(name, name)
+
+
 def get_material(name: str) -> GrainMaterial:
-    """The record of ``name``; unknown names raise KeyError."""
+    """The record of ``name`` (resolving aliases such as 'olivine' -> 'silicate'); unknown names raise KeyError."""
+    key = resolve_material_name(name)
     try:
-        return MATERIALS[name]
+        return MATERIALS[key]
     except KeyError:
         raise KeyError(f"unknown grain material {name!r}; known: {sorted(MATERIALS)}") from None
