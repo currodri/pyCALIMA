@@ -216,8 +216,11 @@ class CellInputs:
     - ``T_cmb`` [K]: the CMB temperature, 2.725/aexp (RAMSES's DustChemistryInfo%T_cmb, set by RTZ). The grains absorb
       its power, their emission at T_cmb per gram (``optics.cmb_power``: Kirchhoff, T^(4+beta) below the lowest node),
       in the dust temperature (review P1, 2026-12-09). None: no CMB.
+    - ``photo_active``: per photon group, whether it can drive a photoprocess (``photo_active``, F22). None: every
+      group; ``precool`` and ``update`` set it from their compositions.
 
-    A cell without photons (``photon_free``: no RT photons and no UV background) has no photoprocess (F22)."""
+    A cell without photons (``photon_free``: no RT photons in the photo-active groups and no UV background) has no
+    photoprocess (F22)."""
 
     T: float
     n_H: float
@@ -239,15 +242,23 @@ class CellInputs:
     x_ion: float | None = None
     c_red: float | None = None
     T_cmb: float | None = 2.725
+    photo_active: object = None
 
     @property
     def photon_free(self) -> bool:
-        """F22 (the user's decision of 2026-12-10): no RT photons (``photons`` None, or every N_g at or below
-        ``SMALL_NP``) and no UV background (``G0_bg`` <= 0). Such a cell has no photoprocess (``precool``): its charge
-        is collisional only (the solve with no photons: no photoemission, Gamma = 0), the explosion samples take no
+        """F22 (the user's decision of 2026-12-10; on the photo-active groups, the user's choice of 2026-12-11): no
+        RT photons in the groups that can drive a photoprocess (``photons`` None, or every N_g at or below
+        ``SMALL_NP`` where ``photo_active``; the others, such as the IR group the dust's own emission fills, do not
+        count) and no UV background (``G0_bg`` <= 0). Such a cell has no photoprocess (``precool``): its charge is
+        collisional only (the solve with no photons: no photoemission, Gamma = 0), the explosion samples take no
         photons, the covalent bins' band gaps no UV (no photo-dehydrogenation) and the bare fraction no
-        photodesorption (``bare_fraction``). The dust temperature keeps the CMB and the groups' absorbed power."""
-        no_rt = self.photons is None or bool(np.all(np.asarray(self.photons.N, float) <= SMALL_NP))
+        photodesorption (``bare_fraction``). The dust temperature keeps the CMB and every group's absorbed power."""
+        if self.photons is None:
+            no_rt = True
+        else:
+            N = np.asarray(self.photons.N, float)
+            act = np.ones(N.size, bool) if self.photo_active is None else np.asarray(self.photo_active, bool)
+            no_rt = bool(np.all((N <= SMALL_NP) | ~act))
         return no_rt and float(self.G0_bg) <= 0.0
 
     @property
@@ -351,6 +362,32 @@ class UpdateResult:
     keys: list = field(default_factory=list)
 
 
+def photo_active(compositions, L1) -> np.ndarray:
+    """F22's photo-active groups (the UV groups, the user's choice of 2026-12-11): per group of upper bounds L1 [eV],
+    whether it exceeds the photo-threshold of the compositions, the smallest of the photodesorption band's lower edge
+    (``charging.PD_BAND_LO``) and their charging models' thresholds, the photoemission threshold of a neutral grain
+    over their radii (``charging.AreaNodeCharging.photo_threshold``, computed once per model; a model without one
+    makes every group active). Photodetachment from Z < 0 is left out (``charging.photo_threshold``: its effect and
+    the warm-gas caveat). RAMSES computes it once at start-up over its chains (dust_charging's rtgroups_gsd_photo,
+    gsd_photo_active)."""
+    from .charging import PD_BAND_LO
+
+    e = PD_BAND_LO
+    for c in compositions:
+        if c.charging is not None:
+            e = min(e, float(getattr(c.charging, "photo_threshold", -np.inf)))
+    return np.asarray(L1, float) > e
+
+
+def _with_photo_mask(compositions, inputs):
+    """``inputs`` with ``photo_active`` set from the compositions where it is None and the cell has photons."""
+    import dataclasses
+
+    if inputs.photo_active is not None or inputs.photons is None:
+        return inputs
+    return dataclasses.replace(inputs, photo_active=photo_active(compositions, inputs.photons.L1))
+
+
 def precool(compositions, inputs: CellInputs, recombination: bool = False, grain_energy: bool = False,
             growth=None) -> Precool:
     """The dust at the substep's start, for the gas and the update (module doc).
@@ -376,11 +413,13 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
     fraction 1 - alpha s (``exchange.growth_stick`` at each bin's T_d and bare fraction; the molecular bins and the
     other ions unscaled). The law 'gd89' (mirror-only) and compositions without growth data are left unscaled.
 
-    A cell without photons (``CellInputs.photon_free``, F22) has no photoprocess: the charge and the explosion samples
-    take no photons, the band gaps no UV and the bare fraction no photodesorption."""
+    A cell without photons (``CellInputs.photon_free``, F22; on the photo-active groups, ``photo_active``, set here
+    from the compositions where ``inputs`` has none) has no photoprocess: the charge and the explosion samples take
+    no photons (in any group), the band gaps no UV and the bare fraction no photodesorption."""
     from .charging import PhotonGroups
     from .closures import area_node
 
+    inputs = _with_photo_mask(compositions, inputs)
     out = Precool([], [], [], [], [], [])
     for c in compositions:
         a_star, w = area_node(c.grid, c.N, c.M, c.method)
@@ -668,6 +707,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
     from .sputtering import sputter
 
     opt = opt or Options()
+    inputs = _with_photo_mask(compositions, inputs)         # (F22: the bare fraction's, without a precool)
     unknown = set(opt.processes) - PROCESSES
     if unknown:
         raise ValueError(f"unknown processes {sorted(unknown)}; known: {sorted(PROCESSES)}")

@@ -707,3 +707,68 @@ def test_the_bare_fraction_without_photons_is_ice_below_100_k():
     f = bare_fraction_h09(1e-4, 100.0, 0.0, Td)
     np.testing.assert_array_equal(f, bare_fraction_h09(1e-4, 100.0, 1e-5, Td))
     assert np.all((f[:3] > 0.0) & (f[:3] < 1.0)) and np.all(f[3:] == 1.0)
+
+
+def test_the_photo_threshold_is_the_neutral_grains_photoemission_threshold():
+    """F22 on the photo-active groups (the UV groups, the user's choice of 2026-12-11): a bin's photo-threshold is the
+    smallest IP(Z = 0, a) = W + e^2/a (1/2 + 2 (3 A)/a) over its radii, at its top radius as IP falls with a; the
+    layouts s14, carbon7 and the p5 bench (graphite to 1 um in each) give 4.40072 eV, below the photodesorption band's
+    5.6 eV, so only the IR group (0.1-1 eV) is masked. Silicate alone (W = 8 eV) gives 5.6 eV: groups 1 and 2."""
+    from pycalima.gsd.charging import PD_BAND_LO, photo_threshold
+    from pycalima.models.dust_charge import rt_group_charging as rg
+    from pycalima.models.dust_charge.shared_physics import E_STATC
+
+    ev = 1.602176634e-12
+
+    def ip0(W, a):
+        e2a = E_STATC ** 2 / a / ev
+        return W + 0.5 * e2a + 2.0 * e2a * (0.3e-8 / a)
+
+    for mat, W, (lo, hi) in (("graphite", 4.4, (1.05e-7, 2.00461286e-7)), ("silicate", 8.0, (1e-7, 2e-6)),
+                             ("graphite", 4.4, (3e-6, 1e-4))):
+        np.testing.assert_allclose(photo_threshold(mat, lo, hi), ip0(W, hi), rtol=1e-15)
+        assert photo_threshold(mat, lo, hi) < ip0(W, lo)
+    L1 = np.asarray(rg.DEFAULT_GROUP_L1)
+    e = min(PD_BAND_LO, photo_threshold("graphite", 5.310031469e-06, 1e-4), photo_threshold("silicate", 1e-7, 1e-4))
+    np.testing.assert_allclose(e, 4.40072, rtol=0, atol=5e-6)
+    np.testing.assert_array_equal(L1 > e, [False] + [True] * 7)
+    e_si = min(PD_BAND_LO, photo_threshold("silicate", 1e-7, 1e-4))
+    np.testing.assert_array_equal(L1 > e_si, [False, False] + [True] * 6)
+
+
+def test_a_cell_with_photons_in_the_ir_group_only_has_no_photoprocess(silicate_charging):
+    """F22 on the photo-active groups: photons in a group below the photo-threshold (here silicate's: groups 1 and 2,
+    up to 5.6 eV) do not make a photoprocess. precool sets ``CellInputs.photo_active`` from the compositions and then
+    gives the cell with photons in groups 1-2 only and no UV background the no-photon cell's charge, explosion samples
+    and bare fraction (no photodesorption); without the mask (every group active) the cell is not F22. With UV the
+    mask changes nothing."""
+    import dataclasses
+
+    from pycalima.gsd.cell import CellInputs, photo_active, precool
+
+    grid, ch = silicate_charging
+    c = _silicate_composition(grid, ch, 10.0)
+    ph = _isrf_photons(ch.L0, ch.L1)
+    act = photo_active([c], ch.L1)
+    np.testing.assert_array_equal(act, [False, False] + [True] * 6)
+    N_ir = np.zeros(ph.N.size)
+    N_ir[:2] = [3e-2, 1e-3]
+    ir = dataclasses.replace(ph, N=N_ir)
+    kw = dict(T=50.0, n_H=10.0, n_e=1e-3, gas={"Si": 1e-5, "O": 3e-3}, T_d=15.0)
+    assert not CellInputs(**kw, photons=ir).photon_free
+    assert CellInputs(**kw, photons=ir, photo_active=act).photon_free
+    assert not CellInputs(**kw, photons=ir, photo_active=act, G0_bg=1e-3).photon_free
+    p0 = precool([c], CellInputs(**kw))
+    p1 = precool([c], CellInputs(**kw, photons=ir))
+    np.testing.assert_array_equal(p1.states[0].Zmean, p0.states[0].Zmean)
+    np.testing.assert_array_equal(p1.heating[0], 0.0)
+    np.testing.assert_array_equal(p1.explosion[0].k, p0.explosion[0].k)
+    np.testing.assert_array_equal(p1.f_bare[0], 0.0)
+    # with UV: the mask the precool sets changes nothing (every group as given)
+    kw_uv = {**kw, "photons": ph}
+    pa = precool([c], CellInputs(**kw_uv))
+    pb = precool([c], CellInputs(**kw_uv, photo_active=np.ones(ph.N.size, bool)))
+    for k in ("heating", "cooling", "f_bare"):
+        np.testing.assert_array_equal(getattr(pa, k)[0], getattr(pb, k)[0])
+    np.testing.assert_array_equal(pa.states[0].Zmean, pb.states[0].Zmean)
+    assert np.all(pa.heating[0] > 0.0)

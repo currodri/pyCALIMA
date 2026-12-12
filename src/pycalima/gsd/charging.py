@@ -337,6 +337,39 @@ def effective_ions(ions):
     return [(n_eff, 1.0, M_H)] + [(n, z, m) for n, z, m in ions if z != 1.0]
 
 
+#: the photodesorption band's lower edge [eV]: RAMSES's G0_total, the local field of the ice coverage, sums the groups
+#: whose mean energy lies in (5.6, 13.6) eV (rtz_cooling_module); a bound of F22's photo-threshold (``cell.photo_active``)
+PD_BAND_LO = 5.6
+#: the radii per bin of ``photo_threshold``'s scan (RAMSES's GSD_PHOTO_SCAN)
+N_PHOTO_SCAN = 256
+
+
+def photo_threshold(material, a_lo, a_hi, n=N_PHOTO_SCAN):
+    """F22's photo-threshold of a bin [a_lo, a_hi] [cm] of ``material`` (a ``wdb06_yields`` label) [eV]: the smallest
+    photoemission threshold of a neutral grain, IP(Z = 0, a) (WDB06 eq. 2, with the size term the kernels use:
+    ``wdb06_yields.ionisation_potential``), over n radii from a_lo to a_hi (uniform in ln a, both edges exact). A
+    photon group whose upper bound exceeds the smallest of these and of ``PD_BAND_LO`` is photo-active
+    (``cell.photo_active``; F22 on the UV groups, the user's choice of 2026-12-11). RAMSES computes the same
+    (dust_charging's rtgroups_gsd_photo).
+
+    Photodetachment from Z < 0 is left out (the user's decision of 2026-12-11): from the most negative charge the
+    solver allows, Zmin, it needs only ~0.85 eV on silicate near 1.1 nm (Zmin = -3), which would keep the IR group
+    (0.1-1 eV) active in every layout (s14, carbon7, the p5 bench). In cold and hot cells without UV its effect is
+    nil: with only the IR group filled (N_1 = 1e-2 and 1e2 cm^-3) against no photons, on s14's silicate bin 0 at
+    1.05-1.6 nm (RAMSES's U grid), <Z> and Gamma are identical in double precision at 15 K (n_e 1e-3 cm^-3), 80 K
+    (0.024), 3e5 K, 1e6 K and 1e7 K, as P(Zmin) underflows. In warm ionised gas, where electron capture takes the
+    small grains to Zmin, it is not: at a ~ 1.1 nm, |d<Z>| is 7.5e-3 (N_1 = 1) and 0.16 (N_1 = 1e2) at 8e3 K (n_e
+    0.1), 1.5e-3 and 0.12 at 3e4 K, 1e-5 and 1.28 at 1e5 K (n_e 1), Gamma below 3e-19 erg/s per grain: such a cell
+    with IR photons only and no UV background is F22, its IR group zeroed in the charge."""
+    from pycalima.models.dust_charge import wdb06_yields as wy
+
+    la, lb = math.log(a_lo), math.log(a_hi)
+    radii = np.exp(la + np.arange(n) * ((lb - la) / (n - 1)))
+    radii[0], radii[-1] = a_lo, a_hi
+    W = float(wy.MATERIALS[material]["W"])
+    return min(float(wy.ionisation_potential(W, 0.0, float(a), material)) for a in radii)
+
+
 class AreaNodeCharging:
     """One charge solve per bin at its area node, the grain-rate method of RAMSES (decided 2026-11-18).
 
@@ -389,6 +422,18 @@ class AreaNodeCharging:
         self.gap_nodes = np.asarray(gap_nodes, float)
         self.gap_tables = {int(i): [[bin_table(wy.acx_label(e), float(r), self.L0, self.L1, cache, self.u_grid)
                                      for r in self.node_radii[i]] for e in self.gap_nodes] for i in self.gap_bins}
+
+    @functools.cached_property
+    def photo_threshold(self) -> float:
+        """F22's photo-threshold of these bins [eV] (``photo_threshold``, the user's choice of 2026-12-11): the smallest
+        over the bins, from each bin's lowest to its highest table radius, the covalent bins' at every band-gap node
+        (their ``acx<E_g>`` materials) included. Computed once, on first use."""
+        from pycalima.models.dust_charge import wdb06_yields as wy
+
+        e = [photo_threshold(self.wdb06_material, float(t[0]["a"]), float(t[-1]["a"])) for t in self.node_tables]
+        e += [photo_threshold(wy.acx_label(g), float(t[0]["a"]), float(t[-1]["a"]))
+              for i in self.gap_bins for g, t in zip(self.gap_nodes, self.gap_tables[int(i)], strict=True)]
+        return min(e)
 
     def table_at(self, i, a, gap=None):
         """Bin i's table at radius a, which must lie inside the bin; for a covalent bin with ``gap`` [eV], at that
