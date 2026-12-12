@@ -569,6 +569,7 @@ def bare_fraction_h09(n_O, T, G0, T_d, dark=False, G0_cr=H09_G0_CR_REF, zeta_cr=
 
     With ``o_sticking=True`` (default), both the gas-temperature and dust-temperature transitions
     are C^inf-smooth with zero hard cutoffs:
+
     - O physisorption sticking uses Hollenbach & McKee (1979, Eq. 3.7) ``hm79_o_sticking(T, T_d)``,
       rolling off smoothly as T^-2 in warm/hot gas.
     - Desorption sums photodesorption ``(G0 + G0_cr_eff) * F0 * Y`` with H2O thermal desorption
@@ -983,11 +984,11 @@ def multi_chain_exchange(chains: List[tuple], gas: dict, stages: dict, T_gas: fl
 
     Each entry in ``chains`` is ``(pop, key, per_gram, shares)`` for one exchanging chain.
     Chains are partitioned into connected components by shared formula elements:
+
     - Single-chain components call ``chain_exchange`` directly (bit-identical, zero overhead).
-    - Multi-chain components freeze each chain's key element, group chains by key, and run
-      block Gauss-Seidel sweeps using ``_implicit_step`` per key group until every shared
-      element converges to ``10 * rtol`` (up to ``max_sweeps``, else restore all chains and
-      raise ``StepRejected``).
+    - Multi-chain components freeze each chain's key element, group chains by key, and solve
+      via ``_implicit_step`` (single key) or damped Newton over the distinct key densities
+      (multi-key, up to ``max_sweeps`` iterations, else restore all chains and raise ``StepRejected``).
 
     Returns ``(results_list, gas_new, d_stages_total)`` where ``results_list`` has one
     ``ChainResult`` per input chain (in the input order), ``gas_new`` maps every exchanged
