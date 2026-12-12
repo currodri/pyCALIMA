@@ -780,7 +780,7 @@ def test_gd89_through_the_cell_is_todays_exchange_bit_for_bit(sil_charging):
                      neutral={"Si": 0.4})
     pre = precool([c], inp)
     res = update([c], inp, pre, 3e6 * YR, Options(processes=frozenset({"accretion"}),
-                                                  growth=GrowthOptions(law="gd89")))
+                                                  growth=GrowthOptions(law="gd89"), top_deposit=False))
     pop = Population(model, grid, N.copy(), M.copy(), np.full(grid.n_bins, 18.0), nucleation=False,
                      neutral_fraction=0.4, ion_focusing=pre.states[0].ion_focusing_of())
     gas = {"Si": 30.0 * 3.24e-6}
@@ -804,7 +804,7 @@ def test_the_default_law_through_the_cell(sil_charging):
     inp = _cnm(ch, n_H=300.0)
     pre = precool([c], inp)
     dt = 1e6 * YR
-    res = update([c], inp, pre, dt, Options(processes=frozenset({"accretion"})))
+    res = update([c], inp, pre, dt, Options(processes=frozenset({"accretion"}), top_deposit=False))  # (the module's)
     mat = get_material("silicate")
     gas = {e: inp.gas[e] for e in mat.growth.elements}
     st = {e: inp.stage_fractions(e) for e in gas}

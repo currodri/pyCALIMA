@@ -273,7 +273,8 @@ def _carbon_composition(grid, N, M):
 
 def test_update_equals_the_modules_in_order(carbon):
     """The oracle: collide, then sputter, then exchange_step, called directly, give update's result to round-off. With
-    the 'gd89' law the exchange is today's ``exchange_step`` bit for bit."""
+    the 'gd89' law the exchange is today's ``exchange_step`` bit for bit. (What grows past the top kept apart:
+    ``Options.top_deposit = False``; the deposit's own oracle is the next test.)"""
     from pycalima.gsd.cell import CellInputs, Options, update
     from pycalima.gsd.exchange import GrowthOptions
     from pycalima.gsd.collisions import collide
@@ -288,7 +289,7 @@ def test_update_equals_the_modules_in_order(carbon):
     gas0 = {"C": 1e-4 * n_H}
     c = _carbon_composition(grid, N, M)
     inp = CellInputs(T=T, n_H=n_H, n_e=1e-2, gas=gas0, v_turb=2.6e5, L=10.0 * PC)
-    res = update([c], inp, None, dt, Options(growth=GrowthOptions(law="gd89")))
+    res = update([c], inp, None, dt, Options(growth=GrowthOptions(law="gd89"), top_deposit=False))
 
     rv = RelativeVelocity(T=T, n_H=n_H, mu=1.4, v_turb=2.6e5, L=10.0 * PC)
     model = GrainCollisions(get_material("themis_ac").shatter, rv, law="KT10", alpha_f=3.3, coagulation=True,
@@ -311,6 +312,50 @@ def test_update_equals_the_modules_in_order(carbon):
     floor = X_TRACE * (gas0["C"] * M_C + M.sum()) + 1e-60
     duu = max(abs(res.gas["C"] - gas0["C"]) / gas0["C"], abs(c.M.sum() + c.overflow_M - M.sum()) / (M.sum() + floor))
     assert res.duu == pytest.approx(duu, rel=1e-12) and res.duu > 0.0
+
+
+@pytest.mark.parametrize("process", ["collisions", "accretion"])
+def test_update_deposits_what_grows_past_the_top_in_the_top_bin_as_ramses(carbon, process):
+    """On a grid without the overflow bin, what the collisions or the exchange grow past the top goes into the top
+    bin right after each, as RAMSES's gsd_top_deposit (merged audit CODE C1): N_top, M_top += oN, oM, then N_top
+    raised to M_top / m_max. The oracle: collide (or exchange_step), then the deposit, called directly. Nothing is
+    kept apart, and the elements are conserved."""
+    from pycalima.gsd.cell import CellInputs, Options, update
+    from pycalima.gsd.collisions import collide
+    from pycalima.gsd.exchange import GrowthOptions, Population, exchange_step
+    from pycalima.gsd.materials import get_material
+    from pycalima.gsd.shattering import GrainCollisions
+    from pycalima.gsd.velocities import RelativeVelocity
+
+    grid, N, M = carbon
+    N, M = N.copy(), M.copy()
+    N[-1], M[-1] = 50.0 * N[-1], 50.0 * M[-1]                         # the top bin full, so that it grows past
+    T, n_H, dt, L = 20.0, 1e4, 3e7 * YR, 0.1 * PC
+    gas0 = {"C": 3e-4 * n_H}
+    c = _carbon_composition(grid, N, M)
+    inp = CellInputs(T=T, n_H=n_H, n_e=1e-4, gas=gas0, v_turb=2.6e5, L=L)
+    if process == "collisions":
+        res = update([c], inp, None, dt, Options(processes=frozenset({"shattering", "coagulation"})))
+        rv = RelativeVelocity(T=T, n_H=n_H, mu=1.4, v_turb=2.6e5, L=L)
+        model = GrainCollisions(get_material("themis_ac").shatter, rv, law="KT10", alpha_f=3.3, coagulation=True,
+                                a_frag_min=float(grid.a_edges[0]), collector="remove", n_speed=4, table_ppd=24,
+                                threads=1)
+        r = collide(grid, N.copy(), M.copy(), model, dt, errmax=1e-3)
+        N1, M1, oN, oM = r["N"], r["M"], r["overflow_N"], r["overflow_M"]
+    else:
+        res = update([c], inp, None, dt, Options(processes=frozenset({"accretion"}),
+                                                  growth=GrowthOptions(law="gd89", co="none")))
+        pop = Population(get_material("themis_ac").sublimation_model(), grid, N.copy(), M.copy(),
+                         np.full(grid.n_bins, 20.0), nucleation=False)
+        exchange_step([pop], dict(gas0), T, dt)
+        N1, M1, oN, oM = pop.N, pop.M, pop.overflow_N, pop.overflow_M
+    assert oM > 0.0                                                   # it grew past the top
+    N2, M2 = N1.copy(), M1.copy()
+    N2[-1], M2[-1] = N2[-1] + oN, M2[-1] + oM
+    N2[-1] = max(N2[-1], M2[-1] / grid.m_edges[-1])
+    assert np.array_equal(c.N, N2) and np.array_equal(c.M, M2) and c.overflow_M == 0.0
+    assert c.M[-1] / c.N[-1] <= grid.m_edges[-1] * (1.0 + 1e-15)
+    assert abs(res.conservation["C"]) < 1e-14
 
 
 def test_update_with_every_process_off_changes_nothing(carbon):
@@ -405,7 +450,7 @@ def test_update_with_the_pair_rule_equals_collide_with_it():
     c.pair_rule = rule
     dt = 1e5 * YR
     res = update([c], CellInputs(10.0, 1e4, 1e-4, {"C": 1.0}), None, dt,
-                 Options(processes=frozenset({"coagulation", "shattering"})))
+                 Options(processes=frozenset({"coagulation", "shattering"}), top_deposit=False))  # (collide's own)
     model = GrainCollisions(get_material("themis_ac").shatter, RelativeVelocity(T=10.0, n_H=1e4, mu=1.4),
                             coagulation=True, a_frag_min=float(grid.a_edges[0]), collector="remove", threads=1,
                             pair_rule=rule)
@@ -438,7 +483,7 @@ def test_a_passive_overflow_bin_is_the_grid_below_plus_what_grew_past_it(carbon)
     from pycalima.gsd.cell import Options, update
 
     grid, N, M = carbon
-    opt = _accreting()
+    opt = _accreting(top_deposit=False)                             # the plain grid keeps it apart, as the bin does
     plain = _carbon_composition(grid, N, M)
     r0 = update([plain], _accreting_inputs(), None, 3e7 * YR, opt)
     go = grid.with_overflow(1e-3)
@@ -460,7 +505,7 @@ def test_an_active_overflow_bin_is_an_ordinary_bin(carbon):
     grid, N, M = carbon
     go = grid.with_overflow(1e-3)
     N1, M1 = np.append(N, 1e-3 * N[-1]), np.append(M, 1e-3 * N[-1] * go.m_edges[-2] * 2.0)
-    opt = _accreting()
+    opt = _accreting(top_deposit=False)                             # past the active bin: kept apart in both
     a = _carbon_composition(go, N1, M1)
     ref = _carbon_composition(MassGrid(go.m_edges, go.rho), N1, M1)
     assert M1[-1] > opt.overflow_gate * M1.sum()                    # active from the start

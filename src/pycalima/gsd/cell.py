@@ -36,10 +36,17 @@ replaces).
 These two calls are the whole interface. Their inputs and outputs are plain per-cell quantities, and nothing outside
 this module calls the operators below for a cell.
 
+On a grid without the overflow bin (every RAMSES layout), what the collisions or the exchange grow past the grid's
+top goes into its top bin right after that process, as RAMSES's gsd_top_deposit (``Options.top_deposit``; merged
+audit CODE C1): the mass exact, the number raised to the top bin's mass over the top edge where its mean mass would
+pass it (labelled: the true grains are heavier). ``Options.top_deposit = False`` keeps it apart in
+``Composition.overflow_M`` instead (the mirror before C1; the number is dropped).
+
 A composition's grid may end in the overflow bin (``grid.MassGrid.with_overflow``, 1-10 um, decided 2026-11-23).
 While it holds at most ``Options.overflow_gate`` of the composition's mass it is carried passively: the operators
-run on the grid below it, and what grows past that grid's top is added to it. Above the gate it is an ordinary bin.
-``update`` reports its share, with a warning above ``Options.overflow_warn`` (``strict``: an error).
+run on the grid below it, and what grows past that grid's top is added to it. Above the gate it is an ordinary bin
+(what grows past it goes to ``Composition.overflow_M``). ``update`` reports its share, with a warning above
+``Options.overflow_warn`` (``strict``: an error).
 """
 from __future__ import annotations
 
@@ -101,7 +108,8 @@ class Composition:
       also solved at the charge-table radii of the bins near that threshold, so the sink integrates it over their
       profile from more than the area nodes (``precool``). Off: the area nodes only (before 2026-11-28; a bin then
       explodes or not by where its node falls, and the result changed by 3-5 % from 64 to 128 bins).
-    - ``overflow_M``: collects the mass that leaves the top of the grid.
+    - ``overflow_M``: collects the mass that leaves the top of the grid where it is not deposited in the top bin
+      (``Options.top_deposit`` False, or an active overflow bin).
     - ``collisional_heating``: the gas-grain collisional heating of the grains, a callable (inputs, area, T_d) ->
       [erg s^-1 cm^-3] for a grain area per volume ``area`` [cm^2 cm^-3] (``Precool.area``) at dust temperature T_d,
       in the dust temperature's balance (``precool(..., grain_energy=True)``; RAMSES's BH80 law, labelled: the mirror
@@ -291,6 +299,7 @@ class Options:
     alpha_frag: float = 3.3              # fragments' dN/da ~ a^-alpha (shattering and explosion)
     explosion_route: str = "fragments"   # 'fragments' (decided 2026-11-23) or 'gas'
     explosion_cascade: bool = True       # fragments landing on exploding grains explode within the substep (_explode)
+    top_deposit: bool = True             # past a grid's top into its top bin (no overflow bin; RAMSES; CODE C1)
     overflow_gate: float = 1e-6          # the overflow bin is passive at or below this share of the mass
     overflow_warn: float = 0.01          # warn above this share
     strict: bool = False                 # raise instead of warning
@@ -736,12 +745,16 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             mb = c.molecular_bins
             mol0, grain0 = c.M[:mb].copy(), float(np.sum(c.M[mb:])) + c.overflow_M
             over_N, over_M = 0.0, 0.0                       # grown past g's top this substep
+            deposit = opt.top_deposit and not c.grid.overflow   # into the top bin at once (gsd_top_deposit)
             jump = 0.0                                      # spikes carried below the grid (RAMSES gsd_jump_m)
             state = None if pre is None else pre.states[k]
             if opt.processes & {"shattering", "coagulation"}:
                 r = collide(g, N, M, _collisions(c, inputs, opt, state), dt, errmax=opt.errmax, method=c.method)
                 N, M = r["N"], r["M"]
-                over_N, over_M = over_N + r["overflow_N"], over_M + r["overflow_M"]
+                if deposit:
+                    N, M = _top_deposit(g, N, M, r["overflow_N"], r["overflow_M"])
+                else:
+                    over_N, over_M = over_N + r["overflow_N"], over_M + r["overflow_M"]
                 _to_gas(gas, d_st, c, r["sink_M"], inputs)
             expl = None if pre is None else pre.explosion[k]
             law_on = isinstance(expl, DisruptionSamples)
@@ -771,7 +784,10 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             if "accretion" in opt.processes and c.exchanges:
                 pop, res, avail = _exchange(c, g, N, M, inputs, pre, k, state, dt, opt.growth, gas)
                 N, M = np.concatenate([N[:mb], pop.N]), np.concatenate([M[:mb], pop.M])
-                over_N, over_M = over_N + pop.overflow_N, over_M + pop.overflow_M
+                if deposit:
+                    N, M = _top_deposit(g, N, M, pop.overflow_N, pop.overflow_M)
+                else:
+                    over_N, over_M = over_N + pop.overflow_N, over_M + pop.overflow_M
                 for e, v in res.gas.items():                # the free gas changed; what is in CO did not
                     gas[e] = (gas[e] - avail[e]) + v
                     d_st[e] = d_st.get(e, 0.0) + res.d_stages[e]
@@ -807,6 +823,19 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
     after = _element_totals(compositions, gas)
     cons = {e: (after[e] - before[e]) / before[e] if before[e] > 0 else 0.0 for e in before}
     return UpdateResult(gas, duu, cons, shares, d_st, keys)
+
+
+def _top_deposit(g, N, M, oN, oM):
+    """What grew past the top of grid g (oN [cm^-3], oM [g cm^-3]) into its top bin, as RAMSES's gsd_top_deposit:
+    N_top, M_top += oN, oM, then N_top raised to M_top over the top edge if the bin's mean mass would pass it (the
+    mass exact, the number labelled); nothing without mass (merged audit CODE C1)."""
+    if not oM > 0.0:
+        return N, M
+    N, M = np.array(N, float), np.array(M, float)
+    N[-1] += oN
+    M[-1] += oM
+    N[-1] = max(N[-1], M[-1] / g.m_edges[-1])
+    return N, M
 
 
 def _to_gas(gas, d_st, c, dM, inputs):
