@@ -969,8 +969,8 @@ def electron_transmission(Zs, a, T, material):
 ELECTRON_STICKING = "smooth"
 ELECTRON_STICKINGS = ("smooth", "step", "wd01")
 
-#: the smooth sticking's reflection (CALIMA_GSD_dev studies/kev_sticking_lit_20261210 sec. 7, kev_sticking_smooth_
-#: 20261210): WD01's elastic reflection p_es of a low-energy electron; eta, the backscatter coefficient of primaries
+#: the smooth sticking's reflection (CALIMA_GSD_dev studies/kev_sticking_lit_20261210 sec. 7,
+#: ``kev_sticking_smooth_20261210``): WD01's elastic reflection p_es of a low-energy electron; eta, the backscatter coefficient of primaries
 #: above ~100 eV for isotropic incidence (carbon 0.16-0.21 at 0.1-20 keV; Al, as a proxy for silicate, 0.25-0.28:
 #: cosine-weighted averages of measured angular data; the a-C materials take graphite's); E_r [eV], the energy over
 #: which the elastic reflection gives way to it (the literature places it at 10-70 eV)

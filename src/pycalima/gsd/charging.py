@@ -276,10 +276,13 @@ def blend_table(t_lo, t_hi, a):
     for k in ("U", "L0", "L1", "log10_Ts", "log10_Thot"):
         if not np.allclose(t_lo[k], t_hi[k]):
             raise ValueError(f"tables differ in {k!r}")
+    if any((k in t_lo) != (k in t_hi) for k in rg.KEV_KEYS):
+        raise ValueError("tables differ in their electron sticking (stick_n, stick_e)")
+    keys = rg.TABULATED_KEYS + tuple(k for k in rg.KEV_KEYS if k in t_lo)
     a0, a1, a = float(t_lo["a"]), float(t_hi["a"]), float(a)
     w = 0.0 if a1 == a0 else math.log(a / a0) / math.log(a1 / a0)
-    out = {k: v for k, v in t_lo.items() if k not in rg.TABULATED_KEYS}
-    for k in rg.TABULATED_KEYS:
+    out = {k: v for k, v in t_lo.items() if k not in keys}
+    for k in keys:
         lo, hi = np.asarray(t_lo[k], float), np.asarray(t_hi[k], float)
         if k in _PER_GRAIN_KEYS:
             out[k] = a * a * ((1.0 - w) * lo / (a0 * a0) + w * hi / (a1 * a1))
