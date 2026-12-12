@@ -400,7 +400,11 @@ class GrowthOptions:
       'dubois'), 'cell' (the cell's n_CO, required), 'dubois' (no gas carbon above ``co_density``) or 'none'.
     - ``co_density`` [cm^-3]: the n_H of the Dubois+24 cut.
     - ``cap`` [s^-1]: 'lebourlot12' only, RAMSES's ``max_accretion_rate`` on (dM/dt)/M, i.e. da/dt <= cap a / 3 (RAMSES's
-      default 1e-7); None: no cap."""
+      default 1e-7); None: no cap.
+
+    An option set away from its default where its law or choice ignores it is refused: ``sticking`` under any law but
+    'reactants', ``alpha`` with any sticking but 'constant', ``cap`` under any law but 'lebourlot12' (None is accepted
+    everywhere) and ``co_density`` with co 'cell' or 'none'."""
 
     law: str = "reactants"
     sticking: str = "esmerian26"
@@ -440,6 +444,15 @@ class GrowthOptions:
             raise ValueError("GrowthOptions.s_ice0 must lie in [0, 1]")
         if self.s_ice0 != 0.0 and self.ice_model != "bare":
             raise ValueError(f"GrowthOptions.s_ice0 is used by ice 'bare' only, not {self.ice_model!r}")
+        # the other options a law or choice would silently ignore, set away from their defaults (merged audit CODE B10)
+        if self.sticking != "esmerian26" and self.law != "reactants":
+            raise ValueError(f"GrowthOptions.sticking is used by law 'reactants' only ({self.law!r} has its own)")
+        if self.alpha != 0.3 and self.sticking != "constant":
+            raise ValueError(f"GrowthOptions.alpha is used by sticking 'constant' only, not {self.sticking!r}")
+        if self.cap not in (None, 1e-7) and self.law != "lebourlot12":
+            raise ValueError(f"GrowthOptions.cap is used by law 'lebourlot12' only, not {self.law!r}")
+        if self.co_density != 1e3 and self.co in ("cell", "none"):
+            raise ValueError(f"GrowthOptions.co_density is used by co 'dubois' and 'auto' only, not {self.co!r}")
 
     def scale_of(self, name: str) -> float:
         """The low-T_d sticking factor of material ``name`` (``scale``; 1 if not named)."""

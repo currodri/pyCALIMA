@@ -112,9 +112,16 @@ def test_growth_options_validate_and_each_law_has_its_ice():
     for bad in (dict(law="c15"), dict(sticking="one"), dict(ice="floor"), dict(co="always"), dict(alpha=0.0),
                 dict(law="lebourlot12", scale=[("silicate", 3.0)]), dict(law="gd89", scale=[("silicate", 3.0)]),
                 dict(scale=[("silicates", 3.0)]), dict(law="gd89", ice="none"), dict(law="gd89", ice="bare"),
-                dict(law="gd89", s_ice0=0.25)):
+                dict(law="gd89", s_ice0=0.25),
+                # and those of merged audit CODE B10
+                dict(law="lebourlot12", sticking="unity"), dict(law="gd89", sticking="constant"),
+                dict(alpha=0.5), dict(sticking="unity", alpha=0.5), dict(cap=1e-6), dict(law="gd89", cap=1e-6),
+                dict(co="cell", co_density=1e4), dict(co="none", co_density=1e4)):
         with pytest.raises(ValueError):
             GrowthOptions(**bad)
+    for good in (dict(sticking="constant", alpha=0.5), dict(law="lebourlot12", cap=1e-6), dict(cap=None),
+                 dict(law="gd89", cap=None), dict(co="dubois", co_density=1e4), dict(co_density=1e4)):
+        GrowthOptions(**good)
 
 
 @pytest.mark.parametrize("option, expected", [("esmerian26", None), ("unity", 1.0), ("constant", 0.3),

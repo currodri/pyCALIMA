@@ -66,6 +66,7 @@ from .grid import MassGrid
 C_CGS = 2.99792458e10                # [cm/s], the photon rates' default speed of light (``CellInputs.c_red``)
 SMALL_NP = 1e-50                     # [cm^-3]: a photon group at or below this is empty (RAMSES's dinfo%smallNp; F22)
 X_TRACE = 1e-6                       # dUU's trace floor in units of the element mass (RAMSES dust_commons x_trace)
+EROSION_CACHE = 64                   # cell conditions (T, n_H, ions) of ``Composition.erosion`` kept per composition
 
 #: the processes ``update`` knows; ``Options.processes`` switches them
 PROCESSES = frozenset({"shattering", "coagulation", "explosion", "emission", "sputtering", "accretion"})
@@ -195,14 +196,18 @@ class Composition:
         from .sputtering import SOLAR_IONS, cell_ions, erosion_rate
 
         if callable(self.sputtering):
-            key = (float(T), float(n_H))
-            if key not in self._erosion:
-                self._erosion[key] = self.sputtering(T, n_H)
-            return self._erosion[key]
+            return self._cached_erosion((float(T), float(n_H)), lambda: self.sputtering(T, n_H))
         ions = SOLAR_IONS if elements is None else cell_ions(elements, n_H)
-        key = (float(T), float(n_H), ions)
+        return self._cached_erosion((float(T), float(n_H), ions),
+                                    lambda: erosion_rate(self.sputtering, T, n_H, rho=self.grid.rho, ions=ions))
+
+    def _cached_erosion(self, key, make):
+        """The erosion of ``key`` from the cache, else ``make()``: at most ``EROSION_CACHE`` conditions, the oldest
+        dropped first (merged audit CODE B10)."""
         if key not in self._erosion:
-            self._erosion[key] = erosion_rate(self.sputtering, T, n_H, rho=self.grid.rho, ions=ions)
+            while len(self._erosion) >= EROSION_CACHE:
+                self._erosion.pop(next(iter(self._erosion)))
+            self._erosion[key] = make()
         return self._erosion[key]
 
 
@@ -443,13 +448,20 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
 
     A bin with number and no mass (M <= 0) is taken as empty here: no closure spike at its lower edge, no explosion
     samples (RAMSES's precool zeroes its Nb, and the cooling step the number of a bin with no mass; merged audit CODE
-    B4)."""
+    B4).
+
+    A composition whose ``AreaNodeCharging`` has another ``method`` than its own is refused (merged audit CODE B10):
+    the charge is solved at the charging's area nodes."""
     from .charging import PhotonGroups
-    from .closures import area_node
+    from .closures import area_node, resolve
 
     inputs = _with_photo_mask(compositions, inputs)
     out = Precool([], [], [], [], [], [])
     for c in compositions:
+        if c.charging is not None and hasattr(c.charging, "method") \
+                and resolve(c.method) != resolve(c.charging.method):
+            raise ValueError(f"{c.key} grains: the charging's method differs from the composition's: the charge "
+                             "would be solved at other area nodes than the explosion's and the heating's weights")
         if np.any((np.asarray(c.N, float) > 0.0) & (np.asarray(c.M, float) <= 0.0)):
             c = replace(c, N=np.where(np.asarray(c.M, float) > 0.0, c.N, 0.0))
         a_star, w = area_node(c.grid, c.N, c.M, c.method)

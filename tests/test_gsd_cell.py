@@ -252,6 +252,24 @@ def test_a_bin_with_number_and_no_mass_is_empty_in_precool(silicate_charging):
     np.testing.assert_array_equal(p.explosion[0].k, p0.explosion[0].k)
 
 
+def test_precool_refuses_a_charging_with_another_method(silicate_charging):
+    """The charge is solved at the charging's area nodes: a composition whose ``AreaNodeCharging`` has another
+    method is refused, and the same method by name or by default is accepted (merged audit CODE B10)."""
+    from dataclasses import replace
+
+    from pycalima.gsd.cell import CellInputs, precool
+    from pycalima.gsd.closures import DEFAULT_METHOD
+
+    grid, ch = silicate_charging
+    inp = CellInputs(T=600.0, n_H=5e4, n_e=7.0, gas={"Si": 1.0}, photons=_isrf_photons(ch.L0, ch.L1, 2e4))
+    c = _silicate_composition(grid, ch, 5e4)
+    assert ch.method is None
+    with pytest.raises(ValueError, match="method differs"):
+        precool([replace(c, method="pl2m")], inp)
+    p0, p1 = precool([c], inp), precool([replace(c, method=DEFAULT_METHOD)], inp)
+    np.testing.assert_array_equal(p0.heating[0], p1.heating[0])
+
+
 def test_precool_neutral_grains(carbon):
     from pycalima.gsd.cell import CellInputs, Composition, precool
     from pycalima.gsd.closures import pieces, radius_moments
@@ -301,6 +319,23 @@ def test_the_sputtering_takes_the_cells_elements(carbon):
     N1, M1, _dM = sputter(grid, N.copy(), M.copy(), f_rich, dt, method=c.method)
     np.testing.assert_array_equal(c.N, N1)
     np.testing.assert_array_equal(c.M, M1)
+
+
+def test_the_erosion_cache_is_bounded(carbon):
+    """``Composition.erosion`` keeps at most ``EROSION_CACHE`` cell conditions, dropping the oldest first; a dropped
+    condition is computed again, equal (merged audit CODE B10)."""
+    from pycalima.gsd import cell as gcell
+    from pycalima.gsd.sputtering import SOLAR_IONS
+
+    grid, N, M = carbon
+    c = _carbon_composition(grid, N, M)
+    a = np.array([1e-7, 1e-5])
+    first = c.erosion(1e6, 0.01)(a)
+    for i in range(gcell.EROSION_CACHE + 5):
+        c.erosion(1e6 * (1.0 + 0.01 * (i + 1)), 0.01)
+    assert len(c._erosion) == gcell.EROSION_CACHE
+    assert (1e6, 0.01, SOLAR_IONS) not in c._erosion
+    np.testing.assert_array_equal(c.erosion(1e6, 0.01)(a), first)
 
 
 def test_update_equals_the_modules_in_order(carbon):
