@@ -1529,72 +1529,243 @@ def effective_charge_number(z,v_ion):
     return z_eff
 
 @njit(cache=True)
+def _icru49_mean_excitation_eV(Zd):
+    """ICRU Report 49 elemental mean excitation energy I [eV] for Bethe-Bloch."""
+    z = int(round(Zd))
+    if z == 1:
+        return 19.2
+    elif z == 2:
+        return 41.8
+    elif z == 6:
+        return 78.0
+    elif z == 7:
+        return 82.0
+    elif z == 8:
+        return 95.0
+    elif z == 10:
+        return 137.0
+    elif z == 12:
+        return 156.0
+    elif z == 13:
+        return 166.0
+    elif z == 14:
+        return 173.0
+    elif z == 16:
+        return 180.0
+    elif z == 26:
+        return 286.0
+    elif z < 13:
+        return 12.0 * float(z) + 7.0
+    else:
+        return 9.76 * float(z) + 58.8 * float(z)**(-0.19)
+
+
+@njit(cache=True)
 def electronic_stopping_cs(n_dust,ne_val,Zi,Zd,Md,Mi,E):
-    
-    hbar = 6.626176e-27/(2.*np.pi) # [erg s]
-    me = 9.10938e-28 # [g]
-    a_sc = screening_length(Zi,Zd) # [cm]
-    
-    Z = (float(Zi)**(2./3.) + float(Zd)**(2./3.))**(3./2.)
-    E0 = hbar**2. / (2.*me) * (3*np.pi*2.*ne_val*n_dust)**(2./3.)
-    v0 = np.sqrt(2.*E0/me)
-    v = np.sqrt(2. * E / Mi)
-    
-    S = 8. * np.pi * Zi**(1./6.) * Zi * Zd / Z * a_sc * elem_charge**2. * (v/v0)
-    return S
+    """Per-atom electronic stopping cross-section S_e [erg cm^2].
+
+    Uses Lindhard-Scharff (1961) at low velocities blended harmonically (p=2)
+    with non-relativistic Bethe-Bloch (with Barkas/Bohr effective charge and
+    ICRU-49 elemental mean excitation energy) above the Bragg peak.
+    ``n_dust`` and ``ne_val`` are retained for backwards-compatible signature.
+    """
+    me = 9.1093837e-28  # [g]
+    a0_cm = 5.29177210903e-9  # [cm] Bohr radius
+    v = np.sqrt(2.0 * E / Mi)
+    Z_comb = (float(Zi)**(2.0 / 3.0) + float(Zd)**(2.0 / 3.0))**1.5
+    S_ls = (8.0 * np.pi * (float(Zi)**(1.0 / 6.0)) * float(Zi) * float(Zd) / Z_comb
+            * a0_cm * elem_charge**2 * (v / au2cgs_v))
+
+    I_erg = _icru49_mean_excitation_eV(Zd) * eV2erg
+    arg = 2.0 * me * v * v / I_erg
+    if arg > np.e:
+        z_eff = float(Zi) * (1.0 - np.exp(-125.0 * (v / c) * float(Zi)**(-2.0 / 3.0)))
+        S_bethe = 4.0 * np.pi * z_eff * z_eff * (elem_charge**4) * float(Zd) / (me * v * v) * np.log(arg)
+        return 1.0 / np.sqrt(1.0 / (S_ls * S_ls) + 1.0 / (S_bethe * S_bethe))
+    return S_ls
+
+
+@njit(cache=True)
+def _pral_projected_range_arrays(E_init, m_ion, s_dust, Zi, z_elems, m_elems, f_elems, n_nodes=128):
+    """Integrate the Biersack (1968) PRAL projected-range equation with Bragg's rule.
+
+    Integrates dR_p/dE + alpha(E) R_p = beta(E) upward on ``n_nodes`` log-spaced
+    energy intervals from 1e-4 * E_init to E_init using an exact exponential
+    (integrating-factor) step, unconditionally stable for stiff light-ion /
+    heavy-target pairs (e.g. H on Fe).
+    """
+    if E_init <= 0.0:
+        return 0.0
+    m_avg = 0.0
+    for j in range(len(z_elems)):
+        m_avg += f_elems[j] * m_elems[j]
+    n_tot = s_dust / m_avg
+
+    e_lo = 1.0e-4 * E_init
+    log_lo = np.log(e_lo)
+    log_step = (np.log(E_init) - log_lo) / float(n_nodes)
+
+    r_p = 0.0
+    e0 = e_lo
+    for k in range(n_nodes):
+        e1 = np.exp(log_lo + float(k + 1) * log_step) if k + 1 < n_nodes else E_init
+        em = np.sqrt(e0 * e1)
+        de = e1 - e0
+
+        tot_s = 0.0
+        tot_mu_sn = 0.0
+        for j in range(len(z_elems)):
+            zd = z_elems[j]
+            md = m_elems[j]
+            nj = f_elems[j] * n_tot
+            a_sc = screening_length(Zi, zd)
+            eps = reduced_energy(md, m_ion, a_sc, Zi, zd, em)
+            s_n_fac = screened_Coulomb_function(eps)
+            sn = 4.0 * np.pi * a_sc * float(Zi) * float(zd) * elem_charge**2 * m_ion / (m_ion + md) * s_n_fac
+            se = electronic_stopping_cs(nj, 1.0, Zi, zd, md, m_ion, em)
+            tot_s += nj * (sn + se)
+            tot_mu_sn += nj * (md / m_ion) * sn
+
+        alpha = tot_mu_sn / (2.0 * em * tot_s)
+        beta = 1.0 / tot_s
+        x = alpha * de
+        if x < 1.0e-6:
+            r_p = r_p * (1.0 - x + 0.5 * x * x) + beta * de * (1.0 - 0.5 * x)
+        else:
+            ex = np.exp(-x)
+            r_p = r_p * ex + (beta / alpha) * (1.0 - ex)
+        e0 = e1
+
+    return r_p
+
+
+@njit(cache=True)
+def _build_pral_range_table(E_min, E_max, n_grid, m_ion, s_dust, Zi, z_elems, m_elems, f_elems):
+    """Single upward PRAL sweep returning (ln E, R_p [cm]) over [E_min, E_max] [erg]."""
+    m_avg = 0.0
+    for j in range(len(z_elems)):
+        m_avg += f_elems[j] * m_elems[j]
+    n_tot = s_dust / m_avg
+
+    ln_e = np.empty(n_grid, dtype=np.float64)
+    rp_arr = np.empty(n_grid, dtype=np.float64)
+    log_lo = np.log(E_min)
+    log_hi = np.log(E_max)
+    log_step = (log_hi - log_lo) / float(n_grid - 1)
+
+    # Seed R_p at E_min with a short sub-integration from 1e-4 * E_min
+    r_p = _pral_projected_range_arrays(E_min, m_ion, s_dust, Zi, z_elems, m_elems, f_elems, 32)
+    ln_e[0] = log_lo
+    rp_arr[0] = r_p
+    e0 = E_min
+    for k in range(1, n_grid):
+        lk = log_lo + float(k) * log_step if k + 1 < n_grid else log_hi
+        e1 = np.exp(lk)
+        em = np.sqrt(e0 * e1)
+        de = e1 - e0
+
+        tot_s = 0.0
+        tot_mu_sn = 0.0
+        for j in range(len(z_elems)):
+            zd = z_elems[j]
+            md = m_elems[j]
+            nj = f_elems[j] * n_tot
+            a_sc = screening_length(Zi, zd)
+            eps = reduced_energy(md, m_ion, a_sc, Zi, zd, em)
+            s_n_fac = screened_Coulomb_function(eps)
+            sn = 4.0 * np.pi * a_sc * float(Zi) * float(zd) * elem_charge**2 * m_ion / (m_ion + md) * s_n_fac
+            se = electronic_stopping_cs(nj, 1.0, Zi, zd, md, m_ion, em)
+            tot_s += nj * (sn + se)
+            tot_mu_sn += nj * (md / m_ion) * sn
+
+        alpha = tot_mu_sn / (2.0 * em * tot_s)
+        beta = 1.0 / tot_s
+        x = alpha * de
+        if x < 1.0e-6:
+            r_p = r_p * (1.0 - x + 0.5 * x * x) + beta * de * (1.0 - 0.5 * x)
+        else:
+            ex = np.exp(-x)
+            r_p = r_p * ex + (beta / alpha) * (1.0 - ex)
+        ln_e[k] = lk
+        rp_arr[k] = r_p
+        e0 = e1
+
+    return ln_e, rp_arr
+
+
+_RANGE_TABLE_CACHE = {}
+
+
+def _get_range_table(m_ion, s_dust, Zi, z_elems, m_elems, f_elems):
+    """Cached upward-sweep projected-range table [10 eV .. 100 MeV] for fast lookups."""
+    key = (round(float(m_ion), 32), round(float(s_dust), 12), int(Zi),
+           tuple(int(z) for z in z_elems),
+           tuple(round(float(m), 32) for m in m_elems),
+           tuple(round(float(f), 12) for f in f_elems))
+    tab = _RANGE_TABLE_CACHE.get(key)
+    if tab is None:
+        z_arr = np.asarray(z_elems, dtype=np.float64)
+        m_arr = np.asarray(m_elems, dtype=np.float64)
+        f_arr = np.asarray(f_elems, dtype=np.float64)
+        tab = _build_pral_range_table(10.0 * eV2erg, 1.0e8 * eV2erg, 256,
+                                      float(m_ion), float(s_dust), int(Zi),
+                                      z_arr, m_arr, f_arr)
+        _RANGE_TABLE_CACHE[key] = tab
+    return tab
+
+
+def compute_penetration_depth_bragg(E_init, m_ion, s_dust, Zi, elements, n_nodes=128):
+    """Projected range R_p [cm] in a compound target using Bragg's rule and PRAL.
+
+    Args:
+        E_init (float): initial ion kinetic energy [erg].
+        m_ion (float): ion atomic mass [g].
+        s_dust (float): target bulk mass density [g/cm^3].
+        Zi (int): ion atomic number.
+        elements (sequence of tuple): ``(Z_j, A_j_amu, frac_j)`` with ``sum(frac_j) == 1``.
+        n_nodes (int): log-spaced energy integration nodes (default 128).
+    """
+    if E_init <= 0.0:
+        return 0.0
+    z_arr = np.asarray([e[0] for e in elements], dtype=np.float64)
+    m_arr = np.asarray([e[1] * au2cgs_m for e in elements], dtype=np.float64)
+    f_arr = np.asarray([e[2] for e in elements], dtype=np.float64)
+    if 10.0 * eV2erg <= E_init <= 1.0e8 * eV2erg:
+        ln_e, rp_arr = _get_range_table(m_ion, s_dust, Zi, z_arr, m_arr, f_arr)
+        return float(np.interp(np.log(E_init), ln_e, rp_arr))
+    return float(_pral_projected_range_arrays(float(E_init), float(m_ion), float(s_dust),
+                                              int(Zi), z_arr, m_arr, f_arr, int(n_nodes)))
+
 
 @njit(cache=True)
 def compute_penetration_depth(E_init,m_ion,s_dust,Zi,Z_dust,M_dust,delta_max=0.01,nmax=1000):
-    """Obtain the penetration depth using the Bethe-Bloch formula. It describes the mean energy loss
-    per distance travelled of a charge particle traversing matter.
+    """Projected range R_p [cm] of an ion traversing a dust grain (Biersack PRAL).
+
+    Integrates nuclear stopping (Lindhard screened-Coulomb) plus harmonic
+    Lindhard-Scharff / Bethe-Bloch electronic stopping using the target atom
+    number density ``s_dust / M_dust`` and the first-order Biersack (1968)
+    PRAL projected-range equation.
 
     Args:
-        E_init (float): initial energy of the ion [eV]
-        z (float): ion charge
+        E_init (float): initial energy of the ion [erg]
         m_ion (float): ion atomic mass [g]
-        s_dust (float): dust material density [g/cm^3]
+        s_dust (float): dust material bulk density [g/cm^3]
+        Zi (int): ion atomic number
         Z_dust (float): average dust atomic number
-        M_dust (float): average dust material atomic mass [g]
-        E_exc (float): average excitation energy [eV]
-        delta_max (float, optional): maximum change of the ion energy during the integration. Defaults to 0.01.
-        nmax (int, optional): maximum number of iterations. Defaults to 1000.
+        M_dust (float): average dust atom mass [g]
+        delta_max (float, optional): kept for backwards-compatible signature.
+        nmax (int, optional): kept for backwards-compatible signature.
 
     Returns:
-        float: penetration depth [cm]
-    """    
-    
-    E_now = E_init
-    
-    dr = 1e-7 # [cm]
-    r_pd = 0 # [cm]
-    n = 0
-    
-    a_sc = screening_length(Zi,Z_dust)
-    n_dust = s_dust / M_dust * Z_dust
-    if Z_dust == 6:
-        n_eval = 4
-    else:
-        n_eval = (2+8+4+4*6) / 7
-
-    while E_now > 1e-3 * E_init and n < nmax:
-        # 1. Compute the reduced nuclear stopping cross-section
-        epsilon = reduced_energy(M_dust,m_ion,a_sc,Zi,Z_dust,E_now)
-        s = screened_Coulomb_function(epsilon)
-        
-        # 2. Compute the dE/dr
-        Se = electronic_stopping_cs(n_dust,n_eval,Zi,Z_dust,M_dust,m_ion,E_now)
-        Sn = 4. * np.pi * a_sc * Zi * Z_dust * elem_charge**2. * m_ion / (m_ion+M_dust) * s
-        dE = n_dust * (Sn + Se)   
-        # 3. Figure out if the step needs to be changed
-        if abs(dE*dr)/E_now >= delta_max:
-            dr = dr / 2.
-        else:
-            r_pd = r_pd + dr
-            # print(r_pd)
-            E_now = E_now - dE * dr
-        n += 1
-    
-    return r_pd # [cm]
+        float: projected penetration depth R_p [cm]
+    """
+    z_elems = np.empty(1, dtype=np.float64)
+    m_elems = np.empty(1, dtype=np.float64)
+    f_elems = np.empty(1, dtype=np.float64)
+    z_elems[0] = float(Z_dust)
+    m_elems[0] = float(M_dust)
+    f_elems[0] = 1.0
+    return _pral_projected_range_arrays(E_init, m_ion, s_dust, Zi, z_elems, m_elems, f_elems, 128)
 
 def plot_penetration_depth(E_min,E_max,z_ion,m_ion,nE=100,delta_max=0.01,nmax=1000):
     
@@ -1628,14 +1799,14 @@ def plot_penetration_depth(E_min,E_max,z_ion,m_ion,nE=100,delta_max=0.01,nmax=10
     r_dp_sil = np.zeros((2,nE))
     r_dp_c = np.zeros((2,nE))
     for i in range(0, nE):
-        r_dp_sil[0,i] = compute_penetration_depth(E[i],z_ion,m_ion,
-                                             rho_dust_sil,an_dust_sil,
-                                             am_dust_sil,E_exec_sil,
+        r_dp_sil[0,i] = 1e7*compute_penetration_depth(E[i]*eV2erg,m_ion,
+                                             rho_dust_sil,z_ion,an_dust_sil,
+                                             am_dust_sil,
                                              delta_max=delta_max,nmax=nmax)
         r_dp_sil[1,i] = 1e7*penetration_depth(z_ion,size_correction_fitparams['MgSiO4']['alpha_P'],E[i])
-        r_dp_c[0,i] = compute_penetration_depth(E[i],z_ion,m_ion,
-                                             rho_dust_c,an_dust_c,
-                                             am_dust_c,E_exec_c,
+        r_dp_c[0,i] = 1e7*compute_penetration_depth(E[i]*eV2erg,m_ion,
+                                             rho_dust_c,z_ion,an_dust_c,
+                                             am_dust_c,
                                              delta_max=delta_max,nmax=nmax)
         r_dp_c[1,i] = 1e7*penetration_depth(z_ion,size_correction_fitparams['C']['alpha_P'],E[i])
     

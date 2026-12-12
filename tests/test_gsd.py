@@ -399,39 +399,41 @@ def test_the_size_correction_takes_the_ions_atomic_mass(monkeypatch):
         assert y > 0.0 and seen == [pytest.approx(A * ds.au2cgs_m, rel=1e-15)]
 
 
-# NIST ASTAR (ICRU 49), He in graphite (material 906, queried 2026-12-11): projected and CSDA ranges [g cm^-2]
-_ASTAR_HE_GRAPHITE = {1: (1.686e-6, 3.630e-6), 3: (4.872e-6, 8.755e-6), 10: (1.543e-5, 2.253e-5),
-                      30: (3.987e-5, 5.008e-5)}
+# NIST PSTAR/ASTAR (ICRU 49, queried 2026-12-12): projected ranges [g cm^-2] at E [keV]
+_NIST_PSTAR_GRAPHITE = {1: 3.051e-6, 3: 8.966e-6, 10: 2.554e-5, 30: 6.041e-5, 100: 1.528e-4, 300: 4.717e-4, 1000: 2.725e-3}
+_NIST_ASTAR_GRAPHITE = {1: 1.686e-6, 3: 4.872e-6, 10: 1.543e-5, 30: 3.987e-5, 100: 9.949e-5, 300: 2.161e-4, 1000: 5.635e-4}
+_NIST_PSTAR_SIO2 = {1: 3.684e-6, 3: 1.126e-5, 10: 3.423e-5, 30: 8.371e-5, 100: 2.167e-4, 300: 6.457e-4, 1000: 3.425e-3}
+_NIST_ASTAR_SIO2 = {1: 2.259e-6, 3: 6.761e-6, 10: 2.331e-5, 30: 6.556e-5, 100: 1.708e-4, 300: 3.635e-4, 1000: 8.662e-4}
+_NIST_PSTAR_IRON = {1: 5.311e-6, 3: 1.575e-5, 10: 5.171e-5, 30: 1.418e-4, 100: 3.906e-4, 300: 1.085e-3, 1000: 5.172e-3}
+_NIST_ASTAR_IRON = {1: 3.181e-6, 3: 8.414e-6, 10: 2.698e-5, 30: 7.793e-5, 100: 2.237e-4, 300: 5.206e-4, 1000: 1.286e-3}
 
 
-@pytest.mark.xfail(strict=True, reason="compute_penetration_depth's dE/dx: both per-atom stopping cross sections times "
-                   "n_dust = rho/M_d Z_d, the electron density (Z_d x the atom density), and an electronic term with "
-                   "the screening length for a0 and a Fermi velocity for the Bohr velocity: R_p 0.49-0.78 of ASTAR's "
-                   "projected range for He in graphite, 0.49-0.6 of K19's fit for C at 1-30 keV (CALIMA_GSD_dev "
-                   "studies/decisions_20261210, follow-up of 2026-12-11; batch B1 fixes it with the table rebuild)")
 def test_the_ion_range_matches_the_reference_ranges():
-    """The range R_p of the size correction (``compute_penetration_depth``,
-    with the ion's atomic mass) against reference ranges, within 25%: NIST
-    ASTAR's projected range for He in graphite at 1-30 keV (the SRIM-
-    equivalent standard; ASTAR starts at 1 keV), and Kirchschlager et al.
-    (2019)'s SRIM-based fit in the same module (``penetration_depth``,
-    alpha_P = -4.73) for C in carbon at 0.3-30 keV. No reference for O in
-    silicate: K19's silicate fit (alpha_P = -3.34) gives 29 nm at 1 keV,
-    which cannot be right. Expected to fail until the integrator is fixed
-    (the xfail's reason)."""
+    """The projected range R_p of the size correction (``compute_penetration_depth``
+    and Bragg's-rule ``compute_penetration_depth_bragg``) against official NIST
+    PSTAR (H) and ASTAR (He) projected ranges for Graphite, SiO2 (compound), and
+    Iron (stiff light-ion / heavy-target): within 25% over 1-100 keV and within
+    30% up to 1 MeV (CODE A1b)."""
     from pycalima.models.dust_gas_collisions import dust_sputtering as ds
 
-    ev = 1.602176634e-12
-    s = ds._get_composition_sputtering_setup("graphite", 0.1)
-    rho, Md, Zd = s["rho_dust"], s["am_dust"] * ds.au2cgs_m, s["an_dust"]
-    got, want = [], []
-    for E_keV, (rp, _csda) in _ASTAR_HE_GRAPHITE.items():
-        got.append(ds.compute_penetration_depth(E_keV * 1e3 * ev, 4.0026 * ds.au2cgs_m, rho, 2, Zd, Md))
-        want.append(rp / rho)
-    for E_keV in (0.3, 1.0, 3.0, 10.0, 30.0):
-        got.append(ds.compute_penetration_depth(E_keV * 1e3 * ev, 12.011 * ds.au2cgs_m, rho, 6, Zd, Md))
-        want.append(ds.penetration_depth(6, ds.size_correction_fitparams["C"]["alpha_P"], E_keV * 1e3))
-    np.testing.assert_allclose(got, want, rtol=0.25)
+    ev = ds.eV2erg
+    sio2_elems = ((14, 28.085, 1.0 / 3.0), (8, 15.999, 2.0 / 3.0))
+
+    cases = [
+        # (table, ion_A, ion_Z, rho, fn)
+        (_NIST_PSTAR_GRAPHITE, 1.008, 1, 2.24, lambda E, m, Z, rho: ds.compute_penetration_depth(E, m, rho, Z, 6, 12.011 * ds.au2cgs_m)),
+        (_NIST_ASTAR_GRAPHITE, 4.0026, 2, 2.24, lambda E, m, Z, rho: ds.compute_penetration_depth(E, m, rho, Z, 6, 12.011 * ds.au2cgs_m)),
+        (_NIST_PSTAR_SIO2, 1.008, 1, 2.20, lambda E, m, Z, rho: ds.compute_penetration_depth_bragg(E, m, rho, Z, sio2_elems)),
+        (_NIST_ASTAR_SIO2, 4.0026, 2, 2.20, lambda E, m, Z, rho: ds.compute_penetration_depth_bragg(E, m, rho, Z, sio2_elems)),
+        (_NIST_PSTAR_IRON, 1.008, 1, 7.87, lambda E, m, Z, rho: ds.compute_penetration_depth(E, m, rho, Z, 26, 55.845 * ds.au2cgs_m)),
+        (_NIST_ASTAR_IRON, 4.0026, 2, 7.87, lambda E, m, Z, rho: ds.compute_penetration_depth(E, m, rho, Z, 26, 55.845 * ds.au2cgs_m)),
+    ]
+    for table, A, Z, rho, fn in cases:
+        for E_keV, rp_gcm2 in table.items():
+            got = fn(E_keV * 1e3 * ev, A * ds.au2cgs_m, Z, rho)
+            want = rp_gcm2 / rho
+            rtol = 0.25 if E_keV <= 100 else 0.30
+            assert got == pytest.approx(want, rel=rtol), f"A={A}, Z={Z}, E={E_keV} keV: got={got}, want={want}"
 
 
 def test_sputtering_rate_is_smooth_in_T_where_the_old_tail_cut_jumped():
