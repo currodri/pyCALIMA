@@ -142,7 +142,75 @@ def _significant_minima(s, depth=RF_MIN_DEPTH):
     return m
 
 
-def rf_levels_from_cross_section(energy_ev, sigma_cm2, e_max_ev=3.1, e_min_ev=0.5, f_min=1e-4):
+#: ``rf_levels_from_cross_section(shoulders=True)``: the curvature is smoothed over this width [eV] before its lobes are
+#: looked for, and a concave lobe counts if its depth is at least RF_SHOULDER_MIN of the band's deepest
+RF_CURVATURE_SMOOTH_EV, RF_SHOULDER_MIN = 0.04, 0.02
+
+
+def _shoulder_split(E, s, a, b):
+    """[(E_i, int sigma_i dE)]: the band s[a:b+1] split into its components. Each concave lobe of sigma (a local minimum
+    of the smoothed d2 sigma / dE2 below zero, at least RF_SHOULDER_MIN as deep as the band's deepest) is one component;
+    consecutive components are separated at the most convex point between them, where the curvature must turn positive
+    (a shoulder, not a flat top).
+
+    - A component with sigma's maximum inside it is a peak: E_i is that maximum, its strength its segment's integral.
+    - A shoulder (sigma rising into the next component) is the excess of sigma, on its side of that component's peak,
+      over the component mirrored about its peak (parabola-refined): E_i the excess's centroid, its strength the
+      excess's integral; the component it leans on keeps the rest of the two segments. The strengths sum to the band's integral."""
+    e, y = E[a:b + 1], s[a:b + 1]
+    whole = [(float(e[np.argmax(y)]), float(np.trapezoid(y, e)))]
+    if y.size < 7:
+        return whole
+    d2 = np.gradient(np.gradient(y, e), e)
+    w = RF_CURVATURE_SMOOTH_EV / float(np.median(np.diff(e)))
+    if w > 0.5:
+        k = np.arange(-int(np.ceil(3 * w)), int(np.ceil(3 * w)) + 1)
+        g = np.exp(-0.5 * (k / w) ** 2)
+        d2 = np.convolve(np.pad(d2, k[-1], mode="edge"), g / g.sum(), mode="valid")
+    lobes = [i for i in range(1, y.size - 1) if d2[i] < d2[i - 1] and d2[i] <= d2[i + 1] and d2[i] < 0.0]
+    deepest = -min((d2[i] for i in lobes), default=0.0)
+    lobes = [i for i in lobes if -d2[i] >= RF_SHOULDER_MIN * deepest]
+    keep, cuts = lobes[:1], []
+    for i in lobes[1:]:
+        j = keep[-1] + int(np.argmax(d2[keep[-1]:i + 1]))
+        if d2[j] > 0.0:
+            keep.append(i)
+            cuts.append(j)
+        elif d2[i] < d2[keep[-1]]:                    # the same component: keep its deeper centre
+            keep[-1] = i
+    if len(keep) <= 1:
+        return whole
+    edges = [0] + cuts + [y.size - 1]
+    segs = list(zip(edges[:-1], edges[1:]))
+    peak = [lo + int(np.argmax(y[lo:hi + 1])) for lo, hi in segs]
+    inside = [lo < m < hi for (lo, hi), m in zip(segs, peak)]
+    strength = [float(np.trapezoid(y[lo:hi + 1], e[lo:hi + 1])) for lo, hi in segs]
+    centre = [float(e[m]) for m in peak]
+    for k_, ((lo, hi), m) in enumerate(zip(segs, peak)):
+        if inside[k_]:
+            continue
+        host = k_ + 1 if m == hi else k_ - 1             # the component sigma rises into
+        if not 0 <= host < len(segs) or not inside[host]:
+            centre[k_] = float(e[keep[k_]])
+            continue
+        ph = peak[host]
+        side = slice(segs[min(k_, host)][0], ph + 1) if host > k_ else slice(ph, segs[max(k_, host)][1] + 1)
+        es = e[side]
+        y0, y1, y2 = y[ph - 1], y[ph], y[ph + 1]       # the mirror axis: the host's peak, refined by a parabola
+        curv = y0 - 2.0 * y1 + y2                        # through 3 nodes (on the grid node it is off by up to dE/2)
+        ep = e[ph] + 0.25 * (e[ph + 1] - e[ph - 1]) * (y0 - y2) / curv if curv < 0.0 else e[ph]
+        excess = np.clip(y[side] - np.interp(2.0 * ep - es, e, y, left=0.0, right=0.0), 0.0, None)
+        tot = min(float(np.trapezoid(excess, es)), strength[k_] + strength[host])
+        if tot <= 0.0:
+            centre[k_] = float(e[keep[k_]])
+            continue
+        centre[k_] = float(np.trapezoid(excess * es, es) / np.trapezoid(excess, es))
+        strength[host] += strength[k_] - tot
+        strength[k_] = tot
+    return list(zip(centre, strength))
+
+
+def rf_levels_from_cross_section(energy_ev, sigma_cm2, e_max_ev=3.1, e_min_ev=0.5, f_min=1e-4, shoulders=False):
     """Recurrent-fluorescence levels [(E_peak [eV], f)] read off an absorption cross section.
 
     Each band of sigma becomes one level, at its peak, with f = (m_e c / pi e^2) int sigma dnu. Bands run between
@@ -159,6 +227,11 @@ def rf_levels_from_cross_section(energy_ev, sigma_cm2, e_max_ev=3.1, e_min_ev=0.
     always dropped as "cut", even when it had decayed: a single clean band gave no level, the same band with 1e-3 noise
     gave one, and levels came and went with N_C (compact C24+ lost its 2.86 eV band, f = 0.047, whose minimum lies at
     3.12 eV). Malloci's C24H12+ and C54H18+ levels (BaselineModel) are unchanged by the fix.
+
+    ``shoulders`` (clean-up topic 2, C1b): split each band further into its components, one per concave lobe of sigma
+    (``_shoulder_split``), so that a shoulder on a stronger band is its own level (the measured coronene+ D1, 1.31 eV,
+    sits as a shoulder on the 1.7 eV band in Malloci's spectrum and in the library's); splitting at minima alone books
+    its strength at the stronger band's peak.
     """
     E = np.asarray(energy_ev, dtype=float)
     s = np.clip(np.asarray(sigma_cm2, dtype=float), 0.0, None)
@@ -172,11 +245,13 @@ def rf_levels_from_cross_section(energy_ev, sigma_cm2, e_max_ev=3.1, e_min_ev=0.
         tail = np.nonzero(s[pk:] < RF_TAIL * s[pk])[0]
         if tail.size:
             bands.append((last, pk + int(tail[0])))
+    if shoulders:
+        parts = [c for a, b in bands for c in _shoulder_split(E, s, a, b)]
+    else:
+        parts = [(float(E[a:b + 1][np.argmax(s[a:b + 1])]), np.trapezoid(s[a:b + 1], E[a:b + 1])) for a, b in bands]
     levels = []
-    for a, b in bands:
-        seg = slice(a, b + 1)
-        f = F_PER_CM2_EV * np.trapezoid(s[seg], E[seg])
-        peak = float(E[seg][np.argmax(s[seg])])
+    for peak, integral in parts:
+        f = F_PER_CM2_EV * integral
         if f >= f_min and e_min_ev <= peak <= e_max_ev:
             levels.append((peak, float(f)))
     return levels
@@ -207,7 +282,8 @@ def rf_levels(nc, charge, source="malloci07", name=None, structure="mixed"):
       "compact", at 4-10 eV), so it is opt-in;
     - "none": no levels.
 
-    Each level is one band of the spectrum at 0.5-3.1 eV (``rf_levels_from_cross_section``).
+    Each level is one band of the spectrum at 0.5-3.1 eV (``rf_levels_from_cross_section``); "uvlib" also splits the
+    shoulders of its broadened bands into levels of their own (``shoulders=True``), "malloci07" does not.
     """
     if source not in RF_LEVEL_SOURCES:
         raise ValueError(f"rf_levels must be one of {RF_LEVEL_SOURCES}, not {source!r}")
@@ -220,7 +296,8 @@ def rf_levels(nc, charge, source="malloci07", name=None, structure="mixed"):
 
         e = uvlib.library()["energy_ev"]
         e = e[e <= 4.0]
-        levels = rf_levels_from_cross_section(e, nc * uvlib.per_carbon(nc, int(charge), e, structure=structure))
+        levels = rf_levels_from_cross_section(e, nc * uvlib.per_carbon(nc, int(charge), e, structure=structure),
+                                              shoulders=True)
     return tuple((float(e) * _CM_PER_EV, float(f)) for e, f in levels)
 
 

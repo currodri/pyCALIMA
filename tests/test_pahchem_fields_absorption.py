@@ -284,3 +284,41 @@ def test_malloci_levels_of_baselinemodel_are_unchanged():
     assert photo.malloci_rf_levels("coronene", 1) == [(0.6, 0.00048221974781816556), (1.7, 0.06775506363257577),
                                                       (2.1, 0.008245551168158321), (2.85, 0.068261188692543)]
     assert photo.malloci_rf_levels("circumcoronene", 1) == [(1.05, 0.07554221240220779), (2.4, 1.078783473599917)]
+
+
+# ---- shoulders split into levels of their own (``shoulders=True``; C1b) --------------------------------------------
+
+@pytest.mark.parametrize("centre", [1.75, 1.76, 1.77])
+def test_a_shoulder_becomes_its_own_level(centre):
+    """The coronene+ case: a band 0.45 eV below one 6x stronger shows only as a shoulder (no minimum between them);
+    it becomes a level within 0.03 eV of its position, the pair's f is conserved."""
+    s = _gauss(centre - 0.45, peak=1e-17 / 6.0) + _gauss(centre)
+    (e1, f1), (e2, f2) = photo.rf_levels_from_cross_section(E_RF, s, shoulders=True)
+    assert e1 == pytest.approx(centre - 0.45, abs=0.03) and e2 == pytest.approx(centre, abs=0.03)
+    assert f1 == pytest.approx(F_GAUSS / 6.0, rel=0.1) and f1 + f2 == pytest.approx(F_GAUSS * 7.0 / 6.0, rel=0.02)
+    assert len(photo.rf_levels_from_cross_section(E_RF, s)) == 1                 # one level per band without it
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_shoulders_leave_a_single_noisy_band_alone(seed):
+    rng = np.random.default_rng(seed)
+    s = _gauss(2.0) * (1.0 + 1e-3 * rng.standard_normal(E_RF.size))
+    assert len(photo.rf_levels_from_cross_section(E_RF, s, shoulders=True)) == 1
+
+
+@pytest.mark.parametrize("nc,structure", [(24, "compact"), (24, "mixed"), (54, "mixed"), (96, "compact")])
+def test_shoulders_conserve_the_band_strength(nc, structure):
+    """Splitting moves strength between levels, never adds or loses it: sum f over 0.5-3.1 eV is the same."""
+    E = uvlib.library()["energy_ev"]
+    E = E[E <= 4.0]
+    s = nc * uvlib.per_carbon(nc, 1, E, structure=structure)
+    f_plain = sum(f for _, f in photo.rf_levels_from_cross_section(E, s, f_min=0.0))
+    f_split = sum(f for _, f in photo.rf_levels_from_cross_section(E, s, f_min=0.0, shoulders=True))
+    assert f_split == pytest.approx(f_plain, rel=0.02)
+
+
+def test_uvlib_levels_take_the_shoulders_and_malloci_levels_do_not():
+    assert photo.rf_levels(24, 1, "malloci07", "coronene") == tuple(
+        (e * photo._CM_PER_EV, f) for e, f in photo.malloci_rf_levels("coronene", 1))
+    levels = photo.rf_levels(24, 1, "uvlib", structure="compact")
+    assert any(abs(e / photo._CM_PER_EV - 1.31) <= 0.25 and f >= 1e-3 for e, f in levels)   # coronene+ D1
