@@ -275,15 +275,19 @@ def rf_levels(nc, charge, source="malloci07", name=None, structure="mixed"):
 
     - "malloci07": the Malloci+07 spectrum ``name`` (``malloci_rf_levels``; ``baseline.RF_SPECTRA`` names them for
       BaselineModel's parents), none without a name: no population molecule has one;
-    - "uvlib": the Octopus TD-DFT library's cross section N_C ``uvlib.per_carbon`` of that size and charge
-      (``structure`` "mixed" or "compact", as ``Params.uv_cross_section``), cations only (Z >= +1; Z >= +3 takes the
-      dication's spectrum). Its levels are not those of Malloci+07 within x2 (diagnostics/pahchem/check_rf_levels.py,
-      2026-12-13: k_RF of C24H12+ x2.5-5 "mixed" and x0.003-0.3 "compact", of C54H18+ x17-210 "mixed", x0.95-1.05
-      "compact", at 4-10 eV), so it is opt-in;
+    - "uvlib": the levels of the Octopus TD-DFT library's molecules of that size (``uvlib.rf_levels``; ``structure``
+      "mixed" or "compact", as ``Params.uv_cross_section``), cations only (Z >= +1; Z >= +3 takes the dication's). Until
+      clean-up topic 2 (C2) they were read off the per-carbon anchor spectrum ``uvlib.per_carbon``. It is opt-in: the
+      gate for making it the default (G-RF, 2026-12-13, results/pahchem/cleanup_2026-12/02-fields-absorption) failed.
+      On the PAHdb v4.00 modes at 4-10 eV, compact C54H18+ k_RF is x0.95-1.05 Malloci's, but compact C24H12+ is
+      x0.008-0.76 (no level near Malloci's 0.6 eV band; x2.2-32 with the levels >= 1 eV only). The lowest levels sit
+      where coronene+ and ovalene+ are measured (1.30, 1.26 eV), and tetracene+ / anthracene+ ("mixed") are x0.50-0.93
+      and x0.15-0.25 the measured rates. But k_RF steps by up to x7 between neighbouring N_C where RF is >= 1 % of the
+      IR rate: a size's weakest-bound level, below 1 eV in some isomers, dominates while its weight is small;
     - "none": no levels.
 
-    Each level is one band of the spectrum at 0.5-3.1 eV (``rf_levels_from_cross_section``); "uvlib" also splits the
-    shoulders of its broadened bands into levels of their own (``shoulders=True``), "malloci07" does not.
+    "malloci07" takes one level per band of the spectrum at 0.5-3.1 eV (``rf_levels_from_cross_section``); the
+    library's molecules also split the shoulders of their broadened bands into levels (``shoulders=True``).
     """
     if source not in RF_LEVEL_SOURCES:
         raise ValueError(f"rf_levels must be one of {RF_LEVEL_SOURCES}, not {source!r}")
@@ -294,10 +298,7 @@ def rf_levels(nc, charge, source="malloci07", name=None, structure="mixed"):
     else:
         from pycalima.pahchem import uvlib
 
-        e = uvlib.library()["energy_ev"]
-        e = e[e <= 4.0]
-        levels = rf_levels_from_cross_section(e, nc * uvlib.per_carbon(nc, int(charge), e, structure=structure),
-                                              shoulders=True)
+        levels = uvlib.rf_levels(nc, int(charge), structure)
     return tuple((float(e) * _CM_PER_EV, float(f)) for e, f in levels)
 
 

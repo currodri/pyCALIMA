@@ -51,10 +51,12 @@ Checks per state go to stdout and ``checks.csv``:
 Output, in ``--out`` (no figures: the documentation figures come from ``make_library_figures.py``):
 - ``pah_sigma_library.npz``: ``energy_ev``, ``label``, ``nc``, ``nh``, ``z``, ``sigma_cm2`` [state, energy] as shipped (neutrals
   shifted by ``shift_ev``), ``sigma_cm2_tdlda`` (TD-LDA positions throughout), ``valence_scale_k`` and ``params``;
-- one ``sigma_<state>.dat`` per state (E, sigma as shipped, sigma with TD-LDA positions) and ``checks.csv``.
+- one ``sigma_<state>.dat`` per state (E, sigma as shipped, sigma with TD-LDA positions) and ``checks.csv``;
+- with ``--anchors`` / ``--rf-levels``, the package's ``pah_uv_library.npz`` / ``pah_uv_rf_levels.npz`` (``rf_level_table``).
 
     build_library.py [--root ~/Documents/RAMSES_dev/pahspec/results/dial3_library] [--out <results>/pahchem/...]
                      [--small-root <megatron runs>] [--dications-root <dir>] [--isomer-root <library_small>] [--shift 0.4] [--ck-edge <gordon03_pyrene.dat>]
+                     [--anchors <pah_uv_library.npz>] [--rf-levels <pah_uv_rf_levels.npz>]
 """
 import argparse
 import csv
@@ -270,6 +272,37 @@ def anchors(rows, rows0):
     return out, proxy
 
 
+#: the RF level table (``--rf-levels``): the cations' and dications' levels, read off each molecule's spectrum below this energy
+RF_E_TOP = 4.0
+
+
+def rf_level_table(path, label, nc, z, energy_ev, sigma_cm2):
+    """Write the recurrent-fluorescence levels of every library cation and dication (Z = +1, +2), one set per molecule, for
+    ``pycalima.pahchem.uvlib.rf_levels`` (clean-up topic 2, C2): ``photo.rf_levels_from_cross_section`` with ``shoulders``
+    on each molecule's own spectrum (ions are never shifted, so shipped = TD-LDA). Levels read off a molecule, not off the
+    per-carbon anchors: averaging the spectra of a size's isomers first smears bands into one another, and moves them
+    (diagnostics/pahchem/check_rf_levels.py). Arrays: per molecule ``label``, ``nc``, ``compact`` (the circumcoronene family);
+    per level ``level_mol`` (index into the molecules), ``level_z``, ``level_e_ev``, ``level_f``."""
+    from pycalima.pahchem import photo
+
+    label, nc, z = np.asarray(label), np.asarray(nc), np.asarray(z)
+    keep = energy_ev <= RF_E_TOP
+    mols = sorted(set(label.tolist()), key=lambda m: (int(nc[label == m][0]), m))
+    rows = []
+    for im, m in enumerate(mols):
+        for q in (1, 2):
+            i = np.nonzero((label == m) & (z == q))[0]
+            if i.size:
+                rows += [(im, q, e, f) for e, f in photo.rf_levels_from_cross_section(energy_ev[keep], sigma_cm2[i[0]][keep],
+                                                                                      shoulders=True)]
+    np.savez_compressed(path, label=np.array(mols), nc=np.array([int(nc[label == m][0]) for m in mols]),
+                        compact=np.array([m in COMPACT for m in mols]), level_mol=np.array([r[0] for r in rows]),
+                        level_z=np.array([r[1] for r in rows]), level_e_ev=np.array([r[2] for r in rows]),
+                        level_f=np.array([r[3] for r in rows]),
+                        params=np.array("rf_levels_from_cross_section(shoulders=True) of each molecule's sigma_cm2 below "
+                                        f"{RF_E_TOP} eV (build_library.py --rf-levels)"))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", type=Path, default=ROOT, help="local mirror of DIaL3's pahspec/library")
@@ -286,6 +319,9 @@ def main():
                          "default: ``mixed`` below C54 stays the compact molecule until the set is complete")
     ap.add_argument("--anchors", type=Path, default=None,
                     help="also write the per-carbon anchor spectra for pycalima.pahchem.uvlib (pah_uv_library.npz)")
+    ap.add_argument("--rf-levels", type=Path, default=None,
+                    help="also write the cations' and dications' RF levels per molecule for pycalima.pahchem.uvlib "
+                         "(pah_uv_rf_levels.npz)")
     ap.add_argument("--shift", type=float, default=0.4,
                     help="ad hoc uniform upward shift [eV] of the NEUTRALS' bands below 6 eV (tapering out by 10 eV); 0 keeps "
                          "TD-LDA's positions. Default 0.4 (docs/physics/pah-photophysics/absorption.md)")
@@ -322,6 +358,10 @@ def main():
         np.savez_compressed(a.anchors, energy_ev=E_OUT, nc=np.array(ANCHOR_NC), charges=np.array(ANCHOR_CHARGES), sigma_per_c_cm2=sig,
                             proxy=proxy, shift_ev=a.shift, k_edge=kedge is not None,
                             axes=np.array("positions (shifted, tdlda), structure (compact, mixed), N_C, charge, energy"))
+    if a.rf_levels:
+        a.rf_levels.parent.mkdir(parents=True, exist_ok=True)
+        rf_level_table(a.rf_levels, [r[0] for r in rows], [r[1] for r in rows], [r[3] for r in rows], E_OUT,
+                       np.array([r[4]["final"][1] for r in rows]))
     keys = list(table[0])[4:]
     print(f"{len(rows)} finished states; columns: " + ", ".join(keys))
     for t in table:

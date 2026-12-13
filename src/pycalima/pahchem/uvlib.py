@@ -93,6 +93,50 @@ def per_carbon(nc, charge, energy_ev, positions="shifted", structure="mixed", pa
     return np.interp(np.asarray(energy_ev, dtype=float), t["energy_ev"], s, left=0.0, right=0.0)
 
 
+#: the cations' and dications' recurrent-fluorescence levels, per library molecule (build_library.py ``--rf-levels``)
+RF_LEVELS_FILE = ("pahchem", "pah_uv_rf_levels.npz")
+
+
+@lru_cache(maxsize=1)
+def _rf_table():
+    with np.load(_paths.get_external_data_path(*RF_LEVELS_FILE)) as t:
+        return {k: t[k] for k in ("label", "nc", "compact", "level_mol", "level_z", "level_e_ev", "level_f")}
+
+
+def rf_levels(nc, charge, structure="mixed") -> tuple:
+    """Recurrent-fluorescence levels ((E_n [eV], f), ...) of a cation (Z >= +1; Z >= +3 takes the dication's) with ``nc``
+    carbon atoms, from the levels of the library's molecules (clean-up topic 2, C2): each molecule's own, read off its
+    spectrum with shoulders split (build_library.rf_level_table), so neither the isomer average nor the interpolation in
+    N_C blends bands.
+
+    The molecules of ``structure`` ("compact": the circumcoronene family; "mixed": every molecule) at the two library
+    sizes around ``nc`` all contribute their levels, f scaled to ``nc`` carbons, divided by the number of molecules of
+    that size, and weighted in ln N_C as ``per_carbon`` weights the spectra (outside C16-C216 the nearest size alone).
+    The summed f, and so the k_RF a single level would give, varies smoothly with N_C. Compact C42 has no molecule:
+    C32 and C54 bracket it, which is ``per_carbon``'s interpolated compact C42 anchor, too.
+    """
+    if structure not in STRUCTURES:
+        raise ValueError(f"structure must be one of {STRUCTURES}, not {structure!r}")
+    if int(charge) < 1:
+        raise ValueError(f"the RF level table has cations only (Z >= +1), not {charge}")
+    t = _rf_table()
+    q = min(int(charge), int(t["level_z"].max()))
+    member = np.ones(t["nc"].size, dtype=bool) if structure == "mixed" else t["compact"]
+    sizes = np.unique(t["nc"][member]).astype(float)
+    n = float(np.clip(nc, sizes[0], sizes[-1]))
+    i = int(min(np.searchsorted(sizes, n, side="right") - 1, len(sizes) - 2))
+    w = (np.log(n) - np.log(sizes[i])) / (np.log(sizes[i + 1]) - np.log(sizes[i]))
+    out = []
+    for size, weight in ((sizes[i], 1.0 - w), (sizes[i + 1], w)):
+        if weight <= 0.0:
+            continue
+        mols = np.nonzero(member & (t["nc"] == size))[0]
+        k = np.isin(t["level_mol"], mols) & (t["level_z"] == q)
+        scale = weight * float(nc) / size / mols.size
+        out += [(float(e), float(f) * scale) for e, f in zip(t["level_e_ev"][k], t["level_f"][k])]
+    return tuple(sorted(out))
+
+
 def sigma_library(nc, charge, energy_ev, positions="shifted", structure="mixed", path=None) -> np.ndarray:
     """The absorption cross section of a PAH with ``nc`` carbon atoms and charge ``charge`` [cm^2]: ``nc`` times ``per_carbon``."""
     return nc * per_carbon(nc, charge, energy_ev, positions, structure, path)

@@ -43,10 +43,10 @@ MEASURED = {"C18H12": ("tetracene", [(7.0, 139.0), (7.4, 217.0), (8.0, 391.0), (
 
 
 def uvlib_levels(nc, z, structure="mixed"):
-    """((E_n [eV], f), ...) of the uvlib cross section of (N_C, Z)."""
-    e = uvlib.library()["energy_ev"]
-    e = e[e <= 3.3]
-    return tuple(photo.rf_levels_from_cross_section(e, nc * uvlib.per_carbon(nc, z, e, structure=structure)))
+    """((E_n [eV], f), ...) of the uvlib levels of (N_C, Z): ``photo.rf_levels`` "uvlib" (the molecules' own levels,
+    ``uvlib.rf_levels``, since clean-up topic 2 C2; before, the levels of the per-carbon anchor spectrum, read below
+    3.3 eV), none for Z < +1."""
+    return tuple((e / photo._CM_PER_EV, f) for e, f in photo.rf_levels(nc, z, "uvlib", None, structure))
 
 
 def malloci_levels(name, z):

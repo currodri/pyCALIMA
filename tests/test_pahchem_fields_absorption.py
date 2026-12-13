@@ -322,3 +322,40 @@ def test_uvlib_levels_take_the_shoulders_and_malloci_levels_do_not():
         (e * photo._CM_PER_EV, f) for e, f in photo.malloci_rf_levels("coronene", 1))
     levels = photo.rf_levels(24, 1, "uvlib", structure="compact")
     assert any(abs(e / photo._CM_PER_EV - 1.31) <= 0.25 and f >= 1e-3 for e, f in levels)   # coronene+ D1
+
+
+# ---- uvlib RF levels from the library's molecules (``uvlib.rf_levels``; C2) ---------------------------------------
+
+def _rf_molecule(label, z):
+    t = uvlib._rf_table()
+    im = int(np.nonzero(t["label"] == label)[0][0])
+    k = (t["level_mol"] == im) & (t["level_z"] == z)
+    return sorted(zip(t["level_e_ev"][k].tolist(), t["level_f"][k].tolist()))
+
+
+@pytest.mark.parametrize("label,nc", [("coronene", 24), ("ovalene", 32), ("C54H18", 54), ("C96H24", 96), ("C216H36", 216)])
+@pytest.mark.parametrize("z", [1, 2])
+def test_compact_levels_at_an_anchor_are_the_molecule_s_own(label, nc, z):
+    assert list(uvlib.rf_levels(nc, z, "compact")) == pytest.approx(_rf_molecule(label, z), rel=1e-12)
+
+
+@pytest.mark.parametrize("structure", ["compact", "mixed"])
+def test_rf_level_strength_is_continuous_in_nc(structure):
+    """The summed f per carbon is the ln N_C interpolation of the molecules' (no jump across an anchor size), and a
+    dication beyond +2 takes the dication's levels."""
+    per_c = lambda n: sum(f for _, f in uvlib.rf_levels(n, 1, structure)) / n
+    assert all(per_c(n) > 0.0 for n in range(12, 241))
+    for a in (24, 32, 54, 96, 150):
+        assert per_c(a - 1e-9) == pytest.approx(per_c(a + 1e-9), rel=1e-6)
+    w = np.log(40.0 / 32.0) / np.log(54.0 / 32.0) if structure == "compact" else np.log(40.0 / 32.0) / np.log(42.0 / 32.0)
+    hi = 54 if structure == "compact" else 42
+    assert per_c(40) == pytest.approx((1.0 - w) * per_c(32) + w * per_c(hi), rel=1e-12)
+    assert uvlib.rf_levels(40, 3, structure) == uvlib.rf_levels(40, 2, structure)
+
+
+def test_rf_levels_have_cations_only_and_photo_takes_them():
+    with pytest.raises(ValueError):
+        uvlib.rf_levels(24, 0)
+    assert photo.rf_levels(24, 0, "uvlib") == ()
+    assert photo.rf_levels(30, 1, "uvlib", None, "mixed") == tuple(
+        (e * photo._CM_PER_EV, f) for e, f in uvlib.rf_levels(30, 1, "mixed"))

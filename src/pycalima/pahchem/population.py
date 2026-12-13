@@ -82,10 +82,10 @@ the molecules' abundances are fitted. In outline:
   skeleton) carries them, and the power they radiate is
   ``StateBasis.rf_power``. The default, "malloci07", names BaselineModel's
   parents only: population molecules get no Malloci levels, so population
-  RF is off at the default, pending clean-up topic 2 (photoabsorption), which
-  settles the low-lying levels. "uvlib" (the Octopus library's cations) is
-  opt-in: its levels failed the comparison with Malloci+07
-  (diagnostics/pahchem/check_rf_levels.py, 2026-12-13). With
+  RF is off at the default. "uvlib" (the Octopus library molecules' own
+  cation levels, ``uvlib.rf_levels``, since clean-up topic 2 C2) is opt-in:
+  it failed the gate for the default (G-RF, 2026-12-13; ``photo.rf_levels``
+  has the numbers). With
   ``dehydrogenated_emission`` (the default since 2026-10-25) N_H0-1 ...
   N_H0-3 emit too, on their stripped
   modes, in the chain's proportions (``emission_weights``); the share below
