@@ -231,6 +231,11 @@ def strip_h_modes(species, nh):
     number of C-H bonds"), but a band with too few modes loses all it has and
     the rest are taken from the least intense modes left at or above
     650 cm^-1 (C-C modes included), so 3N - 6 holds for small PAHs too.
+    Equally intense modes go first in mode order (a stable sort, as
+    ``PAHSpecies.stripped``; until 2026-12 NumPy's default sort broke ties by
+    the CPU's SIMD kernel). The windows are this module's reading of the
+    paper's 3.3, 8.6 and 11.3 um bands (II Sect. 2.2, Fig. 2), kept as they
+    are, not pahchem's ``molecule.CH_STRETCH_CM``.
     """
     n = species.nh - nh
     f, A = np.asarray(species.freqs_cm, float), np.asarray(species.einstein_a, float).copy()
@@ -240,7 +245,7 @@ def strip_h_modes(species, nh):
 
     def drop(mask, count):
         cand = np.nonzero(keep & mask)[0]
-        take = cand[np.argsort(A[cand])[:count]]
+        take = cand[np.argsort(A[cand], kind="stable")[:count]]     # ties: first in mode order, as PAHSpecies.stripped
         keep[take] = False
         return count - take.size
 

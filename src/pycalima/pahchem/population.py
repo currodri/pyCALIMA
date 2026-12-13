@@ -4,27 +4,27 @@ A library of molecules is given. Each molecule's charge balance and
 hydrogenation follow from the local conditions through pahchem's physics. Only
 the molecules' abundances are fitted. In outline:
 
-- **Library** (``library_m20``). The Maragkoudakis+20 sample of PAHdb v3.20:
-  133 molecules with neutral and cation, 38 with the anion too. It runs from
-  N_C 22 to 216 and includes the Ricca+18 straight-edge species. A molecule's
-  IP and EA are the DFT total-energy differences of its charge states
-  (TOTAL_E, adiabatic; grade C), where both states share one functional and
-  basis (mostly B3LYP/4-31G, PAHdb's default, assumed where COMMENTS names no
-  basis). Pairs computed at different levels take the IP
-  of a fit a + b / sqrt(N_C) to the consistent pairs (``ip_source = "fit"``)
-  and drop the anion. Its edge-H counts (solo, duo, trio, quartet) are PAHdb's.
+- **Library** (``library_v400``, PAHdb v4.00: every pure C/H skeleton with a
+  neutral and a cation, charges -1 ... +3; ``library_m20``, the Maragkoudakis+20 sample of PAHdb v3.20, for
+  comparison). A molecule's thresholds are the DFT total-energy differences
+  of its charge states (TOTAL_E, adiabatic; grade C), where both states share
+  one functional and basis; the others take a fit a + b / sqrt(N_C) to the
+  consistent pairs (``ip_source = "fit"``). Its edge-H counts (solo, duo,
+  trio, quartet) are PAHdb's.
 - **Charge** (``charge_fractions``). A chain over the molecule's charge states
   (``Molecule.ionisation_ev`` holds the threshold of each step z -> z+1).
   PAHdb v4.00's thresholds are raised to the measured ones by CALIBRATED_SHIFTS
   (``Params.threshold_calibration``, the default since 2026-11-11). The
   ingredients are the baseline's:
 
-  - Li & Draine sigma;
+  - the UV cross section of ``Params.uv_cross_section`` (``photo.sigma_uv``;
+    the Octopus TD-DFT library by default);
   - Jochims+96 yields at the DFT threshold (photodetachment at the EA), and
     Wenzel+20 for the cation where it applies (N_C >= 32, IP < 11.3 eV; it was
     measured on cation -> dication only, so the dication takes Jochims');
-  - BT94 electron capture, with sticking 1 for cations and the statistical s_e
-    of ``attachment`` for neutrals;
+  - BT94 electron capture, with the cation sticking of ``Params.capture_model``
+    (``lab_cold`` by default) and the statistical s_e of ``attachment`` for
+    neutrals;
   - associative detachment of anions with H only with ``Params.associative_detachment = "all"``
     (``anion_associative_detachment``: measured on dehydrogenated anions, and the chain holds N_H0).
 
@@ -74,8 +74,11 @@ the molecules' abundances are fitted. In outline:
   per CH2 site, skeleton loss from ~+6): not modelled yet.
 - **Emission** (``Population.band_fluxes``). The exact microcanonical cascade
   of each charge state for one absorbed photon (``emission.cascade_photons``),
-  folded with that state's heating spectrum. With ``dehydrogenated_emission``
-  (the default since 2026-10-25) N_H0-1 ... N_H0-3 emit too, on their stripped
+  folded with that state's heating spectrum. No recurrent fluorescence (RF):
+  ``Params.recurrent_fluorescence`` acts in ``BaselineModel`` and
+  ``FamilyEmission`` only, so every cascade here cools by IR alone. With
+  ``dehydrogenated_emission`` (the default since 2026-10-25) N_H0-1 ...
+  N_H0-3 emit too, on their stripped
   modes, in the chain's proportions (``emission_weights``); the share below
   N_H0-3 is not modelled (``hydrogenation_fractions``), as the stripped modes
   of a bare skeleton are 5-12x too weak against PAHdb's (``PAHSpecies.stripped``).
@@ -255,7 +258,7 @@ def library_m20(path=None, min_nc=0, all_anions=False):
     """[Molecule] of the Maragkoudakis+20 sample with N_C >= ``min_nc``.
 
     Charge states are matched by bond graph (``ames_suite.read_ascii_graphs``),
-    not by formula and edge-H counts, which isomers share (review A).
+    not by formula and edge-H counts, which isomers share.
 
     - The cation is the sample cation with the neutral's bond graph. This
       corrects one M20 row pairing, C66H18 (714).
@@ -345,8 +348,13 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
 
     - **Grouping.** Charge states are grouped by ``ames_suite.bond_graph_hash``
       (one bond graph is one molecule). Where PAHdb holds two entries of one
-      graph and charge, the lower UID is kept.
-    - **Charges.** The contiguous ladder around Z = 0, from -1 up to +3.
+      graph and charge, the lower UID is kept: 47 such groups in v4.00, all
+      differing, by at most 5.3 cm^-1 in a mode among the library's molecules
+      (24 cm^-1 for C16H16+, below min_nc). The newer entries (107xx) look
+      like recomputations, unconfirmed by PAHdb, so the older are kept.
+    - **Charges.** The contiguous ladder around Z = 0, from -1 up to +3, built
+      outward from Z = 0: up while each step z -> z+1 has a threshold, and
+      down likewise, so an unusable anion step drops the anion alone.
     - **Thresholds.** Step z -> z+1 is E(z+1) - E(z) from TOTAL_E where both
       states share a functional and basis (6-31G* for nearly all). Otherwise a
       fit a + b / sqrt(N_C) of that step over the consistent molecules is used,
@@ -397,25 +405,32 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
     for g in groups.values():
         if 0 not in g or 1 not in g:
             continue
-        lo = 0
-        while lo - 1 in g:
-            lo -= 1
-        hi = 1
-        while hi + 1 in g:
-            hi += 1
-        zs = range(lo, hi + 1)
         neu = g[0]
         thresholds, fitted = {}, False
-        for z in zs[:-1]:
+
+        def step(z):                                 # threshold of z -> z+1 [eV], or None if unusable
+            nonlocal fitted
             a, b = g[z], g[z + 1]
             if level(a) == level(b) and a["basis"] != "?":
-                thresholds[z] = (b["total_e"] - a["total_e"]) * HARTREE_EV
-            elif z in coef:
-                thresholds[z] = float(np.polyval(coef[z], neu["nc"] ** -0.5))
+                return (b["total_e"] - a["total_e"]) * HARTREE_EV
+            if z in coef:
                 fitted = True
-            else:
-                break
-        zs = [z for z in zs if z == min(zs) or z - 1 in thresholds]
+                return float(np.polyval(coef[z], neu["nc"] ** -0.5))
+            return None
+
+        # the ladder outward from Z = 0: up from the neutral, then down from it, each stopping at its first gap or
+        # unusable step (until 2026-12 one loop from the anion up stopped at an unusable -1 -> 0 and lost the cation side)
+        hi = 0
+        while hi + 1 in g and (t := step(hi)) is not None:
+            thresholds[hi] = t
+            hi += 1
+        lo = 0
+        while lo - 1 in g and (t := step(lo - 1)) is not None:
+            thresholds[lo - 1] = t
+            lo -= 1
+        if hi < 1:
+            continue                                     # no usable neutral -> cation step
+        zs = list(range(lo, hi + 1))
         th = [thresholds[z] for z in zs[:-1]]
         if any(b <= a for a, b in zip(th, th[1:])):
             continue                                     # non-physical ladder (module docstring)
@@ -568,7 +583,7 @@ def _chain_fractions(ups, down, live):
 # -- C 1s (K-shell) absorption (stage 3, 2026-11-03) ------------------------------------------------------------------
 #: where the C 1s continuum starts in the library's cross section: Verner's atomic C 1s [eV]
 K_EDGE_EV = 291.0
-#: per K vacancy (docs/physics/pahchem-gas-coupling.md section 2.2c): the fluorescence yield of C (Krause 1979, JPCRD 8, 307,
+#: per K vacancy (docs/physics/pah-photophysics/open-questions.md): the fluorescence yield of C (Krause 1979, JPCRD 8, 307,
 #: Table 3: 2.8e-3), and the share of the Auger decays that eject two electrons, 9 % (range 7-12 %): the C 1s hydrocarbons of
 #: Sci. Rep. 8, 16405 (2018), Table 1 (CH4 6.3, C2H2 8.2, C2H4 8.5, C2H6 8.8 %), at an aromatic carbon's valence-electron count
 K_FLUORESCENCE, K_DOUBLE_AUGER = 2.8e-3, 0.09
@@ -986,8 +1001,8 @@ LADDER_STEP_FIT = (0.4640, 16.9086)
 
 #: a computed step further than this (relative) from LADDER_STEP_FIT is not a conductor's e^2/C (``ladder_step``): 1.3 %
 #: of the even-N_H0 molecules with a dication but 35 % of the odd ones, whose charge states PAHdb computed partly with
-#: RB3LYP, partly with UB3LYP (C89H27: 0.91 eV against the fit's 2.26, which put +9 below 13.6 eV; pahchem audit
-#: 2026-11-25, bug 1)
+#: RB3LYP, partly with UB3LYP (C89H27: 0.91 eV against the fit's 2.26, which put +9 below 13.6 eV; found
+#: 2026-11-25)
 LADDER_STEP_TOL = 0.25
 
 
@@ -1675,7 +1690,7 @@ class StateBasis:
         return np.exp(np.interp(np.log(g), np.log(nodes), lk))
 
 
-#: the CH-stretch scale and its window live in ``baseline`` (every cascade applies them; pahchem-audit C7)
+#: the CH-stretch scale, its window and ``ir_scale`` live in ``baseline.scaled_einstein_a`` (every cascade applies them)
 _einstein_a = scaled_einstein_a
 
 
@@ -2686,6 +2701,10 @@ class Population:
             raise ValueError(f"anion_h_addition must be 'as_neutral' or 'none', not {params.anion_h_addition!r}")
         if not (isinstance(params.superh_levels, int) and params.superh_levels >= 0):
             raise ValueError(f"superh_levels must be an integer >= 0, not {params.superh_levels!r}")
+        if params.de_cm != Params.de_cm or params.e_max_ev != Params.e_max_ev:
+            raise ValueError(f"Params.de_cm ({params.de_cm:g}) and e_max_ev ({params.e_max_ev:g}) set BaselineModel's grid "
+                             f"only: a Population's cascades take its constructor's de_cm and e_max_ev, its loss cascades "
+                             f"population.LOSS_DE_CM and LOSS_E_MAX_EV")
         if params.ionisation_heating and params.ionising_photons_heat:
             raise ValueError("ionisation_heating (the product's cascade) and ionising_photons_heat (the absorbing state's) "
                              "would count the energy an ionisation leaves twice: choose one")

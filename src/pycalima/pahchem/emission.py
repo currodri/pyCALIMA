@@ -1,4 +1,4 @@
-"""Infrared emission of a PAH from the microcanonical cascade (M7).
+"""Infrared emission of a PAH from the microcanonical cascade.
 
 The cascade of ``energy_me`` already holds every IR emission rate k_i(E); this
 module counts the photons:
@@ -17,7 +17,7 @@ module counts the photons:
 - ``emission_by_energy``: the photons of each mode split by the bin they are
   emitted from, for a start distribution over bins (no sinks). With T(E) it
   gives temperature-dependent band profiles: each photon takes the position
-  and width of its emission temperature (Pech+02-style; spec, 3.4 um study).
+  and width of its emission temperature (Pech+02-style; docs/physics/pah-photophysics/molecules-cascade.md).
 - ``spectrum``: bands of a given width and shift on a wavenumber grid.
 
 Energies and frequencies are in cm^-1.

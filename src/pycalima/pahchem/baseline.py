@@ -7,7 +7,8 @@ and their sources are in ``method_cards/pahchem_baseline.toml``.
 - **Dissociation.** RRKM with transition states built from the West et al.
   (2018) iPEPICO (E0, dS(1000 K)) by their convention (5 lowest modes
   scaled). The path degeneracy is N_H for aromatic H loss and 1 for the
-  odd-H radical, as their ESI k(E) implies (pahchem-spec.md, M2).
+  odd-H radical, as their ESI k(E) implies
+  (docs/physics/pah-photophysics/molecules-cascade.md).
   Superhydrogenated H loss uses E0 = 1.4 / 1.55 eV (Andrews+16).
 - **Cascade.** The microcanonical IR cascade and multiphoton steady state of
   ``energy_me``, **with** dissociation sinks: rates are physical, at most
@@ -35,25 +36,33 @@ import numpy as np
 from pycalima.models.dust_charge import disruption
 from pycalima.pahchem import chemistry, dos, energy_me, fields, photo, rates, threshold_shifts
 from pycalima.pahchem.andrews16 import CORONENE_GEOMETRIC_A2, IONISATION, PARENTS
+from pycalima.pahchem.molecule import CH_STRETCH_CM
 from pycalima.pahchem.network import PAHNetwork
 
 E_PH = np.linspace(5.0, 13.6, 345)
 
 
-#: CH stretch modes scaled by ``Params.stretch_scale`` [cm^-1]. The aliphatic CH2/CH3 stretches (2700-3000) are
-#: included: the scale is measured on aromatic stretches only, and is assumed to hold for them as well
-CH_STRETCH_CM = (2600.0, 3200.0)
-#: lab / DFT ratio of the CH stretch to CH oop intensity: -0.29 dex, the median of 35 neutrals
-#: (check_lab_band_strengths.py: PAHdb v4.00 6-31G* against PAHdb experimental v3.10, matrix isolation)
+#: CH stretch modes scaled by ``Params.stretch_scale``: ``molecule.CH_STRETCH_CM`` [cm^-1], half-open [2600, 3200),
+#: the window ``PAHSpecies.stripped`` removes from. The aliphatic CH2/CH3 stretches (2700-3000) are included: the scale
+#: is measured on aromatic stretches only, and is assumed to hold for them as well.
+#: lab / DFT ratio of the CH stretch to CH oop intensity, -0.29 dex: the median of 35 neutrals in the matrix-isolation
+#: calibration (check_lab_band_strengths.py: PAHdb v4.00 6-31G* against PAHdb experimental v3.10), neutrals only. The
+#: gas-phase data give -0.05 to -0.20 dex (Yang+17, Lemmens+23). Opt-in: the default ``stretch_scale`` is 1
 LAB_STRETCH_SCALE = 10.0 ** -0.29
 
 
 def scaled_einstein_a(sp, params):
-    """``sp.einstein_a`` with the CH-stretch modes (``CH_STRETCH_CM``) times ``params.stretch_scale``."""
-    if params.stretch_scale == 1.0:
+    """``sp.einstein_a`` with every mode times ``params.ir_scale`` and the CH-stretch modes (``CH_STRETCH_CM``,
+    half-open) also times ``params.stretch_scale``: the Einstein A every cascade of every model uses, so both factors
+    act in one place (until 2026-12 ``ir_scale`` acted in BaselineModel alone, and Population and FamilyEmission
+    ignored it)."""
+    if params.stretch_scale == 1.0 and params.ir_scale == 1.0:
         return sp.einstein_a
     f = sp.freqs_cm
-    return sp.einstein_a * np.where((f >= CH_STRETCH_CM[0]) & (f <= CH_STRETCH_CM[1]), params.stretch_scale, 1.0)
+    a = sp.einstein_a if params.ir_scale == 1.0 else sp.einstein_a * params.ir_scale
+    if params.stretch_scale == 1.0:
+        return a
+    return a * np.where((f >= CH_STRETCH_CM[0]) & (f < CH_STRETCH_CM[1]), params.stretch_scale, 1.0)
 
 
 @dataclass(frozen=True)
@@ -65,15 +74,17 @@ class Params:
     h_superh_e0: tuple = (1.40, 1.55)        # Z <= 0, Z > 0
     h_superh_ds: float = 12.0
     rate_form: str = "rrkm"                  # or "arrhenius_te" (Andrews+16 Table 2)
-    modes: str = "parent"                    # or "stripped"
+    # BaselineModel only: "parent" (every N_H on the parent's modes) or "stripped" (PAHSpecies.stripped per N_H).
+    # Population always strips N_H0-1 ... N_H0-3, i.e. "stripped", whatever this says
+    modes: str = "parent"
     # photophysics
     sigma_scale: float = 1.0
     # UV absorption (``photo.sigma_uv``): our Octopus TD-DFT library (``uvlib``; the default since 2026-11-01, with the neutrals' bands
-    # shifted up 0.4 eV, ad hoc and labelled in docs/physics/pahchem-uv-absorption.md section 5; "octopus_library_tdlda" keeps TD-LDA's
+    # shifted up 0.4 eV, ad hoc and labelled in docs/physics/pah-photophysics/open-questions.md; "octopus_library_tdlda" keeps TD-LDA's
     # positions), Berne+22's Malloci+07 average per C at 5-30 eV with Li & Draine outside ("malloci_average", the default from 2026-10-26),
     # or "li_draine" everywhere (before)
     uv_cross_section: str = "octopus_library"
-    ir_scale: float = 1.0                    # proxy for recurrent fluorescence / anharmonic cooling
+    ir_scale: float = 1.0                    # ad hoc sensitivity factor on every IR Einstein A (scaled_einstein_a); not an RF proxy
     yield_model: str = "jochims"             # or "lepage"
     yield_cation: str = "wenzel"             # Z = +1 where Wenzel+20 applies (N_C >= 32, IP2 < 11.3); or "jochims"
     # population only, Z >= +2 (no yield measured): "none" (the lab laws, unity above max(20 eV, IP)), "window" (opt-in
@@ -93,7 +104,7 @@ class Params:
     # cation capture (population and BaselineModel): "lab_cold" (chemistry.lab_sticking on the photo-ion data, the
     # default since 2026-11-02; measured at N_C 10-16 only, its rise to 1 by N_C ~ 40 an extrapolation), "lab_pahs" (every PAH
     # point), "bt94" (sticking 1, the default before), "lab_trend" (chemistry.lab_recombination_factor) or "wd01" (comparison:
-    # population.wd01_capture_ratio). docs/physics/pahchem-gas-coupling.md section 2.2b
+    # population.wd01_capture_ratio). docs/physics/pah-photophysics/open-questions.md
     capture_model: str = "lab_cold"
     capture_cap: float | None = None         # upper bound on the lab_trend factor (None: the power law as fitted)
     # charge ladder (population only): "cold_limit" (the default since 2026-11-02: up to floor(0.2 N_C),
@@ -101,7 +112,7 @@ class Params:
     # "library" (the charges the library computed, its top state holding the higher charges; before)
     charge_ladder: str = "cold_limit"
     capture_t_power: float = 0.0             # cation capture x (T/300 K)^-capture_t_power: 0.25 steepens BT94's ~T^-1/2 to the T^-0.75 of small aromatics in storage rings (Hamberg+11)
-    stretch_scale: float = 1.0               # Einstein A of the CH stretches (CH_STRETCH_CM), every cascade; LAB_STRETCH_SCALE for the lab ratio
+    stretch_scale: float = 1.0               # Einstein A of the CH stretches (CH_STRETCH_CM), every cascade; LAB_STRETCH_SCALE for the matrix ratio
     recombination_heating: bool = True       # population only: each recombination into a state deposits its threshold
     # population only: those deposits also drive H and H2 loss (dissociative recombination; population.deposit_response),
     # the default since 2026-11-03; False: they only heat the IR, as before
@@ -153,7 +164,7 @@ class Params:
     # attachment_f_low) / (1 + exp(-(EA - attachment_ea_half) / attachment_ea_width))). Anchors: ~0.003 for anthracene, perylene
     # and coronene (lab, Carelli+13 upper bounds), ~0.5-0.7 for C60 (Viggiano+10, 400-625 K, a factor 3). Between C24 and C60
     # nothing is measured: the logistic's midpoint and steepness there are an extrapolation, constrained only by the
-    # PDRs4All fronts and Wolfire+08 for N_C >~ 50 (docs/physics/pahchem-gas-coupling.md section 2.2b)
+    # PDRs4All fronts and Wolfire+08 for N_C >~ 50 (docs/physics/pah-photophysics/open-questions.md)
     attachment_model: str = "size"
     attachment_ea_half: float = 2.0
     attachment_ea_width: float = 0.2
@@ -182,7 +193,7 @@ class Params:
     # population "joint" only: H addition to super-hydrogenated cations [cm^3 s^-1]; None: addition_cation at every step
     # (Andrews+16). A bracket: Montillaud+13 and Murga+20 take 1e-12
     addition_cation_superh: float | None = None
-    # population "joint" only: the chemistry of the super-hydrogenated states (2026-11-15, pahchem-gas-coupling §2.2h):
+    # population "joint" only: the chemistry of the super-hydrogenated states (2026-11-15; docs/physics/pah-photophysics/open-questions.md):
     # - "andrews16": this module's (barriers 0.06 / 0.035 eV on the neutral's first and third extra H, Eley-Rideal once
     #   per molecule, one extra H per photon or deposit);
     # - "deep" (opt-in): those first four steps kept, above them Boschman+15's alternating barriers (cations' on odd
@@ -222,9 +233,10 @@ class Params:
     threshold_calibration: str = "measured"
     # carbon loss of the bare skeleton (a key of CARBON_LOSS)
     carbon_loss: str = "leger89"
-    # recurrent fluorescence of the charges in RF_LEVELS (H-bearing states; not the bare skeleton)
+    # recurrent fluorescence of the charges in RF_SPECTRA (H-bearing states; not the bare skeleton)
     recurrent_fluorescence: bool = True
-    # numerics
+    # numerics, BaselineModel only: Population raises on other values (its grids are its constructor's de_cm and
+    # e_max_ev, and population.LOSS_DE_CM / LOSS_E_MAX_EV for the loss cascades)
     de_cm: float = 200.0
     e_max_ev: float = 45.0
 
@@ -268,11 +280,12 @@ class Environment:
 
 
 #: Recurrent fluorescence: parent -> {Z: Malloci+07 TD-DFT cross-section file of that cation}.
-#: The levels are its bands below 3.1 eV, one per band at the peak, with the integrated f
-#: (photo.rf_levels_from_cross_section): C24H12+ (1.70 eV, 0.068), (2.10, 0.008), (2.85, 0.068);
-#: C54H18+ (1.05, 0.076), (2.40, 1.08). Equilibrium-geometry values, which Subramani+25 find
-#: underestimate measured RF: a lower bound. No spectrum exists for C96H24+ or the dications
-#: (pahchem-data-requests, T3), so RF is off there.
+#: The levels are its bands at 0.5-3.1 eV, one per band at the peak, with the integrated f
+#: (photo.rf_levels_from_cross_section): C24H12+ (0.60 eV, 4.8e-4), (1.70, 0.068), (2.10, 0.008),
+#: (2.85, 0.068); C54H18+ (1.05, 0.076), (2.40, 1.08). Equilibrium-geometry values, which Subramani+25
+#: find underestimate measured RF: a lower bound. ``malloci2007`` also holds the dications of both
+#: (and spectra of 38 more cations); no spectrum exists for C96H24+, so RF is off there
+#: (docs/physics/pah-photophysics/open-questions.md).
 RF_SPECTRA = {"C24": {1: "coronene"}, "C54": {1: "circumcoronene"}}      # malloci2007-spectra names
 
 #: Carbon loss from the bare skeleton: name -> (rate form, {fragment: (n_C, A [s^-1] or dS [J/K/mol], E0 [eV])}).
@@ -336,7 +349,7 @@ class BaselineModel:
         ``attachment.Attachment`` (with that capture fraction) for the parent and its
         anion (PAHdb modes, EA of Andrews+16 Table A.1), the neutral's internal
         energy being its radiative P(E) under the Draine field at G0 = 1; that
-        P(E) changes s_e by < 10 % up to G0 = 1e4 (pahchem-spec.md, M4). Every
+        P(E) changes s_e by < 10 % up to G0 = 1e4. Every
         N_H takes the parent's value. Until 2026-11-02 f was ``Params.attachment_fraction`` whatever
         ``attachment_model``.
         """
@@ -386,7 +399,7 @@ class BaselineModel:
         levels = self.rf_levels(z) if z is not None else ()
         key = (sp.n_modes if self.p.modes == "stripped" else "parent", levels)
         if key not in self._cm:
-            cm = energy_me.CascadeModel(sp.freqs_cm, scaled_einstein_a(sp, self.p) * self.p.ir_scale,
+            cm = energy_me.CascadeModel(sp.freqs_cm, scaled_einstein_a(sp, self.p),
                                         e_max_cm=self.p.e_max_ev * dos.CM_PER_EV, de_cm=self.p.de_cm,
                                         electronic=levels)
             E, counts = dos.beyer_swinehart(sp.freqs_cm, cm.energy_cm[-1] + 200.0)
@@ -481,7 +494,7 @@ class BaselineModel:
         sp = self.species.stripped(0) if bare is None else bare
         form, fragments = CARBON_LOSS[self.p.carbon_loss]
         if "bare" not in self._cm:
-            cm = energy_me.CascadeModel(sp.freqs_cm, scaled_einstein_a(sp, self.p) * self.p.ir_scale,
+            cm = energy_me.CascadeModel(sp.freqs_cm, scaled_einstein_a(sp, self.p),
                                         e_max_cm=self.p.e_max_ev * dos.CM_PER_EV, de_cm=self.p.de_cm)
             E, counts = dos.beyer_swinehart(sp.freqs_cm, cm.energy_cm[-1] + 200.0)
             pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
@@ -557,7 +570,7 @@ PERTURBATIONS = {
     "rate form: Andrews Arrhenius-T_e": ({"rate_form": "arrhenius_te"}, None),
     "mode set: stripped per state": ({"modes": "stripped"}, None),
     "UV cross section x0.5 / x2": ({"sigma_scale": 0.5}, {"sigma_scale": 2.0}),
-    "IR cooling x1 / x3 (RF proxy)": (None, {"ir_scale": 3.0}),
+    "IR x3 (ad hoc; anharmonic emission <~ x2, Stockett+25)": (None, {"ir_scale": 3.0}),
     "recurrent fluorescence off": ({"recurrent_fluorescence": False}, None),
     "ionisation yield: Le Page": ({"yield_model": "lepage"}, None),
     "cation ionisation yield: Jochims": ({"yield_cation": "jochims"}, None),
