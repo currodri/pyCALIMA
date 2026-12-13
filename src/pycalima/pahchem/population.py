@@ -81,10 +81,11 @@ the molecules' abundances are fitted. In outline:
   (emission, ladder, loss tables, responses, super-H tables; not the bare
   skeleton) carries them, and the power they radiate is
   ``StateBasis.rf_power``. The default, "malloci07", names BaselineModel's
-  parents only, so no library molecule has levels: the population has no RF
-  (it warns once when ``recurrent_fluorescence`` asks for it). "uvlib" (the
-  Octopus library's cations) is opt-in: its levels failed the comparison with
-  Malloci+07 (diagnostics/pahchem/check_rf_levels.py, 2026-12-13). With
+  parents only: population molecules get no Malloci levels, so population
+  RF is off at the default, pending clean-up topic 2 (photoabsorption), which
+  settles the low-lying levels. "uvlib" (the Octopus library's cations) is
+  opt-in: its levels failed the comparison with Malloci+07
+  (diagnostics/pahchem/check_rf_levels.py, 2026-12-13). With
   ``dehydrogenated_emission`` (the default since 2026-10-25) N_H0-1 ...
   N_H0-3 emit too, on their stripped
   modes, in the chain's proportions (``emission_weights``); the share below
@@ -1297,7 +1298,7 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
     grid = np.asarray(energy_ev, dtype=float)
     f_att = attachment_fraction(mol, params)
     ref = photoelectron_reference(mol, params)
-    key = ("detach_stat", params.sigma_scale, photo.uv_model_key(params.uv_cross_section), float(grain_cm), grid.tobytes(), bool(valence),
+    key = ("detach_stat", params.ir_scale, params.stretch_scale, params.sigma_scale, photo.uv_model_key(params.uv_cross_section), float(grain_cm), grid.tobytes(), bool(valence),
            f_att, ref)
     if key not in mol._cache:
         from pycalima.models.dust_charge.shared_physics import photodetachment_cross_section_vec
@@ -1311,7 +1312,8 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
         y_p = np.divide(photodetachment_cross_section_vec(E, ea, -1), sigma, out=np.zeros_like(E), where=sigma > 0)
         # not kept after: its arrays are ~0.5 MB a molecule (0.4 GB for v4.00), and the result is cached by grid
         at = Attachment(mol.species[0], mol.species[-1], ea, chemistry.disc_radius_cm(mol.nc),
-                        e_excess_cm=(lyman - ea + 0.5) * dos.CM_PER_EV, grain_cm=grain_cm, capture_fraction=f_att)
+                        e_excess_cm=(lyman - ea + 0.5) * dos.CM_PER_EV, grain_cm=grain_cm, capture_fraction=f_att,
+                        anion_einstein_a=scaled_einstein_a(mol.species[-1], params))
         p_det, eps_cm = at.delayed_detachment(E * dos.CM_PER_EV)
         if valence:
             ipv = anion_valence_threshold(mol)
@@ -1394,10 +1396,11 @@ def calibrate_thresholds(library, params=Params()):
 _STICKING_MEMO, STICKING_MEMO = {}, 2048
 
 
-def neutral_sticking(mol, temperature_k, capture_fraction=1.0):
+def neutral_sticking(mol, temperature_k, capture_fraction=1.0, params=Params()):
     """Statistical s_e of the neutral (``attachment``), the neutral in its vibrational ground state, per anion
     formed with ``capture_fraction`` f of the classical captures (``attachment.Attachment``; ``attachment_sticking``
-    gives f s_e, what multiplies the capture rate).
+    gives f s_e, what multiplies the capture rate). The anion's IR stabilisation takes ``scaled_einstein_a`` of
+    ``params`` (only its ``ir_scale`` and ``stretch_scale`` matter here).
 
     The baseline instead uses the neutral's radiative P(E) under the Draine
     field at G0 = 1. That steady state costs ~7 s per molecule, has a mean
@@ -1409,19 +1412,22 @@ def neutral_sticking(mol, temperature_k, capture_fraction=1.0):
 
     if mol.ea_ev is None:
         raise ValueError(f"{mol.name}: no anion in the library, so no neutral sticking")
-    akey = ("attachment", grid_excess_cm(temperature_k), float(capture_fraction))   # the grid holds the Maxwellian
+    akey = ("attachment", grid_excess_cm(temperature_k), float(capture_fraction),   # the grid holds the Maxwellian
+            float(params.ir_scale), float(params.stretch_scale))
     if akey not in mol._cache:
         h = hashlib.sha1(b"attachment")
         neutral, anion = mol.species[0], mol.species[-1]
+        a_anion = np.asarray(scaled_einstein_a(anion, params), dtype=float)
         for v in (np.asarray(neutral.freqs_cm, dtype=float), np.asarray(anion.freqs_cm, dtype=float),
-                  np.asarray(anion.einstein_a, dtype=float), float(mol.ea_ev), mol.nc, akey):
+                  a_anion, float(mol.ea_ev), mol.nc, akey):
             _feed(h, v)
         key = h.hexdigest()
         if key not in _STICKING_MEMO:
             if len(_STICKING_MEMO) >= STICKING_MEMO:
                 del _STICKING_MEMO[next(iter(_STICKING_MEMO))]
             _STICKING_MEMO[key] = (Attachment(neutral, anion, mol.ea_ev, chemistry.disc_radius_cm(mol.nc),
-                                              e_excess_cm=akey[1], capture_fraction=capture_fraction), {})
+                                              e_excess_cm=akey[1], capture_fraction=capture_fraction,
+                                              anion_einstein_a=a_anion), {})
         mol._cache[akey] = _STICKING_MEMO[key]
     at, done = mol._cache[akey]
     t = round(float(temperature_k), 6)
@@ -1452,7 +1458,7 @@ def attachment_sticking(mol, temperature_k, params=Params()):
     """What multiplies the classical capture on the neutral: f (``attachment_fraction``) times the statistical s_e at that f
     (``neutral_sticking``)."""
     f = attachment_fraction(mol, params)
-    return f * neutral_sticking(mol, temperature_k, f)
+    return f * neutral_sticking(mol, temperature_k, f, params)
 
 
 def capture_coefficient(mol, z, temperature_k, params=Params()):
@@ -2219,7 +2225,7 @@ def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
     keep = ("nc", "z", "yield_", "shape", "sigma_scale", "threshold_ev", "ionising_heat", "electron_ev", "uv_cross_section",
             "detach_ea")
     return {k: inp[k] for k in keep if k in inp} | dict(freqs=np.asarray(sp.freqs_cm, dtype=float),
-                                                        einstein_a=np.asarray(sp.einstein_a, dtype=float),
+                                                        einstein_a=np.asarray(_einstein_a(sp, params), dtype=float),
                                                         channels=bare_channels(mol, params))
 
 
@@ -2801,11 +2807,12 @@ _NO_RF_WARNED = []
 
 
 def _warn_no_rf():
-    """Warn once per process that ``recurrent_fluorescence`` asks for RF while no state of the library has a level."""
+    """Warn once per process that an explicit non-default ``Params.rf_levels`` gives no state of the library a level
+    (at the default, "malloci07", population RF is off by design: no population molecule has Malloci levels)."""
     if not _NO_RF_WARNED:
         import warnings
 
-        warnings.warn("no RF levels in the population; RF is off here (Params.rf_levels names no library molecule)",
+        warnings.warn("no RF levels in the population; RF is off here (Params.rf_levels gives no library state a level)",
                       stacklevel=3)
         _NO_RF_WARNED.append(True)
 
@@ -2819,6 +2826,9 @@ class Population:
     bases on disk (None: memory only). ``band_convention`` (``band_conventions``; a name or a
     ``BandConvention``) sets the band positions and profiles of the band fluxes and spectra; "legacy", the default,
     is the Lorentzian 15 / -15 cm^-1 of ``_band_matrix``.
+
+    Recurrent fluorescence: population molecules get no Malloci+07 levels, so population RF is off unless
+    ``Params.rf_levels="uvlib"`` (opt-in; it failed the C0 gate of 2026-12-13), pending clean-up topic 2.
     """
 
     def __init__(self, library, windows_um, local=(), de_cm=100.0, e_max_ev=21.5, params=Params(), cache_dir=None,
@@ -2835,7 +2845,8 @@ class Population:
             raise ValueError(f"anion_h_addition must be 'as_neutral' or 'none', not {params.anion_h_addition!r}")
         if not (isinstance(params.superh_levels, int) and params.superh_levels >= 0):
             raise ValueError(f"superh_levels must be an integer >= 0, not {params.superh_levels!r}")
-        if params.recurrent_fluorescence and not any(rf_levels(m, z, params) for m in given for z in m.charges):
+        if (params.recurrent_fluorescence and params.rf_levels not in ("malloci07", "none")
+                and not any(rf_levels(m, z, params) for m in given for z in m.charges)):
             _warn_no_rf()
         if params.de_cm != Params.de_cm or params.e_max_ev != Params.e_max_ev:
             raise ValueError(f"Params.de_cm ({params.de_cm:g}) and e_max_ev ({params.e_max_ev:g}) set BaselineModel's grid "
@@ -4308,7 +4319,7 @@ class Population:
             mol = self.library[s]
             sp = bare_species(mol, z)
             energies, W = self._flow_energies(mol, z, which)
-            e_cl, Y = bare_event_yields(sp.freqs_cm, sp.einstein_a, bare_channels(mol, self.p), top[s])
+            e_cl, Y = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top[s])
             for c, y in Y.items():
                 p = np.interp(energies * dos.CM_PER_EV, e_cl, y)
                 pe = float(W[idx] @ p) if W is not None else float(p[idx])
@@ -5276,7 +5287,7 @@ class Population:
                         continue
                     if z not in yields:
                         sp = bare_species(mol, z)
-                        yields[z] = bare_event_yields(sp.freqs_cm, sp.einstein_a, bare_channels(mol, self.p), top)
+                        yields[z] = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top)
                     e_cl, Y = yields[z]
                     energies, Wf = self._flow_energies(mol, z, which)
                     for c, y in Y.items():

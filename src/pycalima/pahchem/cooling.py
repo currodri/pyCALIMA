@@ -153,6 +153,8 @@ def recurrent_fluorescence_rates(energy_cm, counts, levels_cm, oscillator_streng
     out = np.zeros((len(levels_cm), pick.size))
     for m, (e_n, f) in enumerate(zip(levels_cm, oscillator_strengths)):
         s = max(int(round(e_n / grain)), 1)
+        if s >= n:                                                       # the level lies above the grid: no RF here
+            continue
         shifted = np.zeros(n)
         shifted[s:] = rho_w[:n - s] * np.exp(-beta * grain * s)        # tilted rho(E - E_n), back on E's tilt
         with np.errstate(divide="ignore", invalid="ignore"):

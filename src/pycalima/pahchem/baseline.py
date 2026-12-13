@@ -251,9 +251,10 @@ class Params:
     # recurrent fluorescence of the charges in RF_SPECTRA (H-bearing states; not the bare skeleton)
     recurrent_fluorescence: bool = True
     # where the RF levels come from (photo.rf_levels): "malloci07" (the default: BaselineModel's named parents,
-    # RF_SPECTRA; no population molecule has levels, so the population has no RF and warns), "uvlib" (opt-in: the
-    # Octopus library's cations, every Z >= +1 state of both models; it failed the C0 gate of 2026-12-13 against
-    # Malloci+07, diagnostics/pahchem/check_rf_levels.py) or "none"
+    # RF_SPECTRA; population molecules get no Malloci levels, so population RF is off at the default, pending clean-up
+    # topic 2, which settles the low-lying levels), "uvlib" (opt-in: the Octopus library's cations, every Z >= +1 state
+    # of both models; it failed the C0 gate of 2026-12-13 against Malloci+07, diagnostics/pahchem/check_rf_levels.py) or
+    # "none"
     rf_levels: str = "malloci07"
     # numerics, BaselineModel only: Population raises on other values (its grids are its constructor's de_cm and
     # e_max_ev, and population.LOSS_DE_CM / LOSS_E_MAX_EV for the loss cascades)
@@ -395,7 +396,8 @@ class BaselineModel:
             if akey not in self._cm:
                 self._cm[akey] = Attachment(self.species, self.anion, IONISATION[self.parent][-1],
                                             chemistry.disc_radius_cm(self.nc), e_excess_cm=akey[1],
-                                            capture_fraction=f)
+                                            capture_fraction=f,
+                                            anion_einstein_a=scaled_einstein_a(self.anion, self.p))
             e_n, p_n = self._cm["neutral_pe"]
             self._sticking[key] = f * self._cm[akey].sticking(temperature_k, e_n, p_n)
         return self._sticking[key]

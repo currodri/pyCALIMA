@@ -266,7 +266,7 @@ def test_population_rf_closes_the_energy_and_lowers_h_loss():
 
 def test_states_without_levels_are_unchanged_by_the_rf_flag():
     """With no levels (the default source names no library molecule) the inputs, the key and the basis are the same with
-    and without ``recurrent_fluorescence``; the population warns once that RF is off."""
+    and without ``recurrent_fluorescence``; the population does not warn (RF off at the default is by design)."""
     from pycalima.pahchem import dos
 
     mol = population.extend_ladder(next(m for m in _v400() if m.name == "C24H12 (18)"))
@@ -277,8 +277,40 @@ def test_states_without_levels_are_unchanged_by_the_rf_flag():
     np.testing.assert_array_equal(a.emitted, b.emitted)
     np.testing.assert_array_equal(a.k_h, b.k_h)
     population._NO_RF_WARNED.clear()
-    with pytest.warns(UserWarning, match="no RF levels"):
+    import warnings
+
+    with warnings.catch_warnings():                      # population RF off at the default is by design: no warning
+        warnings.simplefilter("error")
         population.Population([mol], {"all": (1.0, 1e4)})
+
+
+def test_ion_responses_with_levels_above_their_grid():
+    """uvlib levels on C24H12's cations: the ("ion", shape) responses, whose grids stop near 1.8 eV below most levels,
+    run (a level above the grid raised in ``cooling.recurrent_fluorescence_rates`` before 2026-12-13); their IR power
+    closes on the deposit to the grid's lowest bin without levels and does not exceed that with them; the bases close with RF (IR + RF = absorbed +
+    recombination), and band_fluxes completes."""
+    from pycalima.pahchem import dos
+    from pycalima.pahchem.baseline import Environment
+
+    mol = next(m for m in _v400() if m.name == "C24H12 (18)")
+    shape = ("draine",)
+    p = Params(rf_levels="uvlib")
+    pop = population.Population([mol], {"all": (1.0, 1e4)}, params=p)
+    flux, _ = pop.band_fluxes(Environment("test", 1e4, 5e4, 10.0, 500.0, 40000))
+    assert np.all(np.isfinite(flux)) and np.all(flux > 0)
+    lmol = pop.library[0]
+    for z in (1, 2):
+        b = pop.basis(lmol, z, shape)
+        assert b.rf_power > 0.0
+        assert b.emitted.sum() + b.rf_power == pytest.approx(b.absorbed + b.recombination, rel=2e-3)
+        with_rf = population._response_inputs(lmol, z, pop.de_cm, pop.e_max_cm, p, ("ion", shape))
+        assert with_rf[-1] == population.rf_levels(lmol, z, p)
+        no_rf = with_rf[:-1]                              # (..., energies, weights, parent_odd): the same, no levels
+        dep = (with_rf[7] @ with_rf[6]) * dos.CM_PER_EV   # mean deposit per row [cm^-1]
+        for r_rf, r0, d in zip(population.deposit_response(*with_rf), population.deposit_response(*no_rf), dep):
+            ir_rf, ir0 = r_rf[0][0].sum(), r0[0][0].sum()
+            assert d - pop.de_cm <= ir0 <= d * (1 + 1e-9)    # what stays in the lowest bin is not radiated
+            assert ir_rf <= ir0 * (1 + 1e-9)
 
 
 def test_baseline_rf_levels_unchanged():
@@ -379,3 +411,30 @@ def test_gas_stretch_scale_matches_its_derivation():
     d = mod.derive()
     assert d["yang17_median"] == pytest.approx(np.log10(GAS_STRETCH_SCALE), abs=0.01)
     assert d["lemmens23"] == pytest.approx(np.log10(GAS_STRETCH_SCALE), abs=0.02)
+
+
+def test_ir_scale_reaches_the_bare_skeleton_and_the_attachment():
+    """``ir_scale`` acts on the bare skeleton's loss inputs and event yields and on the anion's IR stabilisation, as on
+    every other cascade; at ir_scale = 1 both take the raw Einstein A, bitwise."""
+    from pycalima.pahchem import dos
+    from pycalima.pahchem.attachment import Attachment, grid_excess_cm
+
+    mol = population.extend_ladder(next(m for m in _v400() if m.name == "C24H12 (18)"))
+    shape, e_max = ("draine",), 21.5 * dos.CM_PER_EV
+    sp = population.bare_species(mol, 1)
+    inp = {s: population._bare_inputs(mol, 1, shape, 100.0, e_max, Params(ir_scale=s)) for s in (1.0, 3.0)}
+    np.testing.assert_array_equal(inp[1.0]["einstein_a"], sp.einstein_a)
+    np.testing.assert_allclose(inp[3.0]["einstein_a"], 3.0 * np.asarray(sp.einstein_a), rtol=1e-15)
+    assert population._bare_key(inp[1.0]) != population._bare_key(inp[3.0])
+    ch = population.bare_channels(mol, Params())
+    y1 = population.bare_event_yields(sp.freqs_cm, population._einstein_a(sp, Params()), ch, 15.0)[1]
+    y3 = population.bare_event_yields(sp.freqs_cm, population._einstein_a(sp, Params(ir_scale=3.0)), ch, 15.0)[1]
+    assert any(not np.allclose(y1[c], y3[c]) for c in y1)
+
+    f = 1.0
+    s1 = population.neutral_sticking(mol, 300.0, f, Params())
+    neutral, anion = mol.species[0], mol.species[-1]
+    raw = Attachment(neutral, anion, mol.ea_ev, population.chemistry.disc_radius_cm(mol.nc),
+                     e_excess_cm=grid_excess_cm(300.0), capture_fraction=f)
+    assert s1 == raw.sticking(300.0, np.array([0.0]), np.array([1.0]))
+    assert population.neutral_sticking(mol, 300.0, f, Params(ir_scale=3.0)) > s1      # faster stabilisation
