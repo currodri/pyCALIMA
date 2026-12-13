@@ -82,16 +82,8 @@ grain-collisions
 charging-heating
 charging-cm20
 pah
+pah-photophysics/index
 radiation
-pahchem-status
-pahchem-spec
-pahchem-briefing
-pahchem-audit
-pahchem-pdrs4all-comparison
-pahchem-gas-coupling
-pahchem-gas-coupling-literature
-pahchem-uv-absorption
-pahchem-data-requests
 carbon-optics
 grain-hydrogen
 pah-hydrogen

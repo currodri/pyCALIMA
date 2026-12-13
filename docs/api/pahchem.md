@@ -1,8 +1,8 @@
 (api-pahchem)=
 # `pycalima.pahchem`
 
-The PAH photochemistry engine, in development. {doc}`/physics/pahchem-spec`
-gives the design, the benchmark ladder and the status of each milestone. The
+The PAH photochemistry engine. {doc}`/physics/pah-photophysics/index`
+describes the model and its default choices. The
 package `__init__.py` re-exports nothing; import the leaf modules.
 
 ## Modules
