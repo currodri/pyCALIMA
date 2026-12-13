@@ -1,0 +1,78 @@
+(pah-photophysics)=
+# PAH photophysics (`pycalima.pahchem`)
+
+`pycalima.pahchem` follows individual PAH molecules through the interstellar
+radiation field and gas. It covers each molecule's charge and hydrogenation
+states, its vibrational energy after each absorption, and what it emits, loses
+or gives to the gas. Its outputs are:
+
+- the charge and hydrogenation distributions of each molecule;
+- the IR spectrum;
+- the photoelectric heating and recombination cooling of the gas;
+- the rates of H, H₂ and carbon loss;
+- the per-bin tables that the solver and RAMSES read.
+
+The inputs are the physical conditions (radiation field, $n_{\rm H}$, $n_e$,
+$T$, ion abundances, cosmic-ray ionisation rate). pahchem does not predict
+them.
+
+```{mermaid}
+%%{init: {"themeVariables": {"fontSize": "16px"}, "flowchart": {"nodeSpacing": 35, "rankSpacing": 45}}}%%
+flowchart LR
+    field["Radiation field,<br/>cosmic rays, hot gas"]
+    gas["Gas: n_e, n_H, T, ions"]
+    abs["Absorption<br/>and ionisation"]
+    casc["Vibrational cascade<br/>(IR, recurrent fluorescence)"]
+    charge["Charge balance"]
+    hyd["Hydrogenation<br/>H / H₂ loss"]
+    dest["Carbon loss<br/>and destruction"]
+    out["IR spectrum, gas heating,<br/>loss rates, RAMSES tables"]
+    field --> abs --> casc
+    gas --> charge
+    abs --> charge
+    casc --> hyd
+    casc --> dest
+    gas --> hyd
+    charge --> out
+    hyd --> out
+    dest --> out
+    casc --> out
+```
+
+## The default model
+
+Every choice is a field of `pycalima.pahchem.baseline.Params`. The defaults
+are:
+
+| Process | Default | Page |
+|---|---|---|
+| UV absorption | `uv_cross_section = "octopus_library"` | {doc}`absorption` |
+| Vibrational modes, cooling | `modes = "parent"`, `recurrent_fluorescence = True` | {doc}`molecules-cascade` |
+| Photoionisation yield | `yield_model = "jochims"`, `yield_cation = "wenzel"` | {doc}`photoionisation` |
+| Charge ladder | `charge_ladder = "cold_limit"`, `threshold_shifts = "dft_ladder"`, `threshold_calibration = "measured"` | {doc}`photoionisation` |
+| Inner-shell ionisation | `kshell = "auger"` | {doc}`photoionisation` |
+| Photoelectrons | `photoelectron_reference = "neutral"`, `ionisation_heating = True` | {doc}`photoionisation` |
+| Anion photodetachment | `detachment = "valence"` | {doc}`photoionisation` |
+| Electron capture and attachment | `capture_model = "lab_cold"`, `attachment_model = "size"` | {doc}`charge-balance` |
+| Recombination | `recombination_heating = True`, `recombination_dissociation = True` | {doc}`charge-balance` |
+| H and H₂ loss | `rate_form = "rrkm"` | {doc}`hydrogenation` |
+| Hydrogenation chain | `hydrogen_chain = "charge_averaged"`, `superh_chemistry = "andrews16"` | {doc}`hydrogenation` |
+| Carbon loss, top charge | `c2h2_loss`, `carbon_loss = "leger89"`, `fission = True`, `disruption = disruption.PAH` | {doc}`destruction` |
+| Cosmic rays, hot gas | off (`cosmic_rays = False`, `hot_gas = False`) | {doc}`energetic-particles` |
+| IR band shapes | the `legacy` band convention | {doc}`emission` |
+
+```{toctree}
+:maxdepth: 1
+
+molecules-cascade
+absorption
+photoionisation
+charge-balance
+hydrogenation
+destruction
+energetic-particles
+emission
+numerics
+validation
+open-questions
+```

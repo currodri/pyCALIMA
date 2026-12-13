@@ -2,7 +2,7 @@
 
 Each ``method_cards/<name>.toml`` lists, value by value, the inputs of one
 paper with their source and a confidence grade (A experiment ... E
-assumption). See docs/physics/pahchem-spec.md.
+assumption). See docs/physics/pah-photophysics/validation.md.
 """
 
 from __future__ import annotations
