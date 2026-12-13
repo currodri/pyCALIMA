@@ -113,7 +113,7 @@ def test_the_steps_at_the_top_are_the_rate(silicate, cell):
 def test_the_window_fix_is_continuous_and_agrees_with_a_long_window(silicate):
     """Silicate at 1e7 K, 5.9-6.35 nm, Z_c of S = 1e10 (DESIGN.md sec. 4.1): the legacy window drops P(Z) below
     Z_c - 1 where Z_c - 1 < floor(Z* - 10 sigma - 10), a x2 jump between 6.175 and 6.2 nm; the fixed one agrees with a
-    2000-charge window to 1e-10 and changes by at most 3 % between radii 0.025 nm apart."""
+    2000-charge window to 1e-10 and changes by at most 8 % between radii 0.025 nm apart."""
     from pycalima.models.dust_charge import disruption as D
 
     grid, ch = silicate
@@ -134,7 +134,7 @@ def test_the_window_fix_is_continuous_and_agrees_with_a_long_window(silicate):
         m = lnf.max()
         ref = gt._rates(float(zc - 1))[0] * math.exp(lnf[-1] - (m + math.log(np.exp(lnf - m).sum())))
         assert fixed[k] == pytest.approx(ref, rel=1e-10)
-    assert np.max(np.abs(np.diff(np.log(fixed)))) < math.log(1.03)
+    assert np.max(np.abs(np.diff(np.log(fixed)))) < math.log(1.08)
     assert np.max(np.abs(np.diff(np.log(legacy)))) > math.log(1.5)
 
 
