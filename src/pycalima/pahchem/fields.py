@@ -44,6 +44,13 @@ LYMAN_EV = 13.6
 DRAINE_E_MIN_EV = 5.0
 #: Mathis, Mezger & Panagia (1983): power laws above this energy, diluted blackbodies (old stars) below [eV]
 MMP83_BREAK_EV = 5.04
+#: the old-star light of Mathis, Mezger & Panagia (1983, A&A 128, 212; p. 213, section 2.1): ((T [K], W), ...), the
+#: dilution factors W of their three blackbodies, I_nu = sum W B_nu(T). MMP83's final set adds the 3000 K component to
+#: that of their Paper I and lowers the 4000 K one from W = 1.65e-13 to 1.00e-13. pahchem took the shared
+#: ``models.tools.radiation_fields.Mathis83_radiation_field`` until clean-up topic 2 (2026-12-13), which keeps Paper I's
+#: 1.65e-13 with MMP83's 3000 K term (a mix matching no source; it is left as it is there, other modules use it):
+#: 0.61x its 4000 K term, 13-19 % less flux at 0.5-2.5 eV, nothing above 5.04 eV changes
+MMP83_OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.00e-13), (3000.0, 4.0e-13))
 
 
 @dataclass(frozen=True, eq=False)
@@ -199,18 +206,39 @@ def draine1978(g0=None, e_min=5.0, e_max=LYMAN_EV, n=861, old_stars=0.0) -> Radi
     return f
 
 
-def mmp83_energy_density(energy_ev) -> np.ndarray:
-    """u_E [erg cm^-3 eV^-1] of the Mathis, Mezger & Panagia (1983) ISRF at the solar circle on ``energy_ev``, zero
-    outside 0-13.6 eV: what ``old_stars_flux``, ``mathis1983`` and ``group_tables`` take, so that pahchem has one
-    MMP83 field."""
-    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+def _mmp83_u(E, old_stars=MMP83_OLD_STARS) -> float:
+    """u_E [erg cm^-3 eV^-1] at one energy E [eV]: MMP83's far-UV power laws above ``MMP83_BREAK_EV`` (as the shared
+    ``Mathis83_radiation_field``, operation for operation), their blackbodies ``old_stars`` below; zero outside
+    0-13.6 eV."""
+    from pycalima.models.tools.radiation_fields import _planck_nu_cgs
 
-    return np.array([Mathis83_radiation_field(e) for e in np.atleast_1d(np.asarray(energy_ev, dtype=float))])
+    E = float(E)
+    if E <= 0.0 or E > 13.6:
+        return 0.0
+    nu = E * 1.602176634e-19 / 6.62607015e-34
+    dnu_dE = 1.602176634e-19 / 6.62607015e-34
+    if 11.2 < E <= 13.6:
+        return float(3.328e-9 * E**(-4.4172) / nu * dnu_dE)
+    if 9.26 < E <= 11.2:
+        return float(8.463e-13 / E / nu * dnu_dE)
+    if MMP83_BREAK_EV < E <= 9.26:
+        return float(2.055e-14 * E**0.6678 / nu * dnu_dE)
+    i_nu = 0.0
+    for t, w in old_stars:
+        i_nu = i_nu + w * _planck_nu_cgs(t, nu)
+    return float((4.0 * np.pi * i_nu) / 2.99792458e10 * dnu_dE)
+
+
+def mmp83_energy_density(energy_ev, old_stars=MMP83_OLD_STARS) -> np.ndarray:
+    """u_E [erg cm^-3 eV^-1] of the Mathis, Mezger & Panagia (1983) ISRF at the solar circle on ``energy_ev``, zero
+    outside 0-13.6 eV, with the old stars ``old_stars`` (``MMP83_OLD_STARS``): what ``old_stars_flux``, ``mathis1983``
+    and ``group_tables`` take, so that pahchem has one MMP83 field."""
+    return np.array([_mmp83_u(e, old_stars) for e in np.atleast_1d(np.asarray(energy_ev, dtype=float))])
 
 
 def old_stars_flux(energy_ev) -> np.ndarray:
     """Photon flux [cm^-2 s^-1 eV^-1] of the old-star light at the solar circle: the three diluted blackbodies
-    of Mathis, Mezger & Panagia (1983; 7500, 4000, 3000 K), below their ``MMP83_BREAK_EV`` break, zero above."""
+    of Mathis, Mezger & Panagia (1983; ``MMP83_OLD_STARS``), below their ``MMP83_BREAK_EV`` break, zero above."""
     E = np.atleast_1d(np.asarray(energy_ev, dtype=float))
     c = 2.99792458e10
     u = np.where((E > 0.0) & (E <= MMP83_BREAK_EV), mmp83_energy_density(E), 0.0)

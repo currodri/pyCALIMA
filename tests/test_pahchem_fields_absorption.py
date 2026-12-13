@@ -183,3 +183,41 @@ def test_group_tables_take_pahchems_mathis_field():
     band = E >= 6.0
     u = u * fields.HABING_FLUX / (2.99792458e10 * np.trapezoid(u[band], E[band]))
     assert np.allclose(gt._mathis_flux(), 2.99792458e10 * u / (E * fields.EV_ERG), rtol=1e-12, atol=0.0)
+
+
+# ---- the old stars (MMP83; clean-up topic 2, D-item 1) ------------------------------------------------------------
+
+#: the set pahchem took from the shared radiation_fields until 2026-12-13 (Paper I's W(4000 K) with MMP83's 3000 K term)
+SHARED_OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.65e-13), (3000.0, 4.0e-13))
+
+
+def test_pahchem_mmp83_reproduces_the_shared_field_with_its_constants():
+    """With the shared module's dilution factors the pahchem-local MMP83 field is the shared one, bit for bit."""
+    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+
+    E = np.linspace(0.01, 14.0, 4001)
+    assert np.array_equal(fields.mmp83_energy_density(E, SHARED_OLD_STARS), [Mathis83_radiation_field(e) for e in E])
+
+
+def test_mmp83_constants_change_only_the_old_stars():
+    """MMP83's set (W(4000 K) 1.00e-13) leaves everything above the 5.04 eV break and G0 as they were, and lowers the
+    old-star light by 13-19 % at 0.5-2.5 eV (the 15-23 % of the literature review was an estimate)."""
+    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+
+    assert fields.MMP83_OLD_STARS == ((7500.0, 1.0e-14), (4000.0, 1.00e-13), (3000.0, 4.0e-13))
+    E = np.linspace(0.3, 13.6, 2661)
+    new, old = fields.mmp83_energy_density(E), np.array([Mathis83_radiation_field(e) for e in E])
+    uv = E > fields.MMP83_BREAK_EV
+    assert np.array_equal(new[uv], old[uv])
+    vis = (E >= 0.5) & (E <= 2.5)
+    assert np.all((new[vis] / old[vis] > 0.80) & (new[vis] / old[vis] < 0.88))
+    assert np.all(new[~uv] < old[~uv])
+    assert fields.mathis1983().g0() == pytest.approx(1.1264, abs=2e-4)
+
+
+def test_only_old_star_shapes_take_the_old_stars_salt():
+    salt = population._shape_salt
+    assert salt(("draine",)) == b"" and salt(("kurucz", 15000)) == b"" and salt(("draine", 0.0, 6.0)) == b""
+    assert salt(("draine", 0.01)) == f"old{population.OLD_STARS_VERSION}".encode() == salt(("draine", 2.0, 3.0))
+    plain = ("sum", ((("kurucz", 40000), 1.0), (("powerlaw", 1.2, 1e4, 100.0), 0.1)))
+    assert salt(plain) == f"sum{population.SUM_FIELD_VERSION}".encode()

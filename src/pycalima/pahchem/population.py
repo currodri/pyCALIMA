@@ -1921,9 +1921,22 @@ TSHARES_VERSION = 1
 SUM_FIELD_VERSION = 2
 
 
+#: bump when the old-star light (``fields.old_stars_flux``) changes, so that the bases and tables of the Draine shapes
+#: that carry it, ("draine", r[, e_min]) with r > 0, are rebuilt and no other shape's (``_shape_salt``). 1 (clean-up
+#: topic 2, 2026-12-13): MMP83's own dilution factors (``fields.MMP83_OLD_STARS``, W(4000 K) 1.00e-13, was 1.65e-13)
+OLD_STARS_VERSION = 1
+
+
+def _has_old_stars(shape):
+    return shape[0] == "draine" and len(shape) > 1 and float(shape[1]) > 0.0
+
+
 def _shape_salt(shape):
-    """What the stored bases and tables of ``shape`` key on besides its name: SUM_FIELD_VERSION for a summed field."""
-    return f"sum{SUM_FIELD_VERSION}".encode() if shape[0] == "sum" else b""
+    """What the stored bases and tables of ``shape`` key on besides its name: SUM_FIELD_VERSION for a summed field
+    (with the salts of its parts, where they have one), OLD_STARS_VERSION for a Draine shape with old-star light."""
+    if shape[0] == "sum":
+        return f"sum{SUM_FIELD_VERSION}".encode() + b"".join(_shape_salt(tuple(sh)) for sh, _ in shape[1])
+    return f"old{OLD_STARS_VERSION}".encode() if _has_old_stars(shape) else b""
 
 
 #: the resolution of the floats the cache keys hash (``_feed``): each to 2^-KEY_BITS of itself (~2e-10, ~10 significant
