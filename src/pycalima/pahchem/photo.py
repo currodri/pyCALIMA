@@ -115,35 +115,69 @@ def sigma_li_draine(nc, charge, energy_ev) -> np.ndarray:
     return _SIGMA_CACHE[key].copy()
 
 
+#: f per unit integrated cross section, m_e c / (pi e^2) per (cm^2 eV) [1 / (cm^2 eV)]
+F_PER_CM2_EV = 9.1093837e-28 * 2.99792458e10 / (np.pi * 4.80320471e-10**2) / 4.135667696e-15
+#: ``rf_levels_from_cross_section``: a minimum splits two bands only if it lies this far (relative) below the lower of
+#: their peaks, so that noise and ripples on a band do not cut it into pieces
+RF_MIN_DEPTH = 3e-3
+#: a band with no minimum after it ends where sigma has fallen to this fraction of its peak
+RF_TAIL = 1e-3
+#: how far above ``e_max_ev`` the minima (and band ends) are looked for [eV]
+RF_LOOK_AHEAD_EV = 1.0
+
+
+def _significant_minima(s, depth=RF_MIN_DEPTH):
+    """Indices of the local minima of ``s`` that split it into bands: interior minima whose value lies at least ``depth``
+    (relative) below the lower of the two peaks they separate; the shallowest is removed first, until all remain."""
+    m = [i for i in range(1, s.size - 1) if s[i] <= s[i - 1] and s[i] < s[i + 1]]
+    while m:
+        edges = [0] + m + [s.size - 1]
+        peaks = [float(np.max(s[edges[k]:edges[k + 1] + 1])) for k in range(len(edges) - 1)]
+        rel = [1.0 - s[i] / min(peaks[k], peaks[k + 1]) if min(peaks[k], peaks[k + 1]) > 0 else 1.0
+               for k, i in enumerate(m)]
+        k = int(np.argmin(rel))
+        if rel[k] >= depth:
+            break
+        del m[k]
+    return m
+
+
 def rf_levels_from_cross_section(energy_ev, sigma_cm2, e_max_ev=3.1, e_min_ev=0.5, f_min=1e-4):
     """Recurrent-fluorescence levels [(E_peak [eV], f)] read off an absorption cross section.
 
-    Each band between two successive minima of sigma below ``e_max_ev`` becomes
-    one level, at its peak, with f = (m_e c / pi e^2) int sigma dnu. A band cut
-    by ``e_max_ev`` is dropped, and so are bands with f < ``f_min`` or a peak
-    below ``e_min_ev``. Below 0.5 eV (4000 cm^-1) an electronic state sits among
-    the fundamental vibrations, where a broadened TD-DFT spectrum is not
-    reliable. Taking one level per band keeps the line broadening from moving
-    strength to low E_n, where rho(E - E_n)/rho(E) makes RF most sensitive.
-    A weak low-lying band still matters: in coronene+ the 0.6 eV band
+    Each band of sigma becomes one level, at its peak, with f = (m_e c / pi e^2) int sigma dnu. Bands run between
+    successive minima of sigma, looked for up to ``e_max_ev`` + RF_LOOK_AHEAD_EV; a minimum counts only if it lies
+    RF_MIN_DEPTH below the lower of the two peaks it separates (noise and ripples do not split a band). A band with no
+    minimum after it ends where sigma has fallen below RF_TAIL of its peak (and is dropped if it does not within the
+    range). Bands whose peak lies outside [``e_min_ev``, ``e_max_ev``] are dropped, and so are those with f < ``f_min``.
+    Below 0.5 eV (4000 cm^-1) an electronic state sits among the fundamental vibrations, where a broadened TD-DFT
+    spectrum is not reliable. Taking one level per band keeps the line broadening from moving strength to low E_n,
+    where rho(E - E_n)/rho(E) makes RF most sensitive. A weak low-lying band still matters: in coronene+ the 0.6 eV band
     (f = 5e-4) carries most of the RF power at low internal energy.
 
-    Known faults of this rule (clean-up topic 2, F1 and the shoulders; ``rf_levels`` C1): the last band
-    below ``e_max_ev`` is always dropped, even when it has decayed (a single clean band gives no level), and
-    a shoulder on a stronger band is merged into it.
+    Until clean-up topic 2 (2026-12-13, F1) the minima were looked for below ``e_max_ev`` only and the last band was
+    always dropped as "cut", even when it had decayed: a single clean band gave no level, the same band with 1e-3 noise
+    gave one, and levels came and went with N_C (compact C24+ lost its 2.86 eV band, f = 0.047, whose minimum lies at
+    3.12 eV). Malloci's C24H12+ and C54H18+ levels (BaselineModel) are unchanged by the fix.
     """
     E = np.asarray(energy_ev, dtype=float)
     s = np.clip(np.asarray(sigma_cm2, dtype=float), 0.0, None)
-    keep = E <= e_max_ev
+    keep = E <= e_max_ev + RF_LOOK_AHEAD_EV
     E, s = E[keep], s[keep]
-    minima = [0] + [i for i in range(1, E.size - 1) if s[i] <= s[i - 1] and s[i] < s[i + 1]]
-    f_per = 9.1093837e-28 * 2.99792458e10 / (np.pi * 4.80320471e-10**2) / 4.135667696e-15   # per cm^2 eV
+    minima = [0] + _significant_minima(s)
+    bands = list(zip(minima[:-1], minima[1:]))
+    last = minima[-1]
+    if last < E.size - 1:                              # the band after the last minimum: to where it has decayed
+        pk = last + int(np.argmax(s[last:]))
+        tail = np.nonzero(s[pk:] < RF_TAIL * s[pk])[0]
+        if tail.size:
+            bands.append((last, pk + int(tail[0])))
     levels = []
-    for a, b in zip(minima[:-1], minima[1:]):
+    for a, b in bands:
         seg = slice(a, b + 1)
-        f = f_per * np.trapezoid(s[seg], E[seg])
+        f = F_PER_CM2_EV * np.trapezoid(s[seg], E[seg])
         peak = float(E[seg][np.argmax(s[seg])])
-        if f >= f_min and peak >= e_min_ev:
+        if f >= f_min and e_min_ev <= peak <= e_max_ev:
             levels.append((peak, float(f)))
     return levels
 

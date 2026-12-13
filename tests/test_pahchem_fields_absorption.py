@@ -245,3 +245,42 @@ def test_the_legacy_functions_are_untouched():
         warnings.simplefilter("error")
         s = photo.sigma_li_draine(54, 1, E_PH)
     assert np.all(np.isfinite(s)) and s.min() >= 0.0
+
+
+# ---- RF levels read off a cross section (``photo.rf_levels_from_cross_section``; C1a) -----------------------------
+
+E_RF = np.round(np.arange(0.02, 4.0 + 1e-9, 0.02), 10)            # the library's grid below 4 eV
+
+
+def _gauss(e0, w=0.15, peak=1e-17, E=E_RF):
+    return peak * np.exp(-0.5 * ((E - e0) / w) ** 2)
+
+
+F_GAUSS = F_PER_CM2_EV * 1e-17 * 0.15 * np.sqrt(2.0 * np.pi)
+
+
+def test_one_clean_band_gives_one_level():
+    """A single band with no minimum after it is kept (until 2026-12-13 it gave no level at all)."""
+    (e, f), = photo.rf_levels_from_cross_section(E_RF, _gauss(2.0))
+    assert e == pytest.approx(2.0, abs=0.01) and f == pytest.approx(F_GAUSS, rel=0.01)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_noise_does_not_split_or_move_a_band(seed):
+    rng = np.random.default_rng(seed)
+    (e, f), = photo.rf_levels_from_cross_section(E_RF, _gauss(2.0) * (1.0 + 1e-3 * rng.standard_normal(E_RF.size)))
+    assert e == pytest.approx(2.0, abs=0.02) and f == pytest.approx(F_GAUSS, rel=0.02)
+
+
+def test_a_band_reaching_past_e_max_is_kept_if_its_peak_is_inside():
+    (e, f), = photo.rf_levels_from_cross_section(E_RF, _gauss(3.0))
+    assert e == pytest.approx(3.0, abs=0.01) and f == pytest.approx(F_GAUSS, rel=0.01)
+    assert photo.rf_levels_from_cross_section(E_RF, _gauss(3.3)) == []           # peak above e_max
+
+
+def test_malloci_levels_of_baselinemodel_are_unchanged():
+    """BaselineModel's coronene+ and circumcoronene+ levels (Malloci+07) are the same, bit for bit, as before the fix."""
+    _malloci()
+    assert photo.malloci_rf_levels("coronene", 1) == [(0.6, 0.00048221974781816556), (1.7, 0.06775506363257577),
+                                                      (2.1, 0.008245551168158321), (2.85, 0.068261188692543)]
+    assert photo.malloci_rf_levels("circumcoronene", 1) == [(1.05, 0.07554221240220779), (2.4, 1.078783473599917)]
