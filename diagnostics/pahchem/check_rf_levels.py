@@ -165,7 +165,7 @@ def part_effect(out):
         mol = lib[mname] if mname in lib else next(m for k, m in lib.items() if k.startswith(mname.split()[0] + " "))
         inp = population._basis_inputs(mol, z, shape, 100.0, 21.5 * dos.CM_PER_EV, params)
         field1 = population._unit_field(shape)
-        sigma = population.absorption_sigma(mol.nc, z, population.E_PH, inp.get("uv_cross_section", "li_draine"), 1.0,
+        sigma = population.absorption_sigma(mol.nc, z, population.E_PH, inp["uv_cross_section"], 1.0,
                                             inp.get("detach_ea"))
         e_dep = population.deposit_grid(field1, sigma, inp["yield_"])
         h = population.deposit_spectrum(field1, sigma, inp["yield_"], inp["threshold_ev"], False, None, e_dep)

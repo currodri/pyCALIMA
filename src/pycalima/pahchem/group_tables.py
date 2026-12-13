@@ -98,11 +98,13 @@ def _group_nodes(L0, L1, n_E):
 
 
 def _mathis_flux():
-    """Mathis ISRF photon flux on BG_GRID at G0 = 1 Habing (6-13.6 eV energy flux) [cm^-2 s^-1 eV^-1]."""
-    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+    """Mathis ISRF photon flux on BG_GRID at G0 = 1 Habing (6-13.6 eV energy flux) [cm^-2 s^-1 eV^-1]: pahchem's own
+    MMP83 field (``fields.mmp83_energy_density``; the shared ``models.tools.radiation_fields`` one until clean-up
+    topic 2, 2026-12-13)."""
+    from pycalima.pahchem import fields
 
     E = BG_GRID
-    u = np.array([Mathis83_radiation_field(e) for e in E])
+    u = fields.mmp83_energy_density(E)
     band = E >= 6.0
     u *= rg.HABING_FLUX / (rg.C_CGS * np.trapezoid(u[band], E[band]))
     return rg.C_CGS * u / (E * chemistry.EV_ERG)

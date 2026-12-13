@@ -6,7 +6,15 @@ eV. Every rate in pahchem is an integral of sigma(E) F(E).
 
 G0 is always the Habing normalisation: G0 = int_6^13.6 E F(E) dE / 1.6e-3 erg
 cm^-2 s^-1. With it, the Draine (1978) field has G0 = 1.67 and the Mathis et
-al. (1983) field 1.13. (pyCALIMA's other modules use at least five G0
+al. (1983) field 1.13.
+
+- Habing's (1968) band was 912-2400 A (5.17-13.6 eV); 6-13.6 eV is the later
+  convention used here. The Draine field's G0 depends on the band: 1.675 on
+  6-13.6 eV, 1.62 on 6.2-13.6, 1.89 on 5.17-13.6 (the "1.69-1.71" in
+  circulation matches none of them).
+- G0 does not count 5-6 eV, which holds 15-39 % of the absorptions above 5 eV
+  depending on the shape, so the absorption at fixed G0 varies by up to ~1.4x
+  with the shape (clean-up topic 2, check c01). (pyCALIMA's other modules use at least five G0
 definitions; see docs/physics/radiation.md. This module does not.) A field with
 no flux in that band (X-rays only) is scaled by its whole energy flux in the same
 unit instead (``RadiationField.intensity``).
@@ -28,7 +36,7 @@ import numpy as np
 
 from pycalima import _paths
 
-HABING_FLUX = 1.6e-3            # erg cm^-2 s^-1 between 6 and 13.6 eV
+HABING_FLUX = 1.6e-3            # erg cm^-2 s^-1 between 6 and 13.6 eV (Habing 1968: 912-2400 A; c u = 1.59e-3)
 EV_ERG = 1.602176634e-12
 HC_EV_NM = 1239.84193
 LYMAN_EV = 13.6
@@ -167,6 +175,9 @@ def _grid(e_min, e_max, n):
 def draine1978(g0=None, e_min=5.0, e_max=LYMAN_EV, n=861, old_stars=0.0) -> RadiationField:
     """Draine (1978) ISRF; G0 = 1.67 unless rescaled.
 
+    The fit is stated for 91.2-200 nm (6.2-13.6 eV; Heays+17 reproduce its 2.6e-6 W m^-2 there) and is evaluated here
+    from 5 eV, an extension below its range.
+
     The fit is evaluated from ``DRAINE_E_MIN_EV`` (5 eV) only; below it the field is zero, plus ``old_stars``
     times the solar-circle old-star light (``old_stars_flux``), which is not scaled by ``g0``. Its 5 eV edge is
     sharp (a node 1e-6 eV below it).
@@ -188,14 +199,21 @@ def draine1978(g0=None, e_min=5.0, e_max=LYMAN_EV, n=861, old_stars=0.0) -> Radi
     return f
 
 
+def mmp83_energy_density(energy_ev) -> np.ndarray:
+    """u_E [erg cm^-3 eV^-1] of the Mathis, Mezger & Panagia (1983) ISRF at the solar circle on ``energy_ev``, zero
+    outside 0-13.6 eV: what ``old_stars_flux``, ``mathis1983`` and ``group_tables`` take, so that pahchem has one
+    MMP83 field."""
+    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+
+    return np.array([Mathis83_radiation_field(e) for e in np.atleast_1d(np.asarray(energy_ev, dtype=float))])
+
+
 def old_stars_flux(energy_ev) -> np.ndarray:
     """Photon flux [cm^-2 s^-1 eV^-1] of the old-star light at the solar circle: the three diluted blackbodies
     of Mathis, Mezger & Panagia (1983; 7500, 4000, 3000 K), below their ``MMP83_BREAK_EV`` break, zero above."""
-    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
-
     E = np.atleast_1d(np.asarray(energy_ev, dtype=float))
     c = 2.99792458e10
-    u = np.array([Mathis83_radiation_field(e) if 0.0 < e <= MMP83_BREAK_EV else 0.0 for e in E])
+    u = np.where((E > 0.0) & (E <= MMP83_BREAK_EV), mmp83_energy_density(E), 0.0)
     return c * u / (E * EV_ERG)
 
 
@@ -206,11 +224,9 @@ def mathis1983(g0=None, e_min=0.5, e_max=LYMAN_EV, n=1311, fixed_optical=False) 
     only the far UV above ``MMP83_BREAK_EV`` is scaled and the old-star light below it stays at its solar-circle
     value.
     """
-    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
-
     E = _grid(e_min, e_max, n)
     c = 2.99792458e10
-    u = np.array([Mathis83_radiation_field(e) for e in E])        # erg cm^-3 eV^-1
+    u = mmp83_energy_density(E)                                   # erg cm^-3 eV^-1
     f = RadiationField(E, c * u / (E * EV_ERG), "Mathis 1983")
     if g0 is None:
         return f
@@ -240,6 +256,9 @@ def powerlaw(alpha, g0, e_min=1.0, e_max=1e4, n=2001) -> RadiationField:
 
 def kurucz(teff, g0, e_max=LYMAN_EV, e_min=None) -> RadiationField:
     """Kurucz atmosphere ``kp00_<teff>`` (bundled), cut at ``e_max`` (and below ``e_min``), scaled to ``g0``.
+
+    The ``kp00_*`` files carry no source or log g in their header; "kp00" is the STScI/CDBS name of the Kurucz (1993)
+    grid at solar metallicity (to be confirmed; Castelli & Kurucz is "ckp00").
 
     Each cut adds a node there with the log-interpolated flux, so integrals inside the cuts are those of the uncut
     spectrum. The ``e_max`` cut has done so since 2026-11-29; before, the field stopped at the last tabulated energy

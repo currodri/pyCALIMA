@@ -1,6 +1,6 @@
 """The Octopus TD-DFT cross-section library of PAHs as sigma(E, N_C, Z), 0.02 eV to 10 keV.
 
-The library is 92 real-time TD-DFT calculations (docs/physics/pahchem-uv-absorption.md): pyrene, coronene and ovalene (C16, C24, C32;
+The library is 92 real-time TD-DFT calculations (docs/physics/pah-photophysics/absorption.md): pyrene, coronene and ovalene (C16, C24, C32;
 charges -1 to +2), eight non-compact isomers of C24-C42 (charges -1 to +2), and the circumcoronene family with non-compact isomers
 (C54, C96, C150, C216; charges -1 to +2). The spectra are
 assembled to 10 keV by ``diagnostics/pahchem/octopus/build_library.py`` and stored per carbon atom in
@@ -16,14 +16,22 @@ assembled to 10 keV by ``diagnostics/pahchem/octopus/build_library.py`` and stor
 - the hydrogen count does not enter. Above ~80 eV, where H 1s adds to the atomic sum, the spectra carry the library's mean H/C.
 
 Two options select what the anchors are. ``positions``: ``"shifted"`` (default) moves the neutrals' bands below 6 eV up by 0.4 eV
-(ad hoc, docs section 5); ``"tdlda"`` keeps TD-LDA's positions. ``structure``: ``"mixed"`` (default) uses the equal-weight mean over every
+(ad hoc, docs/physics/pah-photophysics/absorption.md); ``"tdlda"`` keeps TD-LDA's positions. ``structure``: ``"mixed"`` (default) uses the equal-weight mean over every
 library molecule of a size (the C24-C42 isomers and the five C54, four C96 and two C150 ones; at C16 only pyrene exists, so it equals
 ``"compact"`` there; C42H24_3973 is missing, its +1 state never ran), ``"compact"`` the circumcoronene family alone. No compact C42 was run: that anchor is interpolated from C32 and
 C54.
 
-**Accuracy of the rule** (docs section 4e): predicting a held-out size from its two neighbours reproduces the per-carbon absorption rates
-of the Mathis, Draine 1978 and stellar fields to 2-8 % for C54 and above, up to ~14 % (38 % for a 6000 K blackbody) at C24. The isomer
-structure changes the rates at one size by 5-47 %. (Before the small dications were run, the cation stood in for them: that proxy was
+**Accuracy of the rule** (leave-one-out, clean-up topic 2 check c04, 2026-12-13): predicting a held-out anchor from its two
+neighbours, on the population's photon grid from 1 eV, the per-carbon absorption rate is off by
+
+- <= 3 % in a far-UV field (Kurucz 40 000 K), and the f at 5-13.6 eV by <= 4 %;
+- <= 15 % (compact) and <= 18 % (mixed) in Draine + old stars and in the Mathis field, where light below 5 eV counts;
+- up to ~3-4x for neutrals in a 3000 K blackbody (the f at 1-5 eV by up to 37 % compact, 61 % mixed): mixing two absorption
+  edges at different gap energies gives a two-step edge, not a shifted one.
+
+Leaving an anchor out doubles the gap the rule bridges (C54 is predicted from C42 and C96), so these are upper bounds on the error
+in use. (The "2-8 % for C54 and above" stated here before 2026-12-13 did not hold: the old page's own table gave 0.71-1.22 in the
+Mathis field.) The isomer structure changes the rates at one size by 5-47 %. (Before the small dications were run, the cation stood in for them: that proxy was
 4-28 % low in the Mathis field and within 3 % above 13.6 eV.)
 """
 from __future__ import annotations
@@ -106,7 +114,10 @@ def sigma_k_shell(nc, energy_ev, path=None) -> np.ndarray:
     """The C 1s part of ``sigma_library`` [cm^2], as ``build_library.sigma_1s`` adds it to every anchor: Verner's atomic C 1s
     (``wdb06_atomic``, 291 eV step) times ``nc``, or, when the anchors carry the measured edge (``k_edge``), the pyrene curve per
     carbon to its last point (296 eV; the 1s -> pi* resonances from 284 eV) and then the atom plus the excess at that point,
-    fading to zero by K_BLEND_END_EV. The same for every charge."""
+    fading to zero by K_BLEND_END_EV. The same for every charge.
+
+    The continuation starts from the mean of the curve's last 0.3 eV, not its last point: a +2.2 % step at 295.92 eV, the same
+    in the anchor file (cosmetic; clean-up topic 2, F7)."""
     from pycalima.models.dust_charge import wdb06_atomic as W
     from pycalima.pahchem import malloci2007 as M
 

@@ -2,7 +2,7 @@
 """The charge-resolved PAH cross-section library, 0.02 eV to 10 keV, assembled from the finished DIaL3 states.
 
 Per state whose three kicks have reached T = 20 (``plot_dial3_library.states``), in order
-(docs/physics/pahchem-uv-absorption.md §4):
+(docs/physics/pah-photophysics/absorption.md):
 
 1. **TD-LDA** sigma(E) from the kicks (``plot_progress.octopus_sigma``) to 150 eV, with a Gaussian window of
    s0 = 0.15 eV. That is the narrowest width T = 20 gives cleanly (exp(-4.5) is left at the cut), and the warm-vapour
@@ -288,7 +288,7 @@ def main():
                     help="also write the per-carbon anchor spectra for pycalima.pahchem.uvlib (pah_uv_library.npz)")
     ap.add_argument("--shift", type=float, default=0.4,
                     help="ad hoc uniform upward shift [eV] of the NEUTRALS' bands below 6 eV (tapering out by 10 eV); 0 keeps "
-                         "TD-LDA's positions. Default 0.4 (docs/physics/pahchem-uv-absorption.md §5)")
+                         "TD-LDA's positions. Default 0.4 (docs/physics/pah-photophysics/absorption.md)")
     ap.add_argument("--ck-edge", type=Path, default=None,
                     help="measured gas-phase C 1s oscillator strength per carbon (E [eV], f [1e-2 per eV]), e.g. the pyrene curve "
                          "digitised from Gordon+ 2003; default: the atomic step at 291 eV")

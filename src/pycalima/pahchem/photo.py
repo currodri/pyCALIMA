@@ -16,7 +16,10 @@ Cross sections [cm^2] on an energy grid in eV:
 - ``sigma_li_draine``: Li & Draine (2001), neutral tables for Z <= 0 and
   ionised tables for Z > 0, at the LD01 radius a = 10 A (N_C/468)^(1/3). The
   legacy PAH_photophysics code used the disc radius 0.9 sqrt(N_C) A, which
-  overestimates sigma by 1.7-3.3x for C24-C96.
+  overestimates sigma by 1.7-3.3x for C24-C96. The anion takes the neutral
+  table here, while LD01 (section 2.3) take the anion to resemble the cation
+  and their phi_ion is the probability of any non-zero charge, and
+  ``sigma_amespahdb`` treats every Z != 0 as an ion (open, clean-up topic 2).
 - ``sigma_malloci_coronene``: Malloci et al. (2007) TD-DFT for C24H12 at
   Z = 0, +1, from the fetched ``malloci2007-spectra`` (the served anion file is a C54H18- spectrum,
   ``malloci2007.INCONSISTENT``).
@@ -31,6 +34,8 @@ Cross sections [cm^2] on an energy grid in eV:
     (results/pahchem/uv_sigma_2026-10-26).
   - At 5-13.6 eV the average absorbs 0.69-0.87x Li & Draine's photons; at 17 eV it is 0.66x.
   - Z = +3, which Malloci did not compute, takes the dication average.
+  - The hard switches at 5 and 30 eV (+37-54 % at 5 eV, -31 % at 30 eV for C54) are part of the strategy as extended
+    here: a legacy option (clean-up topic 2, F6).
 
 - ``octopus_library``: our own Octopus TD-DFT library, 0.02 eV to 10 keV (``uvlib``, from its bundled anchor file),
   pahchem's default since 2026-11-01 (``octopus_library@<hash>`` in cache keys, ``uv_model_key``).
@@ -122,6 +127,10 @@ def rf_levels_from_cross_section(energy_ev, sigma_cm2, e_max_ev=3.1, e_min_ev=0.
     strength to low E_n, where rho(E - E_n)/rho(E) makes RF most sensitive.
     A weak low-lying band still matters: in coronene+ the 0.6 eV band
     (f = 5e-4) carries most of the RF power at low internal energy.
+
+    Known faults of this rule (clean-up topic 2, F1 and the shoulders; ``rf_levels`` C1): the last band
+    below ``e_max_ev`` is always dropped, even when it has decayed (a single clean band gives no level), and
+    a shoulder on a stronger band is merged into it.
     """
     E = np.asarray(energy_ev, dtype=float)
     s = np.clip(np.asarray(sigma_cm2, dtype=float), 0.0, None)
@@ -196,6 +205,13 @@ def sigma_amespahdb(nc, charge, energy_ev) -> np.ndarray:
     bands of Mattioda et al. (2005). It is the cross section Maragkoudakis+20
     state ("Draine & Li 2007 and Mattioda 2005"). As in the suite, it is not
     multiplied by N_C: N_C enters only through the cutoff.
+
+    - The ion continuum is Mattioda+05 eq. 6, 1.5e-19 10^-lambda (stated for
+      0.78-2.4 um), times Draine & Li (2007)'s exp(-0.1 x^2) taper, which is not
+      in Mattioda.
+    - The ions' sigma goes below zero at 0.642-0.651 eV (-8e-23 cm^2, the
+      negative 1.90 um Gaussian), as in the suite and in Maragkoudakis+20;
+      not clipped, being a reproduction (clean-up topic 2, F10).
     """
     wave = HC_EV_UM / np.asarray(energy_ev, dtype=float)               # um
     A = np.array([7.97e-17, 1.23e-17, 20e-21, 14e-21, 80e-24, 84e-24, 46e-24, -322e-24])
@@ -229,7 +245,7 @@ MALLOCI_AVERAGE_MOLECULES = ("ovalene", "tetrabenzocoronene", "circumbiphenyl", 
                              "hexabenzocoronene", "dicoronylene", "circumcoronene", "circumovalene")
 #: where the Malloci average is used [eV]; Li & Draine outside (module docstring)
 MALLOCI_AVERAGE_RANGE_EV = (5.0, 30.0)
-#: ``octopus_library`` is ``pycalima.pahchem.uvlib``'s rule (docs/physics/pahchem-uv-absorption.md section 4e) with the neutrals' 0.4 eV shift and
+#: ``octopus_library`` is ``pycalima.pahchem.uvlib``'s rule (docs/physics/pah-photophysics/absorption.md) with the neutrals' 0.4 eV shift and
 #: the mean over isomers; the suffixes ``_tdlda`` (TD-LDA's positions) and ``_compact`` (the circumcoronene family alone) select the others
 UV_CROSS_SECTIONS = ("malloci_average", "li_draine", "octopus_library", "octopus_library_tdlda", "octopus_library_compact",
                      "octopus_library_tdlda_compact")

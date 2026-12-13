@@ -74,14 +74,30 @@ def test_malloci_molecule_takes_the_nearest_computed_charge_and_scales():
 
 
 def test_li_draine_bases_keep_their_cache_keys():
-    """The cross section enters the basis inputs only when it is not Li & Draine's, so the earlier bases stay valid."""
+    """The inputs always carry the cross section (clean-up topic 2), but the keys leave Li & Draine's out
+    (``population._key_inputs``), so the bases from before 2026-10-26 stay valid: the key of a Li & Draine input equals
+    the key of the same input without it."""
     mol = population.Molecule("x", 24, 12, {"solo": 0, "duo": 12, "trio": 0, "quartet": 0},
                               {0: _species()}, {0: 0}, 7.2)
     shape = ("kurucz", 40000)
     ld = population._basis_inputs(mol, 0, shape, 100.0, 21.5 * 8065.54, Params(uv_cross_section="li_draine"))
     new = population._basis_inputs(mol, 0, shape, 100.0, 21.5 * 8065.54, Params())
-    assert "uv_cross_section" not in ld and new["uv_cross_section"].startswith("octopus_library@")
+    assert ld["uv_cross_section"] == "li_draine" and new["uv_cross_section"].startswith("octopus_library@")
+    bare = {k: v for k, v in ld.items() if k != "uv_cross_section"}
+    assert population._basis_key(ld) == population._basis_key(bare)
     assert population._basis_key(ld) != population._basis_key(new)
+
+
+def test_the_builders_require_the_cross_section():
+    """No builder defaults to Li & Draine any more (clean-up topic 2, A3): leaving the cross section out raises."""
+    with pytest.raises(TypeError):
+        population.absorption_sigma(24, 0, population.E_PH)
+    mol = population.Molecule("x", 24, 12, {"solo": 0, "duo": 12, "trio": 0, "quartet": 0},
+                              {0: _species()}, {0: 0}, 7.2)
+    inp = population._basis_inputs(mol, 0, ("draine",), 200.0, 16.0 * 8065.54, Params())
+    del inp["uv_cross_section"]
+    with pytest.raises(TypeError):
+        population.build_state_basis(**inp)
 
 
 def _species():

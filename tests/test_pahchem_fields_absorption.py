@@ -1,0 +1,185 @@
+"""Invariants of pahchem's radiation fields and photoabsorption (clean-up topic 2, 2026-12-13): every field shape
+normalised to G0, every cross section finite and non-negative and continuous at the grid's joins, the library's
+Thomas-Reiche-Kuhn count, the photon grid's convergence, and the field-shape rules (the e_min cut, the G0 = 0 cell)."""
+import warnings
+
+import numpy as np
+import pytest
+
+from pycalima.pahchem import fields, photo, population, uvlib
+from pycalima.pahchem.baseline import Environment
+
+E_PH = population.E_PH
+#: f per (cm^2 eV) of integrated cross section, m_e c / (pi e^2 h)
+F_PER_CM2_EV = 9.1093837e-28 * 2.99792458e10 / (np.pi * 4.80320471e-10**2) / 4.135667696e-15
+#: the population's field shapes at G0 = 1 (``population._unit_field``)
+SHAPES = [("draine",), ("draine", 1.0), ("draine", 1e-3), ("kurucz", 10000), ("kurucz", 15000), ("kurucz", 40000),
+          ("kurucz", 40000, 54.4), ("powerlaw", 1.2, 13.6, 1.0), ("powerlaw", 1.2, 1e4, 1.0),
+          ("sum", ((("kurucz", 40000), 1.0), (("powerlaw", 1.2, 1e4, 100.0), 0.1)))]
+
+
+def _lib():
+    if not uvlib.default_path().exists():
+        pytest.skip("external_data/pahchem/pah_uv_library.npz is not bundled")
+
+
+def _malloci():
+    from pycalima._datasets import DatasetUnavailable
+    from pycalima.pahchem import malloci2007
+
+    try:
+        malloci2007.spectra()
+    except DatasetUnavailable:
+        pytest.skip("malloci2007-spectra not fetched")
+
+
+def _options():
+    """The ``Params.uv_cross_section`` values whose data are here."""
+    _lib()
+    try:
+        _malloci()
+        return photo.UV_CROSS_SECTIONS
+    except pytest.skip.Exception:
+        return tuple(o for o in photo.UV_CROSS_SECTIONS if o != "malloci_average")
+
+
+# ---- G0 ----------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("shape", SHAPES[:-1], ids=repr)
+def test_every_unit_field_has_g0_one(shape):
+    """G0 (or, with no far UV, the intensity) of each shape's unit field is 1, and the 6-13.6 eV band the population's
+    rates see (``flux_on`` on E_PH) holds it to 0.6 % (Kurucz 15 000 K 0.9947: its line structure on the grid)."""
+    f = population._unit_field(shape)
+    assert f.g0() == pytest.approx(1.0, rel=1e-9)
+    m = (E_PH >= 6.0) & (E_PH <= 13.6)
+    band = np.trapezoid((E_PH * f.flux_on(E_PH))[m], E_PH[m]) * fields.EV_ERG / fields.HABING_FLUX
+    assert band == pytest.approx(1.0, rel=6e-3)
+
+
+def test_summed_field_scales_with_its_parts():
+    f = population._unit_field(SHAPES[-1])
+    parts = sum(w * p.g0() for p, w in f.parts)
+    assert f.g0() == pytest.approx(parts, rel=1e-6)
+
+
+def test_unscaled_draine_and_mathis_g0():
+    assert fields.draine1978().g0() == pytest.approx(1.675, abs=2e-3)
+    assert fields.mathis1983().g0() == pytest.approx(1.126, abs=2e-3)
+
+
+# ---- cross sections ------------------------------------------------------------------------------------------------
+
+def test_every_cross_section_is_finite_and_non_negative():
+    for m in _options():
+        for nc in (10, 16, 24, 54, 96, 216, 300):
+            for z in (-1, 0, 1, 2, 3):
+                s = photo.sigma_uv(nc, z, E_PH, m)
+                assert np.all(np.isfinite(s)) and s.min() >= 0.0, (m, nc, z)
+
+
+def _jump(m, nc, z, e0, eps=1e-8):
+    a, b = photo.sigma_uv(nc, z, np.array([e0 - eps, e0 + eps]), m)
+    if a == b == 0.0:                  # a gap in the spectrum (compact C24 Z = 0 at 4.95-5.05 eV, shifted): continuous
+        return 0.0
+    return b / a - 1.0
+
+
+@pytest.mark.parametrize("e0", [5.0, 13.6, 30.0, 310.0])
+def test_cross_sections_are_continuous_at_the_joins(e0):
+    """No option but the Malloci average steps at E_PH's joins (5, 13.6 eV), the Malloci range's ends (30 eV) or the
+    K edge's hand-over to the atom (310 eV)."""
+    for m in _options():
+        if m == "malloci_average":
+            continue
+        for nc in (24, 54, 216):
+            for z in (-1, 0, 1, 2):
+                assert abs(_jump(m, nc, z, e0)) <= 1e-6, (m, nc, z)
+
+
+def test_malloci_average_keeps_its_documented_steps():
+    """Its hand-overs to Li & Draine are steps by design (``photo.sigma_malloci_average``): pinned so that a change shows."""
+    _malloci()
+    assert _jump("malloci_average", 54, 0, 5.0) == pytest.approx(0.54, abs=0.02)
+    assert _jump("malloci_average", 54, 1, 5.0) == pytest.approx(0.37, abs=0.02)
+    assert _jump("malloci_average", 54, 0, 30.0) == pytest.approx(-0.31, abs=0.02)
+
+
+@pytest.mark.parametrize("name", ["octopus_library", "octopus_library_compact"])
+@pytest.mark.parametrize("nc", [24, 54, 216])
+def test_library_thomas_reiche_kuhn_count(name, nc):
+    """f to 150 eV per carbon is 0.98-1.02 of the valence electrons per carbon, 4 + H/C (H/C of the circumcoronene
+    family; the mixed anchors' differ by < 1 %)."""
+    _lib()
+    e = np.geomspace(0.05, 150.0, 20000)
+    f = np.trapezoid(photo.sigma_uv(nc, 0, e, name), e) / nc * F_PER_CM2_EV
+    h_c = {24: 0.5, 54: 1 / 3, 216: 36 / 216}[nc]
+    assert f / (4.0 + h_c) == pytest.approx(1.0, abs=0.02)
+
+
+@pytest.mark.parametrize("shape", [("draine", 1.0), ("kurucz", 40000), ("powerlaw", 1.2, 500.0, 1.0)], ids=repr)
+def test_photon_rates_are_converged_on_e_ph(shape):
+    """Absorption rates on E_PH agree with those on a 2x finer grid to 1e-3 (the population's grid is converged)."""
+    _lib()
+    f = population._unit_field(shape)
+    fine = np.unique(np.concatenate([E_PH, 0.5 * (E_PH[1:] + E_PH[:-1])]))
+    for nc, z in ((24, 0), (54, 1), (96, 0)):
+        a = f.photon_rate(photo.sigma_uv(nc, z, E_PH), E_PH)
+        b = f.photon_rate(photo.sigma_uv(nc, z, fine), fine)
+        assert a == pytest.approx(b, rel=1e-3)
+
+
+# ---- field shapes -----------------------------------------------------------------------------------------------
+
+def _env(**kw):
+    return Environment("t", kw.pop("g0", 100.0), 1.0, 1e-3, 100.0, **({"teff_k": None} | kw))
+
+
+def test_field_shape_keys_of_ordinary_cells_are_unchanged():
+    assert population.field_shape(_env()) == ("draine", 0.01)
+    assert population.field_shape(_env(optical_isrf=0.0)) == ("draine",)
+    assert population.field_shape(_env(field_e_min_ev=5.0)) == ("draine",)
+    assert population.field_shape(_env(field_e_min_ev=2.0)) == ("draine", 0.01, 2.0)
+    assert population.field_shape(_env(teff_k=15000)) == ("kurucz", 15000)
+    assert population.field_shape(_env(teff_k=40000, field_e_max_ev=54.4)) == ("kurucz", 40000, 54.4)
+
+
+def test_draine_field_honours_an_e_min_above_5_ev():
+    """``field_e_min_ev = 6`` cuts the Draine fit at 6 eV (until 2026-12-13 the 5-6 eV photons stayed): no photons at
+    5-6 eV, G0 still 1, and C54's absorption 0.72-0.74 of the uncut field's (the 5-6 eV share, check c01b)."""
+    _lib()
+    sh = population.field_shape(_env(field_e_min_ev=6.0))
+    assert sh == ("draine", 0.0, 6.0)
+    f = population._unit_field(sh)
+    assert f.g0() == pytest.approx(1.0, rel=1e-9)
+    F = f.flux_on(E_PH)
+    assert np.all(F[(E_PH > 1.0) & (E_PH < 6.0 - 1e-9)] == 0.0)
+    full = population._unit_field(("draine",))
+    for z in (0, 1):
+        s = photo.sigma_uv(54, z, E_PH)
+        assert 0.70 < f.photon_rate(s, E_PH) / full.photon_rate(s, E_PH) < 0.76
+
+
+def test_a_dark_draine_cell_drops_its_old_stars_with_a_warning():
+    """G0 = 0 with old-star light raised ZeroDivisionError until 2026-12-13; it is now the plain Draine shape, whose
+    rates G0 x basis vanish, and warns (once per process) that the old-star light is not represented."""
+    population._DARK_OLD_STARS_WARNED.clear()
+    with pytest.warns(UserWarning, match="old-star light"):
+        sh = population.field_shape(_env(g0=0.0))
+    assert sh == ("draine",)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        population.field_shape(_env(g0=0.0))                 # once only
+    f = population.env_field(_env(g0=0.0))
+    assert not np.any(f.photon_flux)
+
+
+def test_group_tables_take_pahchems_mathis_field():
+    """``group_tables`` normalises pahchem's own MMP83 field (``fields.mmp83_energy_density``) to G0 = 1, so that the
+    old-star constants act on all of pahchem (clean-up topic 2, A5)."""
+    from pycalima.pahchem import group_tables as gt
+
+    E = gt.BG_GRID
+    u = fields.mmp83_energy_density(E)
+    band = E >= 6.0
+    u = u * fields.HABING_FLUX / (2.99792458e10 * np.trapezoid(u[band], E[band]))
+    assert np.allclose(gt._mathis_flux(), 2.99792458e10 * u / (E * fields.EV_ERG), rtol=1e-12, atol=0.0)
