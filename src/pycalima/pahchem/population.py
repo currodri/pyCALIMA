@@ -142,7 +142,9 @@ import numpy as np
 from pycalima.pahchem import chemistry, dos, emission, energy_me, fields, impact, photo, rates, threshold_shifts
 from pycalima.pahchem.andrews16 import CORONENE_GEOMETRIC_A2
 from pycalima.pahchem.baseline import E_PH as E_PH_FUV
-from pycalima.pahchem.baseline import CH_STRETCH_CM, LAB_STRETCH_SCALE, Params, scaled_einstein_a  # noqa: F401
+from pycalima.pahchem.baseline import (  # noqa: F401
+    CH_STRETCH_CM, GAS_STRETCH_SCALE, LAB_STRETCH_SCALE, MATRIX_STRETCH_SCALE, Params, scaled_einstein_a,
+    stretch_scale_value)
 
 try:  # optional accelerator (the ``accel`` extra); the NumPy path gives the same numbers
     from numba import njit

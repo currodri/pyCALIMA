@@ -337,3 +337,45 @@ def test_single_event_yields_sum_to_one_with_rf():
     y = cm.photon_yields({"H": kh, "cold": np.where(cm.energy_cm < e0, 1e15, 0.0)})
     above = cm.energy_cm >= e0
     np.testing.assert_allclose((y["H"] + y["cold"])[above], 1.0, atol=1e-12)
+
+
+# -- D: the CH-stretch scales -------------------------------------------------------------------------------------------
+def test_stretch_scales_touch_only_the_stretch_window(pah_states):
+    from pycalima.pahchem.baseline import GAS_STRETCH_SCALE, MATRIX_STRETCH_SCALE
+
+    sp = PAHSpecies.from_states_file(pah_states / "C54H18_1.dat")
+    f = np.asarray(sp.freqs_cm)
+    win = (f >= CH_STRETCH_CM[0]) & (f < CH_STRETCH_CM[1])
+    assert win.any() and (~win).any()
+    base = np.asarray(sp.einstein_a)
+    for s in (GAS_STRETCH_SCALE, MATRIX_STRETCH_SCALE):
+        a = scaled_einstein_a(sp, Params(stretch_scale=s))
+        np.testing.assert_array_equal(a[~win], base[~win])
+        np.testing.assert_allclose(a[win], s * base[win], rtol=1e-15)
+
+
+def test_stretch_scale_choices():
+    from pycalima.pahchem.baseline import (GAS_STRETCH_SCALE, LAB_STRETCH_SCALE, MATRIX_STRETCH_SCALE,
+                                           stretch_scale_value)
+
+    assert stretch_scale_value("lab") == MATRIX_STRETCH_SCALE == LAB_STRETCH_SCALE
+    assert stretch_scale_value("matrix") == MATRIX_STRETCH_SCALE
+    assert stretch_scale_value("gas") == GAS_STRETCH_SCALE
+    assert stretch_scale_value("0.5") == 0.5
+    assert GAS_STRETCH_SCALE > MATRIX_STRETCH_SCALE  # the gas-phase stretch is the weaker correction
+
+
+def test_gas_stretch_scale_matches_its_derivation():
+    """The script that derives GAS_STRETCH_SCALE (Yang+17 median, Lemmens+23 check) reproduces it to 0.01 dex."""
+    import importlib.util
+    from pathlib import Path
+
+    from pycalima.pahchem.baseline import GAS_STRETCH_SCALE
+
+    path = Path(__file__).resolve().parents[1] / "diagnostics" / "pahchem" / "check_gas_stretch_intensity.py"
+    spec = importlib.util.spec_from_file_location("check_gas_stretch_intensity", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    d = mod.derive()
+    assert d["yang17_median"] == pytest.approx(np.log10(GAS_STRETCH_SCALE), abs=0.01)
+    assert d["lemmens23"] == pytest.approx(np.log10(GAS_STRETCH_SCALE), abs=0.02)

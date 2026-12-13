@@ -46,10 +46,25 @@ E_PH = np.linspace(5.0, 13.6, 345)
 #: the window ``PAHSpecies.stripped`` removes from. The aliphatic CH2/CH3 stretches (2700-3000) are included: the scale
 #: is measured on aromatic stretches only, and is assumed to hold for them as well.
 #: lab / DFT ratio of the CH stretch to CH oop intensity, -0.29 dex: the median of 35 neutrals in the matrix-isolation
-#: calibration (check_lab_band_strengths.py: PAHdb v4.00 6-31G* against PAHdb experimental v3.10), neutrals only. The
-#: gas-phase data give -0.05 to -0.20 dex (Yang+17, Lemmens+23). Opt-in: the default ``stretch_scale`` is 1
-LAB_STRETCH_SCALE = 10.0 ** -0.29
+#: calibration (check_lab_band_strengths.py: PAHdb v4.00 6-31G* against PAHdb experimental v3.10), calibrated on
+#: neutrals and applied to every charge. Opt-in: the default ``stretch_scale`` is 1
+MATRIX_STRETCH_SCALE = 10.0 ** -0.29
+#: the former name of MATRIX_STRETCH_SCALE (until 2026-12)
+LAB_STRETCH_SCALE = MATRIX_STRETCH_SCALE
+#: the gas-phase counterpart, -0.17 dex (diagnostics/pahchem/check_gas_stretch_intensity.py): the median over
+#: naphthalene, anthracene, pyrene and coronene of log10 1/(1 + x), with x = +45 / +11 / +54 / +60 % the B3LYP/6-31G*
+#: C-H stretch intensities above the gas-phase experiment (Yang+17 section 2). It takes the oop intensities as right in
+#: absolute terms. Lemmens+23's oop/stretch factor 0.66 (-0.18 dex), from another method, agrees. The gas-phase 3 um band
+#: is redistributed by Fermi resonances (Maltseva+15/16), so a harmonic stretch scale is an average over the band.
+#: Calibrated on neutrals, applied to every charge; opt-in
+GAS_STRETCH_SCALE = 10.0 ** -0.17
+#: the stretch-scale choices of the fit scripts (``stretch_scale_value``)
+STRETCH_SCALES = {"matrix": MATRIX_STRETCH_SCALE, "lab": MATRIX_STRETCH_SCALE, "gas": GAS_STRETCH_SCALE}
 
+
+def stretch_scale_value(choice):
+    """``Params.stretch_scale`` of a fit script's choice: "matrix" (or its old name "lab"), "gas", or a number."""
+    return STRETCH_SCALES[choice] if choice in STRETCH_SCALES else float(choice)
 
 def scaled_einstein_a(sp, params):
     """``sp.einstein_a`` with every mode times ``params.ir_scale`` and the CH-stretch modes (``CH_STRETCH_CM``,
@@ -112,7 +127,7 @@ class Params:
     # "library" (the charges the library computed, its top state holding the higher charges; before)
     charge_ladder: str = "cold_limit"
     capture_t_power: float = 0.0             # cation capture x (T/300 K)^-capture_t_power: 0.25 steepens BT94's ~T^-1/2 to the T^-0.75 of small aromatics in storage rings (Hamberg+11)
-    stretch_scale: float = 1.0               # Einstein A of the CH stretches (CH_STRETCH_CM), every cascade; LAB_STRETCH_SCALE for the matrix ratio
+    stretch_scale: float = 1.0               # Einstein A of the CH stretches (CH_STRETCH_CM), every cascade; MATRIX_STRETCH_SCALE or GAS_STRETCH_SCALE
     recombination_heating: bool = True       # population only: each recombination into a state deposits its threshold
     # population only: those deposits also drive H and H2 loss (dissociative recombination; population.deposit_response),
     # the default since 2026-11-03; False: they only heat the IR, as before

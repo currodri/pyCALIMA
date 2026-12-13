@@ -79,7 +79,7 @@ def load(cache):
     lib = population.shift_thresholds(lib, shifts)
     if [m.name for m in lib] != [r[0] for r in res["library"]]:
         raise SystemExit("the library differs from the cached run's; refit with fit_pdrs4all_spectra.py")
-    stretch = population.LAB_STRETCH_SCALE if a["stretch_scale"] == "lab" else float(a["stretch_scale"])
+    stretch = population.stretch_scale_value(a["stretch_scale"])
     params = Params(capture_scale=a["capture_scale"], capture_model=a["capture_model"], stretch_scale=stretch)
     pop = population.Population(lib, FP.WINDOWS, cache_dir=FP.BASIS_CACHE, params=params)
     card = conditions.load("orion_bar")
