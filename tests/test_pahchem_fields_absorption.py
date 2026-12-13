@@ -221,3 +221,27 @@ def test_only_old_star_shapes_take_the_old_stars_salt():
     assert salt(("draine", 0.01)) == f"old{population.OLD_STARS_VERSION}".encode() == salt(("draine", 2.0, 3.0))
     plain = ("sum", ((("kurucz", 40000), 1.0), (("powerlaw", 1.2, 1e4, 100.0), 0.1)))
     assert salt(plain) == f"sum{population.SUM_FIELD_VERSION}".encode()
+
+
+# ---- deprecated Params options (decision D6) ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["li_draine", "malloci_average"])
+def test_legacy_cross_sections_are_deprecated_as_params_values(name):
+    from pycalima.pahchem.baseline import Params
+
+    with pytest.warns(DeprecationWarning, match=name):
+        Params(uv_cross_section=name)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Params()
+        Params(uv_cross_section="octopus_library_compact")
+
+
+def test_the_legacy_functions_are_untouched():
+    """The reproductions call the functions, which neither warn nor change (the snapshot comparison of clean-up topic 2
+    holds them bitwise)."""
+    _lib()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        s = photo.sigma_li_draine(54, 1, E_PH)
+    assert np.all(np.isfinite(s)) and s.min() >= 0.0

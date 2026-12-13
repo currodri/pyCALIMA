@@ -97,7 +97,7 @@ class Params:
     # UV absorption (``photo.sigma_uv``): our Octopus TD-DFT library (``uvlib``; the default since 2026-11-01, with the neutrals' bands
     # shifted up 0.4 eV, ad hoc and labelled in docs/physics/pah-photophysics/open-questions.md; "octopus_library_tdlda" keeps TD-LDA's
     # positions), Berne+22's Malloci+07 average per C at 5-30 eV with Li & Draine outside ("malloci_average", the default from 2026-10-26),
-    # or "li_draine" everywhere (before)
+    # or "li_draine" everywhere (before); these two are deprecated (DEPRECATED_UV_CROSS_SECTIONS)
     uv_cross_section: str = "octopus_library"
     ir_scale: float = 1.0                    # ad hoc sensitivity factor on every IR Einstein A (scaled_einstein_a); not an RF proxy
     yield_model: str = "jochims"             # or "lepage"
@@ -260,6 +260,19 @@ class Params:
     # e_max_ev, and population.LOSS_DE_CM / LOSS_E_MAX_EV for the loss cascades)
     de_cm: float = 200.0
     e_max_ev: float = 45.0
+
+    def __post_init__(self):
+        if str(self.uv_cross_section).split("@")[0] in DEPRECATED_UV_CROSS_SECTIONS:
+            import warnings
+
+            warnings.warn(f"Params.uv_cross_section={self.uv_cross_section!r} is deprecated (clean-up topic 2, decision D6): "
+                          "a legacy comparison option, to be removed; the reproductions call photo.sigma_li_draine and "
+                          "photo.sigma_malloci_* directly", DeprecationWarning, stacklevel=3)
+
+
+#: ``Params.uv_cross_section`` values kept only as history comparisons (decision D6, 2026-12-13): they warn
+#: (DeprecationWarning) and go at a milestone the user picks. The functions stay for the reproductions.
+DEPRECATED_UV_CROSS_SECTIONS = ("li_draine", "malloci_average")
 
 
 @dataclass(frozen=True)
