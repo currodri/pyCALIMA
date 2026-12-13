@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 import pytest
 
@@ -450,12 +452,202 @@ class TestElectronTransmission:
 
         T, ne = 1e6, 1.0
         ions = [{'n': ne, 'T': T, 'm': 1.6726219e-27, 'z': 1}]
-        base = {'yield_model': 'WDB06', 'include_gas_secondaries': False}
+        # WD01's sticking on both sides: with transmission off the sticking with impact energy is off too
+        base = {'yield_model': 'WDB06', 'include_gas_secondaries': False, 'electron_sticking': 'wd01'}
         args = (1e-6, ne, T, 'graphite', 1e-7)
         off = equilibrium_charge_for_grain(*args, ion_species=ions,
                                            yield_params={**base, 'include_electron_transmission': False})
         on = equilibrium_charge_for_grain(*args, ion_species=ions, yield_params=base)
         assert on[3] > off[3]
+
+
+class TestElectronSticking:
+    @pytest.mark.parametrize("Z", [-4.0, 0.0, 8.0, 60.0])
+    @pytest.mark.parametrize("a, T", [(1e-7, 2e6), (5e-7, 3e7)])
+    def test_step_matches_direct_integration(self, Z, a, T):
+        """'step': stick_n and stick_e against quadrature of the impact-energy distribution E exp(-E/kT): sticking
+        s_low below the escape-length break E_s, 1 above it, transmission above E_c (depositing E - E_2)."""
+        from scipy.integrate import quad
+
+        from pycalima.models.dust_charge import wdb06_yields as wy
+        from pycalima.models.dust_charge.shared_physics import EV2ERG, KB_CGS
+
+        mat, s_low = "graphite", 0.3
+        kT = KB_CGS * T / EV2ERG
+        eU = Z * wy._e2_over_a(a)
+        L = max(eU, 0.0)
+        Ep = wy.penetration_energy(a, mat)
+        Ec = max((Ep ** 1.5 + L ** 1.5) ** (2 / 3), L)
+        Es = max(wy.sticking_break(mat), L)
+        top = L + 80 * kT
+        pts = sorted({L, min(Es, top), min(Ec, top), top})
+
+        def w(E):                                   # the impact-energy distribution
+            return E * np.exp(-(E - L) / kT)
+
+        def s(E):                                   # the sticking of an electron entering with E
+            return 1.0 if E >= Es else s_low
+
+        def E2(E):                                  # the exit energy of a transmitted electron
+            return max(E ** 1.5 - Ep ** 1.5, 0.0) ** (2 / 3)
+
+        def q(f, lo, hi):                           # quad over [lo, hi], split at the breaks
+            return sum(quad(f, x0, x1, limit=200)[0] for x0, x1 in itertools.pairwise(pts)
+                       if x0 >= lo and x1 <= hi and x1 > x0)
+
+        n_ref = q(lambda E: w(E) * s_low, L, Ec)
+        n = q(lambda E: w(E) * s(E), L, Ec)
+        e_ref = q(lambda E: w(E) * s_low * (E - eU), L, Ec) + q(lambda E: w(E) * s_low * (E - E2(E)), Ec, top)
+        e = q(lambda E: w(E) * s(E) * (E - eU), L, Ec) + q(lambda E: w(E) * s(E) * (E - E2(E)), Ec, top)
+        sn, se = wy.electron_sticking([Z], a, T, mat, s_low, model="step")
+        assert sn[0] == pytest.approx(n / n_ref, rel=1e-8)
+        # the transmitted electrons' E - E_2 has a cusp at E_c that limits the Gauss-Laguerre sum (as f_cool)
+        assert se[0] == pytest.approx(e / e_ref, rel=1e-3)
+
+    @pytest.mark.parametrize("Z, a, T, mat", [
+        (0.0, 1e-7, 1e4, "graphite"), (5.0, 1e-7, 1e4, "graphite"), (-4.0, 1e-7, 2e6, "graphite"),
+        (60.0, 5e-7, 3e7, "graphite"), (0.0, 5e-7, 3e7, "silicate"), (200.0, 1.2e-7, 1e4, "silicate"),
+        (20.0, 3e-8, 1e9, "silicate"), (2e4, 1e-5, 1e8, "silicate"), (0.0, 1e-4, 1e8, "silicate")])
+    def test_smooth_matches_direct_integration(self, Z, a, T, mat):
+        """'smooth': stick_n and stick_e are smooth_sticking_at's capture and energy removed, averaged over the
+        impact-energy distribution, relative to s_low x (1 - P_tr) and s_low x f_cool (electron_transmission)."""
+        from scipy.integrate import quad
+
+        from pycalima.models.dust_charge import wdb06_yields as wy
+        from pycalima.models.dust_charge.shared_physics import EV2ERG, KB_CGS
+
+        kT = KB_CGS * T / EV2ERG
+        eU = Z * wy._e2_over_a(a)
+        L = max(eU, 0.0)
+        s_low = 0.5 * (1.0 - np.exp(-a / wy.L_E_LOW))
+        P_tr, f_cool = wy.electron_transmission([Z], a, T, mat)
+        Ec = (wy.penetration_energy(a, mat) ** 1.5 + L ** 1.5) ** (2 / 3)
+        Eb = (L ** 1.5 + (1e3 * (wy.L_E_LOW / (300e-8 * wy._ds79(mat)["rho_gcm3"] ** -0.85)) ** (2 / 3)) ** 1.5) ** (2 / 3)
+        top = L + 60 * kT
+        pts = sorted({x for x in (L + kT, Ec, 0.99 * Ec, 1.01 * Ec, 0.9 * Ec, 1.1 * Ec, Eb, 30.0, 100.0) if L < x < top})
+
+        def avg(k):
+            def f(E):
+                return E * np.exp(-(E - L) / kT) / kT ** 2 * wy.smooth_sticking_at(E, Z, a, mat)[k]
+            return quad(f, L, top, points=pts, limit=4000, epsabs=0, epsrel=1e-11)[0]
+
+        n_all = (L + kT) / kT
+        e_all = (L * L + 2 * kT * L + 2 * kT * kT) / kT - eU * n_all
+        sn, se = wy.electron_sticking([Z], a, T, mat, s_low)
+        assert sn[0] == pytest.approx(avg(0) / (s_low * n_all * (1 - P_tr[0])), rel=1e-6)
+        assert se[0] == pytest.approx(avg(1) / (s_low * e_all * f_cool[0]), rel=1e-6)
+
+    @pytest.mark.parametrize("material", MATERIALS)
+    def test_step_limits(self, material):
+        """'step': 1 where every electron arrives below the break (warm gas, or no capture: s_low = 0); 1/s_low
+        where all arrive above it and stop in the grain (hot gas, a grain too large to pass through)."""
+        from pycalima.models.dust_charge import wdb06_yields as wy
+
+        def stick(*args):
+            return wy.electron_sticking(*args, model="step")
+
+        Zs = np.arange(-5.0, 30.0)
+        for T in (1e2, 1e4):
+            sn, se = stick(Zs, 1e-7, T, material, 0.25)
+            assert np.all(sn == 1.0) and np.all(se == 1.0)
+        sn, se = stick(Zs, 1e-7, 1e7, material, np.where(Zs > 0, 0.25, 0.0))
+        assert np.all(sn[Zs <= 0] == 1.0) and np.all(se[Zs <= 0] == 1.0)
+        sn, se = stick([0.0], 1e-4, 1e9, material, 0.25)
+        assert sn[0] == pytest.approx(4.0, rel=1e-4) and se[0] == pytest.approx(4.0, rel=1e-4)
+        prev = np.ones(Zs.size)
+        for T in (1e5, 1e6, 1e7, 1e8):
+            sn, se = stick(Zs, 3e-7, T, material, 0.25)
+            assert np.all(sn >= prev * (1 - 1e-12)) and np.all((sn >= 1) & (sn <= 4)) and np.all((se >= 1) & (se <= 4))
+            prev = sn
+
+    @pytest.mark.parametrize("material", MATERIALS)
+    def test_smooth_limits(self, material):
+        """'smooth': WD01's sticking in cold gas on neutral and negative grains (within 1e-4 at 1e3 K, 5e-3 at 1e4 K;
+        1e-2 at +1.4 V);
+        1 where s_low = 0; (1 - eta)/s_low in hot gas on a grain too large to pass through; 1/(1 - p_es) = 2 on a
+        grain charged far above E_r in cold gas, whose backscattered electrons cannot climb back out (the pass factor
+        stays WD01's); and no step in the charge: in cold gas stick_n of a 1.2 nm grain rises with eU from 1 to 2 by
+        at most 0.05 per charge (1.2 V; the step model jumps from 1 to 1/s_low = 2.9 within two charges at E_s)."""
+        from pycalima.models.dust_charge import wdb06_yields as wy
+
+        s_low = 0.5 * (1.0 - np.exp(-1e-7 / wy.L_E_LOW))
+        Zs = np.arange(-5.0, 2.0)
+        for T, tol in ((1e3, 1e-4), (1e4, 5e-3)):
+            sn, se = wy.electron_sticking(Zs, 1e-7, T, material, s_low)
+            assert np.all(np.abs(sn[:-1] - 1) < tol) and np.all(np.abs(se[:-1] - 1) < 2.5 * tol)
+        assert 0 < sn[-1] - 1 < 1e-2 and 0 < se[-1] - 1 < 2e-2
+        sn, se = wy.electron_sticking(Zs, 1e-7, 1e7, material, np.where(Zs > 0, s_low, 0.0))
+        assert np.all(sn[Zs <= 0] == 1.0) and np.all(se[Zs <= 0] == 1.0)
+        eta = wy.STICKING_ETA["silicate" if material == "silicate" else "graphite"]
+        sn, _ = wy.electron_sticking([0.0], 1e-4, 1e7, material, 0.5)
+        assert sn[0] == pytest.approx((1 - eta) / 0.5, rel=1e-3)
+        a = 1.2e-7
+        s_low = 0.5 * (1.0 - np.exp(-a / wy.L_E_LOW))
+        Zs = np.arange(0.0, 400.0)
+        sn, _ = wy.electron_sticking(Zs, a, 1e4, material, s_low)
+        assert sn[-1] == pytest.approx(1.0 / (1.0 - wy.STICKING_P_ES), rel=1e-3)
+        assert np.all(np.diff(sn) > -1e-9) and np.max(np.diff(sn)) < 0.05
+        step, _ = wy.electron_sticking(Zs, a, 1e4, material, s_low, model="step")
+        assert np.max(np.diff(step)) > 0.5
+
+    def test_smooth_sticking_at(self, monkeypatch):
+        """smooth_sticking_at: WD01's (1 - p_es)(1 - exp(-a/l_e)) as E -> 0 (and its pass factor at any E up to the
+        break); 1 - eta on a thick grain at keV; with eta = 0, DS79's transmission edge at E_pen (half at E_pen,
+        spread over ~E_pen / sqrt(n)); the energy removed is E for a captured electron and E - E_2 for a transmitted
+        one; cm20's own length gives its sticking."""
+        from pycalima.models.dust_charge import wdb06_yields as wy
+
+        for a in (3e-8, 1e-7, 1e-6):
+            s, e = wy.smooth_sticking_at(1e-6, 0.0, a, "graphite")
+            assert s == pytest.approx(0.5 * (1 - np.exp(-a / wy.L_E_LOW)), rel=1e-12)
+            s, _ = wy.smooth_sticking_at(np.array([1e-6, 3.0, 300.0, 1e3, 3e3]), 0.0, 1e-4, "silicate")
+            assert s[1] == pytest.approx(s[0], rel=0.01) and np.allclose(s[2:], 1 - wy.STICKING_ETA["silicate"])
+        s, _ = wy.smooth_sticking_at(np.array([100.0, 150.0]), 0.0, 1e-7, "graphite")
+        assert np.allclose(s / (1 - np.exp(-1.0)), 1 - wy.STICKING_ETA["graphite"], rtol=1e-3)  # n = 1: WD01's pass
+        monkeypatch.setitem(wy.STICKING_ETA, "graphite", 0.0)
+        a = 3e-6
+        Ep = wy.penetration_energy(a, "graphite")
+        E = Ep * np.array([0.5, 0.7, 1.0, 1.15, 1.4])
+        s, e = wy.smooth_sticking_at(E, 0.0, a, "graphite")
+        assert s[0] > 0.9999 and s[1] > 0.99 and 0.4 < s[2] < 0.6 and s[3] < 0.1 and s[4] < 1e-3
+        assert e[0] == pytest.approx(E[0], rel=1e-3)
+        E2 = (E[4] ** 1.5 - Ep ** 1.5) ** (2 / 3)
+        assert e[4] == pytest.approx(E[4] - E2, rel=0.01)
+        s, _ = wy.smooth_sticking_at(1e-6, 0.0, 1e-7, "graphite", l_low=4e-7)
+        assert s == pytest.approx(0.5 * (1 - np.exp(-0.25)), rel=1e-12)
+
+    def test_the_break_is_wdb06s_escape_length_break(self):
+        from pycalima.models.dust_charge import wdb06_yields as wy
+
+        assert wy.sticking_break("graphite") == 164.0 and wy.sticking_break("silicate") == 211.0
+        assert wy.ELECTRON_STICKING == "smooth" and set(wy.ELECTRON_STICKINGS) == {"smooth", "step", "wd01"}
+        assert np.all(wy.electron_sticking([-3.0, 0.0, 40.0], 1e-7, 1e7, "graphite", 0.3, model="wd01")[0] == 1.0)
+        with pytest.raises(ValueError):
+            wy.electron_sticking([0.0], 1e-7, 1e7, "graphite", 0.3, model="ds79")
+
+    def test_keV_sticking_lowers_the_charge_in_hot_gas_only(self):
+        """The sticking with impact energy captures more of the hot gas's electrons: the potential of a 10 nm
+        graphite grain at 1e6 K falls by a third ('smooth') or a quarter ('step') with secondaries on (positive),
+        and its negative charge without secondaries deepens at 1e7 K; at 1e4 K the charge is WD01's to the bit for
+        'step' and within 3e-3 for 'smooth'; 'wd01' keeps WD01's sticking at every energy."""
+        from pycalima.models.dust_charge.dust_charging import equilibrium_charge_for_grain
+
+        def charge(T, sec, mode=None):
+            ions = [{'n': 1.0, 'T': T, 'm': 1.6726219e-27, 'z': 1}]
+            yp = {'yield_model': 'WDB06', 'include_gas_secondaries': sec}
+            if mode:
+                yp['electron_sticking'] = mode
+            return equilibrium_charge_for_grain(1e-6, 1.0, T, 'graphite', 1e-6, ion_species=ions, yield_params=yp)[3]
+
+        old = charge(1e4, True, 'wd01')
+        assert charge(1e4, True, 'step') == old
+        assert charge(1e4, True) == pytest.approx(old, rel=3e-3)
+        old = charge(1e6, True, 'wd01')
+        assert 0 < charge(1e6, True) < 0.75 * old and 0 < charge(1e6, True, 'step') < 0.85 * old
+        assert charge(1e7, False) < charge(1e7, False, 'wd01') < 0
+        assert charge(1e7, False, 'step') < charge(1e7, False, 'wd01')
+        with pytest.raises(ValueError):
+            charge(1e6, True, 'one')
 
 
 class TestIonTransmission:

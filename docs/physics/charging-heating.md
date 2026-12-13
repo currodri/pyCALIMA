@@ -88,6 +88,60 @@ $N_{\rm C}=468\,(a/1\,{\rm nm})^3$, and it is zero at or below $Z_{\rm min}$
 (`models/dust_charge/shared_physics.py:54`–`65`). Ions have no sticking factor
 in the charging currents ($s_i = 1$).
 
+This $s_e$ is the sticking of a low-energy electron: $p_{\rm es}\approx\tfrac12$ is its chance to
+reflect at the surface, and $1-e^{-a/l_e}$ its chance to scatter inelastically within
+$l_e = 1$ nm. In the WDB06 model and its tables the sticking follows the electron's impact energy
+$E$ (`wdb06_yields.electron_sticking`, `electron_sticking="smooth"`, the default;
+`wdb06_yields.smooth_sticking_at`):
+
+$$
+s(E) = \left[1-P(E)\right]\left[1-p_{\rm el}(E)-p_{\rm in}(E)\,F\right],\qquad
+p_{\rm el}=p_{\rm es}\,g,\quad p_{\rm in}=\eta\,(1-g),\quad g=e^{-(E/E_r)^2}.
+$$
+
+- $P = Q(n, x/l_e)$ is the chance that the electron passes through the grain and escapes ($Q$ the
+  regularised upper incomplete gamma function): its path to the energy it needs to escape,
+  $R(E)-R(eU)$ with $R$ the Draine & Salpeter (1979) range, is $n=\max[1,(R(E)-R(eU))/l_e]$
+  exponential steps of mean $l_e$, against the chord $x=a[1+(1-1/n)/3]$. At $n=1$ it is WD01's
+  $e^{-a/l_e}$; for $n\gg1$ it is DS79's transmission, which sets in where $R(E) = 4a/3 + R(eU)$,
+  smoothed over $\sim E/\sqrt n$.
+- $p_{\rm el}$ is the elastic reflection, $p_{\rm es}=\tfrac12$ at low energy. $p_{\rm in}$ is the
+  backscatter of primaries after losses, with $\eta = 0.17$ (graphite, a-C) or $0.28$ (silicate)
+  for isotropic incidence above $\sim100$ eV. The two trade places over $E_r = 30$ eV
+  (`STICKING_E_R`; the literature puts it at 10-70 eV). A backscattered electron escapes only if it
+  lost less than its energy at infinity, $E-eU$ (losses taken uniform on $[0,E]$:
+  $F=\min[1,(E-eU)/E]$); the rest fall back and are captured.
+
+As $E\to0$, $s\to s_e$. With $\eta=0$ and $n\gg1$ it is DS79's sticking, one minus their
+transmission. It holds every fate of the electron, so the transmission factor and the
+transmitted electrons' deposit $E-E_2$ are counted once. Over the thermal impact energies it gives
+two factors relative to $s_e$: `stick_n` on the electron capture rate and `stick_e` on the
+recombination cooling (format-5 tables).
+
+- Cold gas: both factors are within $10^{-4}$ of 1 at $10^3$ K and $5\times10^{-3}$ at $10^4$ K on
+  neutral and negative grains. They rise with the potential: $\sim1.07$ at $+7$ V.
+- Hot gas: they reach $(1-\eta)/s_e$, which lowers the potential of a 10 nm graphite grain at
+  $10^7$ K by about $40\,\%$.
+- Grains photo-charged far above $E_r/e$ (AGN-lit gas): the backscattered electrons cannot climb
+  out, so $s \to 1-e^{-a/l_e}$, twice WD01's. The rise over tens of volts is smooth.
+
+```{figure} ../_static/electron_sticking/sticking.png
+:width: 100%
+:alt: The sticking against impact energy for 1, 10 and 100 nm graphite and silicate grains, smooth and step models; and the capture factor of a 1.16 nm silicate grain against its potential at 10^4 K.
+
+(a, b) The sticking $s(E)$ of an electron reaching a neutral grain, `"smooth"` (solid) against `"step"`
+(dashed), for 1, 10 and 100 nm graphite and silicate. (c) The capture factor `stick_n` (relative to WD01's
+sticking) of a 1.16 nm silicate grain against its potential at $10^4$ K. The markers give the grain's mean
+potential in an AGN-lit cell (3 pc from $10^{46}$ erg/s) under each model: the step's equilibrium sits on its
+jump at $E_s$, and its charge distribution narrows from 8.1 to 3.4 charges; the smooth one's stays at 7.6.
+CALIMA_GSD_dev `studies/kev_sticking_smooth_20261210` (`scripts/fig_sticking.py`).
+```
+
+`"step"` (pyCALIMA 2026-12-09) uses $s_e$ below WDB06's escape-length break $E_s$ (164 eV for
+graphite, 211 eV for silicate) and 1 above it, unless transmitted. That doubles the capture where
+$eU$ crosses $E_s$ and pins photo-charged grains at the break. `"wd01"` keeps $s_e$ at every
+energy.
+
 :::{note}
 The same $\theta_\nu$ expression appears in $\tilde\lambda$
 (`models/dust_charge/shared_physics.py:104`). The module
