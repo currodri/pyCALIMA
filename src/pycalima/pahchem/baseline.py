@@ -235,6 +235,11 @@ class Params:
     carbon_loss: str = "leger89"
     # recurrent fluorescence of the charges in RF_SPECTRA (H-bearing states; not the bare skeleton)
     recurrent_fluorescence: bool = True
+    # where the RF levels come from (photo.rf_levels): "malloci07" (the default: BaselineModel's named parents,
+    # RF_SPECTRA; no population molecule has levels, so the population has no RF and warns), "uvlib" (opt-in: the
+    # Octopus library's cations, every Z >= +1 state of both models; it failed the C0 gate of 2026-12-13 against
+    # Malloci+07, diagnostics/pahchem/check_rf_levels.py) or "none"
+    rf_levels: str = "malloci07"
     # numerics, BaselineModel only: Population raises on other values (its grids are its constructor's de_cm and
     # e_max_ev, and population.LOSS_DE_CM / LOSS_E_MAX_EV for the loss cascades)
     de_cm: float = 200.0
@@ -387,11 +392,12 @@ class BaselineModel:
         return self.species
 
     def rf_levels(self, z):
-        """Recurrent-fluorescence levels [(E_n cm^-1, f)] of charge z, or () (``RF_SPECTRA``)."""
-        name = RF_SPECTRA.get(self.parent, {}).get(z)
-        if not self.p.recurrent_fluorescence or name is None:
+        """Recurrent-fluorescence levels [(E_n cm^-1, f)] of charge z, or (): ``photo.rf_levels`` of ``Params.rf_levels``
+        (the ``RF_SPECTRA`` spectra by default)."""
+        if not self.p.recurrent_fluorescence:
             return ()
-        return tuple((e * dos.CM_PER_EV, f) for e, f in photo.malloci_rf_levels(name, z))
+        name = RF_SPECTRA.get(self.parent, {}).get(z) if self.p.rf_levels == "malloci07" else None
+        return photo.rf_levels(self.nc, z, self.p.rf_levels, name, photo.rf_structure(self.p.uv_cross_section))
 
     def _cascade(self, nh, z=None):
         """Cascade of state N_H; with ``z``, including that charge's RF levels."""

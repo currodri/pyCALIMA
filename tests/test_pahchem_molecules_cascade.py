@@ -5,6 +5,8 @@ The PAHdb v4.00 tests need the v4.00 dataset (``pahdb-theoretical-v4-00``) and s
 ``model_data/PAH_states/``.
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -221,3 +223,117 @@ def test_qc_rule_reproduces_the_drop_list():
                 assert on[m.name].uids == m.uids
     assert seen == set(population.V400_QC_DROPPED)
     assert len(_v400(qc="off")) - len(_v400()) == 7                    # C98H28 (565) and six giant-mode cations
+
+
+# -- C1: recurrent fluorescence wired through the population (nothing switched on) --------------------------------------
+def _coronene_cation_inputs(levels=()):
+    from pycalima.pahchem import dos
+
+    mol = population.extend_ladder(next(m for m in _v400() if m.name == "C24H12 (18)"))
+    inp = population._basis_inputs(mol, 1, ("draine",), 100.0, 21.5 * dos.CM_PER_EV, Params())
+    assert "rf_levels" not in inp                                        # the default (malloci07) gives none
+    return mol, (inp | {"rf_levels": levels}) if levels else inp
+
+
+def _malloci_coronene_cation():
+    from pycalima._datasets import DatasetUnavailable
+    from pycalima.pahchem import photo
+
+    try:
+        return photo.rf_levels(24, 1, "malloci07", "coronene")
+    except DatasetUnavailable:
+        pytest.skip("malloci2007-spectra not installed")
+
+
+def test_population_rf_closes_the_energy_and_lowers_h_loss():
+    """Malloci's coronene+ levels injected into C24H12+'s basis: emitted IR + RF power = absorbed + recombination,
+    k_H(RF) <= k_H(no RF) at every G0 node (0.47 at G0 = 1, as the code review's c05 found: a check, not a pin), and the
+    ladder's states close too."""
+    levels = _malloci_coronene_cation()
+    _, plain = _coronene_cation_inputs()
+    _, with_rf = _coronene_cation_inputs(levels)
+    b0, b1 = population.build_state_basis(**plain), population.build_state_basis(**with_rf)
+    assert b0.rf_power == 0.0 and b1.rf_power > 0.0
+    for b in (b0, b1):
+        assert b.emitted.sum() + b.rf_power == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
+        for e, r in zip(b.ladder_emitted, b.ladder_rf_power):
+            assert e.sum() + r == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
+    assert np.all(b1.k_h <= b0.k_h) and np.all(b1.ladder_h <= b0.ladder_h * (1 + 1e-12))
+    assert b1.k_h[list(population.K_H_G0_GRID).index(1.0)] / b0.k_h[list(population.K_H_G0_GRID).index(1.0)] == \
+        pytest.approx(0.47, abs=0.05)
+    assert population._basis_key(with_rf) != population._basis_key(plain)
+
+
+def test_states_without_levels_are_unchanged_by_the_rf_flag():
+    """With no levels (the default source names no library molecule) the inputs, the key and the basis are the same with
+    and without ``recurrent_fluorescence``; the population warns once that RF is off."""
+    from pycalima.pahchem import dos
+
+    mol = population.extend_ladder(next(m for m in _v400() if m.name == "C24H12 (18)"))
+    on = population._basis_inputs(mol, 1, ("draine",), 100.0, 21.5 * dos.CM_PER_EV, Params())
+    off = population._basis_inputs(mol, 1, ("draine",), 100.0, 21.5 * dos.CM_PER_EV, Params(recurrent_fluorescence=False))
+    assert population._basis_key(on) == population._basis_key(off)
+    a, b = population.build_state_basis(**on), population.build_state_basis(**off)
+    np.testing.assert_array_equal(a.emitted, b.emitted)
+    np.testing.assert_array_equal(a.k_h, b.k_h)
+    population._NO_RF_WARNED.clear()
+    with pytest.warns(UserWarning, match="no RF levels"):
+        population.Population([mol], {"all": (1.0, 1e4)})
+
+
+def test_baseline_rf_levels_unchanged():
+    """BaselineModel's levels at the defaults are Malloci's named spectra, as before; the bare parents' neutrals none."""
+    from pycalima.pahchem import dos, photo
+    from pycalima.pahchem.baseline import BaselineModel
+
+    levels = _malloci_coronene_cation()
+    sp = PAHSpecies(24, 12, 0, np.linspace(100.0, 3100.0, 102), np.ones(102))
+    m = BaselineModel("C24", sp)
+    assert m.rf_levels(1) == tuple((e * dos.CM_PER_EV, f) for e, f in photo.malloci_rf_levels("coronene", 1)) == levels
+    assert m.rf_levels(0) == () and m.rf_levels(2) == ()
+    assert BaselineModel("C24", sp, Params(recurrent_fluorescence=False)).rf_levels(1) == ()
+
+
+def test_every_population_cascade_carries_the_levels(monkeypatch):
+    """A spy on CascadeModel: with Params.rf_levels = "uvlib" on a cation, the basis (emission, ladder, loss grid and
+    tables), the temperature shares, the responses and the super-H tables and yields build every cascade with the
+    state's levels."""
+    from pycalima.pahchem import dos, energy_me
+
+    p = Params(rf_levels="uvlib")
+    mol = population.extend_ladder(next(m for m in _v400() if m.name == "C24H12 (18)"))
+    levels = population.rf_levels(mol, 1, p)
+    assert levels and population.rf_levels(mol, 0, p) == () and population.rf_levels(mol, -1, p) == ()
+    seen = []
+    real = energy_me.CascadeModel.__init__
+
+    def spy(self, *a, electronic=(), **k):
+        seen.append(tuple(electronic))
+        real(self, *a, electronic=electronic, **k)
+
+    monkeypatch.setattr(energy_me.CascadeModel, "__init__", spy)
+    inp = population._basis_inputs(mol, 1, ("draine",), 100.0, 21.5 * dos.CM_PER_EV, p)
+    population.build_state_basis(**inp)
+    population.emission_temperature_shares(**inp)
+    population.deposit_response(*population._response_inputs(mol, 1, 100.0, 21.5 * dos.CM_PER_EV, p, "rec"))
+    sh = population._superh_inputs(mol, 1, ("draine",), 100.0, 21.5 * dos.CM_PER_EV, replace(p, superh_levels=2))
+    population.superh_loss_table(**sh)
+    population.superh_event_yields(sh["freqs"], sh["einstein_a"], 2, sh["e0_ev"], sh["ds"], 45.0, rf_levels=levels)
+    assert len(seen) > 8 and all(s == levels for s in seen)
+
+
+def test_single_event_yields_sum_to_one_with_rf():
+    """Y_H + Y_cold = 1 from every bin above the H-loss threshold, with the RF levels in the cascade (Y_cold: reaching
+    E < E0, where no H can be lost)."""
+    from pycalima.pahchem import dos
+
+    levels = _malloci_coronene_cation()
+    _, inp = _coronene_cation_inputs(levels)
+    f, a = inp["freqs"], inp["einstein_a"]
+    cm, E, counts, beta = population._loss_grid(f, a, 20.0, levels)
+    pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
+    kh = population._h_loss_rate(f, E, counts, pick, 12, (4.41, 12.0), (3.16, 10.0), beta)
+    e0 = 4.41 * dos.CM_PER_EV
+    y = cm.photon_yields({"H": kh, "cold": np.where(cm.energy_cm < e0, 1e15, 0.0)})
+    above = cm.energy_cm >= e0
+    np.testing.assert_allclose((y["H"] + y["cold"])[above], 1.0, atol=1e-12)

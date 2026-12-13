@@ -75,9 +75,16 @@ the molecules' abundances are fitted. In outline:
   per CH2 site, skeleton loss from ~+6): not modelled yet.
 - **Emission** (``Population.band_fluxes``). The exact microcanonical cascade
   of each charge state for one absorbed photon (``emission.cascade_photons``),
-  folded with that state's heating spectrum. No recurrent fluorescence (RF):
-  ``Params.recurrent_fluorescence`` acts in ``BaselineModel`` and
-  ``FamilyEmission`` only, so every cascade here cools by IR alone. With
+  folded with that state's heating spectrum. Recurrent fluorescence (RF):
+  ``Params.rf_levels`` names the source of the electronic levels
+  (``rf_levels``, ``photo.rf_levels``); every cascade of an H-bearing state
+  (emission, ladder, loss tables, responses, super-H tables; not the bare
+  skeleton) carries them, and the power they radiate is
+  ``StateBasis.rf_power``. The default, "malloci07", names BaselineModel's
+  parents only, so no library molecule has levels: the population has no RF
+  (it warns once when ``recurrent_fluorescence`` asks for it). "uvlib" (the
+  Octopus library's cations) is opt-in: its levels failed the comparison with
+  Malloci+07 (diagnostics/pahchem/check_rf_levels.py, 2026-12-13). With
   ``dehydrogenated_emission`` (the default since 2026-10-25) N_H0-1 ...
   N_H0-3 emit too, on their stripped
   modes, in the chain's proportions (``emission_weights``); the share below
@@ -1744,6 +1751,10 @@ class StateBasis:
     ladder_emitted: tuple = ()
     ladder_c2h2: np.ndarray | None = None   # (4, K_H_G0_GRID): C2H2-loss rates of N_H0 ... N_H0-3 [s^-1] (``loss_extras``)
     ladder_hp: np.ndarray | None = None     # (4, K_H_G0_GRID): proton-emission rates of the same states [s^-1]
+    # recurrent fluorescence (``Params.rf_levels``): the power the electronic levels radiate at G0 = 1 [cm^-1 s^-1], not
+    # in ``emitted`` (emitted.sum() + rf_power = absorbed + recombination), and that of the ladder's states
+    rf_power: float = 0.0
+    ladder_rf_power: tuple = ()
 
     def k_h_at(self, g0, nodes=K_H_G0_GRID):
         """k_H [s^-1] at ``g0`` (array), log-log interpolated on ``nodes`` (``g0_nodes`` of the basis's shape); rates below
@@ -1806,8 +1817,20 @@ def _capture_factor(mol, z, params, temperature_k=300.0):
     return min(f, CAPTURE_MAX)
 
 
+def rf_levels(mol, z, params):
+    """Recurrent-fluorescence levels ((E_n [cm^-1], f), ...) of state z of ``mol``: ``photo.rf_levels`` of
+    ``Params.rf_levels`` (with the uvlib structure of ``Params.uv_cross_section``), () without
+    ``Params.recurrent_fluorescence``. "malloci07" names no library molecule, so it gives none. Every cascade of the
+    state's H-bearing members takes them (emission, loss tables, responses, super-H tables); the bare skeleton does
+    not."""
+    if not params.recurrent_fluorescence:
+        return ()
+    return photo.rf_levels(mol.nc, z, params.rf_levels, None, photo.rf_structure(params.uv_cross_section))
+
+
 def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
     sp = mol.species[z]
+    levels = rf_levels(mol, z, params)
     top = z == max(mol.charges)
     recomb = float(mol.ionisation_ev[z]) if (params.recombination_heating and not top) else 0.0
     ladder, extras = [], []
@@ -1830,7 +1853,9 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
                 # only then does the electron's share enter the basis (and its key)
                 **({"electron_ev": electron_energy(mol, z, params)} if params.ionising_photons_heat else {}),
                 # an odd-N_H0 parent (a pi radical; ``_h_values``): enters the key only then
-                **({"parent_odd": True} if mol.nh % 2 == 1 else {}))
+                **({"parent_odd": True} if mol.nh % 2 == 1 else {}),
+                # recurrent-fluorescence levels (``rf_levels``): enter the inputs and the key only when there are some
+                **({"rf_levels": levels} if levels else {}))
 
 
 #: bump when build_state_basis changes, so stored bases are rebuilt (with the grids, part of every key).
@@ -1840,8 +1865,10 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 #: ``dos.count_tilt``), each state's deposit grid and ceilings up to its hardest non-ionising deposit, and yields
 #: unity only above the threshold; 10 (2026-11-04) the loss channels of ``loss_extras`` (C2H2 loss, proton emission);
 #: 11 (2026-11-29) band-cut fields counted once at their edges (``fields.RadiationField.flux_on``) and Kurucz fields to
-#: their e_max cut; 12 (2026-11-30) the portable keys of ``_feed``, which changed every key (the bases are unchanged).
-BASIS_VERSION = 12
+#: their e_max cut; 12 (2026-11-30) the portable keys of ``_feed``, which changed every key (the bases are unchanged);
+#: 13 (2026-12-13) recurrent-fluorescence levels in every cascade (``rf_levels``) and ``StateBasis.rf_power`` (no
+#: change without levels, and the default has none).
+BASIS_VERSION = 13
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key)
 TSHARES_VERSION = 1
 #: bump when the summed fields (``_unit_field`` "sum") change, so that their stored bases, shares and bare and super-H
@@ -2040,10 +2067,11 @@ def _loss_ceiling(e_dep, h):
     return max(LOSS_E_MAX_EV, top + LOSS_E_MAX_EV - fields.LYMAN_EV)
 
 
-def _loss_grid(freqs, einstein_a, e_max_ev=LOSS_E_MAX_EV):
-    """(CascadeModel, E, counts, beta) of the multiphoton loss cascade up to ``e_max_ev``: the state counts tilted
-    by beta where they would overflow (``dos.count_tilt``; the rates are those of the untilted counts)."""
-    cm = energy_me.CascadeModel(freqs, einstein_a, e_max_ev * dos.CM_PER_EV, LOSS_DE_CM)
+def _loss_grid(freqs, einstein_a, e_max_ev=LOSS_E_MAX_EV, rf_levels=()):
+    """(CascadeModel, E, counts, beta) of the multiphoton loss cascade up to ``e_max_ev``, cooling by IR and by the
+    recurrent fluorescence of ``rf_levels``: the state counts tilted by beta where they would overflow
+    (``dos.count_tilt``; the rates are those of the untilted counts)."""
+    cm = energy_me.CascadeModel(freqs, einstein_a, e_max_ev * dos.CM_PER_EV, LOSS_DE_CM, electronic=rf_levels)
     top = cm.energy_cm[-1] + 200.0
     beta = dos.count_tilt(freqs, top)
     E, counts = dos.beyer_swinehart(freqs, top, beta=beta)
@@ -2069,7 +2097,7 @@ def _h_loss_rate(freqs, E, counts, pick, nh, h_even, h_odd, beta=0.0, parent_odd
 
 
 def _loss_tables(freqs, einstein_a, nh, h2_ok, h, h_even, h_odd, h2, grid=None, e_dep=None, e_max_ev=None, extra=(), *,
-                 parent_odd=False, nodes=K_H_G0_GRID):
+                 parent_odd=False, nodes=K_H_G0_GRID, rf_levels=()):
     """(k_H, k_H2, {name: k}) on K_H_G0_GRID for one hydrogenation state: RRKM sinks competing in its multiphoton cascade,
     with the channels ``extra`` of ``loss_extras``.
     ``grid``: this state's ``_loss_grid`` (to ``e_max_ev``) and H-loss rate, if already built ((cm, E, counts, beta),
@@ -2079,7 +2107,7 @@ def _loss_tables(freqs, einstein_a, nh, h2_ok, h, h_even, h_odd, h2, grid=None, 
     e_max = _loss_ceiling(e_dep, h) if e_max_ev is None else e_max_ev
     while True:
         if grid is None:
-            cm, E, counts, beta = _loss_grid(freqs, einstein_a, e_max)
+            cm, E, counts, beta = _loss_grid(freqs, einstein_a, e_max, rf_levels)
             pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
             k_h = _h_loss_rate(freqs, E, counts, pick, nh, h_even, h_odd, beta, parent_odd)
         else:
@@ -2228,8 +2256,9 @@ def bare_event_yields(freqs, einstein_a, channels, e_max_ev):
 #: bump when ``superh_loss_table`` or its stored format changes, so stored tables are rebuilt. 2: the {"H", "C2H2"}
 #: outcome tables (stored as h, c) replaced the one-H k; older code sharing a cache_dir keeps reading its own v1 files.
 #: 3 (2026-11-29): band-cut fields counted once at their edges (``fields.RadiationField.flux_on``), as the bases; 4
-#: (2026-11-30): the portable keys of ``_feed`` (the tables are unchanged)
-SUPERH_VERSION = 4
+#: (2026-11-30): the portable keys of ``_feed`` (the tables are unchanged); 5 (2026-12-13): the RF levels of the state in
+#: its cascades (``rf_levels``; unchanged without them)
+SUPERH_VERSION = 5
 
 #: Boschman+15 (arXiv 1504.08276) Table A.1: coronene's H-addition barriers [eV] above N_H0, on the neutral's step
 #: N_H0 + j -> N_H0 + j + 1 (from its closed-shell states, j even); the cation's are the same one H later (j odd), and
@@ -2344,7 +2373,7 @@ def _superh_outcomes(cm, kh, kc, e0_ev, chain):
 
 def superh_loss_table(freqs, einstein_a, nc, z, yield_, shape, sigma_scale, threshold_ev, levels, e0_ev, ds,
                       ionising_heat=False, electron_ev=None, uv_cross_section="li_draine", detach_ea=None, chain=False,
-                      c2h2_e0=None):
+                      c2h2_e0=None, rf_levels=()):
     """{"H": k[j - 1, n - 1, K_H_G0_GRID], "C2H2": k[j - 1, K_H_G0_GRID]} [s^-1]: the photon-driven losses of the
     super-hydrogenated states N_H0 + j, j = 1 ... ``levels``, of charge z under ``shape``: the events that remove n of its
     extra H (n = 1 ... j), and those that end in C2H2 loss (``c2h2_e0``, else 0). ``_superh_rates`` in the state's
@@ -2362,7 +2391,7 @@ def superh_loss_table(freqs, einstein_a, nc, z, yield_, shape, sigma_scale, thre
     f_ = np.asarray(freqs, dtype=float)
     e_max = _loss_ceiling(e_dep, h)
     while True:
-        cm, E, counts, beta = _loss_grid(f_, einstein_a, e_max)
+        cm, E, counts, beta = _loss_grid(f_, einstein_a, e_max, rf_levels)
         pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
         kh, kc = _superh_rates(f_, E, counts, pick, beta, levels, e0_ev, ds, c2h2_e0)
         Q = _superh_outcomes(cm, kh, kc, e0_ev, chain) if chain else None
@@ -2395,7 +2424,7 @@ def _superh_inputs(mol, z, shape, de_cm, e_max_cm, params):
     _check_superh(params)
     inp = _basis_inputs(mol, z, shape, de_cm, e_max_cm, params)
     keep = ("nc", "z", "yield_", "shape", "sigma_scale", "threshold_ev", "ionising_heat", "electron_ev", "uv_cross_section",
-            "detach_ea", "freqs", "einstein_a")
+            "detach_ea", "freqs", "einstein_a", "rf_levels")
     out = {k: inp[k] for k in keep if k in inp} | dict(levels=int(params.superh_levels), e0_ev=superh_e0(params, z),
                                                        ds=float(params.h_superh_ds))
     if params.superh_chemistry == "deep":
@@ -2420,17 +2449,18 @@ def _build_superh(inp):
     return superh_loss_table(**inp)
 
 
-def superh_event_yields(freqs, einstein_a, levels, e0_ev, ds, e_max_ev, chain=False, c2h2_e0=None):
+def superh_event_yields(freqs, einstein_a, levels, e0_ev, ds, e_max_ev, chain=False, c2h2_e0=None, rf_levels=()):
     """(loss-grid energies [cm^-1], [Q_j]): ``_superh_outcomes`` of N_H0 + j, j = 0 ... levels, after a deposit E
     (Q_j[n] n extra H lost, Q_j[j + 1] C2H2), for the deposits the tables do not hold (``Population._deposit_flows``)."""
     h = hashlib.sha1(b"superh-yields")
-    for v in (np.asarray(freqs, dtype=float), np.asarray(einstein_a, dtype=float), int(levels), float(e0_ev), float(ds),
-              float(e_max_ev), LOSS_DE_CM, bool(chain), () if c2h2_e0 is None else tuple(c2h2_e0)):
+    for v in ((np.asarray(freqs, dtype=float), np.asarray(einstein_a, dtype=float), int(levels), float(e0_ev), float(ds),
+               float(e_max_ev), LOSS_DE_CM, bool(chain), () if c2h2_e0 is None else tuple(c2h2_e0))
+              + ((tuple(rf_levels),) if rf_levels else ())):
         _feed(h, v)
     key = h.hexdigest()
     if key not in _YIELD_MEMO:
         f_ = np.asarray(freqs, dtype=float)
-        cl, E, counts, beta = _loss_grid(f_, einstein_a, e_max_ev)
+        cl, E, counts, beta = _loss_grid(f_, einstein_a, e_max_ev, rf_levels)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
         kh, kc = _superh_rates(f_, E, counts, pick, beta, levels, e0_ev, ds, c2h2_e0)
         _YIELD_MEMO[key] = (cl.energy_cm, _superh_outcomes(cl, kh, kc, e0_ev, chain))
@@ -2438,7 +2468,7 @@ def superh_event_yields(freqs, einstein_a, levels, e0_ev, ds, e_max_ev, chain=Fa
 
 
 def _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sigma_scale, recomb_ev, threshold_ev,
-                   ionising_heat, electron_ev, uv_cross_section="li_draine", detach_ea=None):
+                   ionising_heat, electron_ev, uv_cross_section="li_draine", detach_ea=None, rf_levels=()):
     """(h(e_dep), k_up, recombination power, CascadeModel, start, e_dep) of one state at G0 = 1, e_dep its
     ``deposit_grid``; the model and start are None when nothing is left to emit (every absorption ionises or
     detaches, and no recombination heats). The cascade reaches ``e_max_cm``, or 0.5 eV above the state's hardest
@@ -2452,7 +2482,7 @@ def _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sig
     if not np.any(h > 0.0) and recomb_power <= 0.0:
         return h, k_up, recomb_power, None, None, e_dep
     need = (max(float(e_dep[-1]), recomb_ev) + 0.5) * dos.CM_PER_EV
-    cm = energy_me.CascadeModel(freqs, einstein_a, e_max_cm if need <= e_max_cm else need, de_cm)
+    cm = energy_me.CascadeModel(freqs, einstein_a, e_max_cm if need <= e_max_cm else need, de_cm, electronic=rf_levels)
     # molecules placed on the cascade grid by the deposits (trapezoid over e_dep, split between the two
     # neighbouring bins) and the recombinations, then followed down once: the same photons as weighting
     # emission.cascade_photons by them, in O(modes x bins) instead of O(modes x bins^2)
@@ -2473,7 +2503,7 @@ def _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sig
 
 def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sigma_scale, recomb_ev=0.0,
                                 threshold_ev=0.0, ionising_heat=False, electron_ev=None, uv_cross_section="li_draine",
-                                detach_ea=None, **_):
+                                detach_ea=None, rf_levels=(), **_):
     """W[class, T bin]: how each mode class's IR power is spread over emission temperature (``band_conventions``)
     for the state of these ``_basis_inputs`` (N_H0; the dehydrogenated states take the same shares). The cascade
     of ``build_state_basis``, followed per bin; zeros when the state does not emit."""
@@ -2481,7 +2511,7 @@ def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, 
 
     _, _, _, cm, start, _ = _cascade_start(np.asarray(freqs, dtype=float), einstein_a, nc, z, yield_, shape, de_cm, e_max_cm,
                                            sigma_scale, recomb_ev, threshold_ev, ionising_heat, electron_ev, uv_cross_section,
-                                           detach_ea)
+                                           detach_ea, rf_levels)
     if cm is None:
         return np.zeros((bc.N_CLASSES, bc.T_MID.size))
     X = emission.emission_by_energy(cm, start)
@@ -2490,35 +2520,40 @@ def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, 
 
 def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_cm, h_even, sigma_scale, recomb_ev=0.0,
                       ladder=(), h_odd=(3.16, 10.0), h2=(4.58, 40.0), threshold_ev=0.0, ionising_heat=False,
-                      electron_ev=None, uv_cross_section="li_draine", extras=(), detach_ea=None, parent_odd=False):
+                      electron_ev=None, uv_cross_section="li_draine", extras=(), detach_ea=None, parent_odd=False,
+                      rf_levels=()):
     """``StateBasis`` of one charge state (module docstring); top-level, so it runs in worker processes.
 
     ``recomb_ev`` is the energy each recombination (attachment) into this state
     deposits; the heating rate is this state's own k_up (steady state).
+    ``rf_levels``: the state's recurrent-fluorescence levels, in every cascade (emission, ladder, loss tables); the
+    power they radiate is ``rf_power`` (``ladder_rf_power``), outside ``emitted``.
     """
     h, k_up, recomb_power, cm, start, e_dep = _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm,
                                                              sigma_scale, recomb_ev, threshold_ev, ionising_heat,
-                                                             electron_ev, uv_cross_section, detach_ea)
+                                                             electron_ev, uv_cross_section, detach_ea, rf_levels)
     if cm is None:                                     # every absorption ionises or detaches: nothing to emit
         return StateBasis(np.asarray(freqs, dtype=float), np.zeros(len(freqs)), k_up,
                           np.zeros(K_H_G0_GRID.size), 0.0)
-    emitted = freqs * emission.emission_by_energy(cm, start).sum(axis=1)
+    emitted, rf_power = _ir_and_rf(cm, start)
     # the dehydrogenated states of the ladder, heated by the same deposits (sigma and yield do not depend on N_H
     # here), each on its own modes (``PAHSpecies.stripped``), on the same cascade grid
-    l_freqs, l_emitted = [], []
+    l_freqs, l_emitted, l_rf = [], [], []
     for f_, a_, _, _ in ladder[1:]:
-        cm_k = energy_me.CascadeModel(f_, a_, (cm.n - 1) * cm.de_cm, de_cm)
+        cm_k = energy_me.CascadeModel(f_, a_, (cm.n - 1) * cm.de_cm, de_cm, electronic=rf_levels)
         l_freqs.append(np.asarray(f_, dtype=float))
-        l_emitted.append(l_freqs[-1] * emission.emission_by_energy(cm_k, start).sum(axis=1))
+        e_k, r_k = _ir_and_rf(cm_k, start)
+        l_emitted.append(e_k)
+        l_rf.append(r_k)
     if not np.any(h > 0.0):           # no photon deposits (X-rays only: every absorption ionises): no photon-driven loss
         return StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, np.zeros(K_H_G0_GRID.size), 0.0,
                           float(recomb_power), np.zeros((4, K_H_G0_GRID.size)), np.zeros((4, K_H_G0_GRID.size)),
-                          tuple(l_freqs), tuple(l_emitted))
+                          tuple(l_freqs), tuple(l_emitted), rf_power=rf_power, ladder_rf_power=tuple(l_rf))
     # the state's loss grid serves its k_h and the first ladder step (the same modes); its ceiling rises until the
     # multiphoton cascade converges (LOSS_OVERFLOW_TOL), and the ladder starts from it
     e_loss = _loss_ceiling(e_dep, h)
     while True:
-        cl, E, counts, beta = _loss_grid(freqs, einstein_a, e_loss)
+        cl, E, counts, beta = _loss_grid(freqs, einstein_a, e_loss, rf_levels)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
         # k_h (``intact_fractions(method="single")``) takes the even-H values with degeneracy N_H for any N_H;
         # ladder[0] the odd-H ones for odd N_H, so it shares this rate only for even N_H
@@ -2538,17 +2573,25 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
                     k if (nh + int(parent_odd)) % 2 == 0
                     else _h_loss_rate(freqs, E, counts, pick, nh, h_even, h_odd, beta, parent_odd))
         lh[i], lh2[i], kx = _loss_tables(f_, a_, n_, ok_, h, h_even, h_odd, h2, grid, e_dep, e_loss,
-                                         extras[i] if extras else (), parent_odd=parent_odd, nodes=g0_nodes(shape))
+                                         extras[i] if extras else (), parent_odd=parent_odd, nodes=g0_nodes(shape),
+                                         rf_levels=rf_levels)
         for c, v in kx.items():
             lx[c][i] = v
     out = StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, k_h,
                      float(np.trapezoid(h * e_dep * dos.CM_PER_EV, e_dep)), float(recomb_power), lh, lh2,
-                     tuple(l_freqs), tuple(l_emitted), lx["C2H2"], lx["Hp"])
+                     tuple(l_freqs), tuple(l_emitted), lx["C2H2"], lx["Hp"], rf_power, tuple(l_rf))
     if not (np.isfinite(out.emitted).all() and np.isfinite(out.k_h).all()
             and all(np.isfinite(e).all() for e in out.ladder_emitted)
             and np.isfinite([out.k_up, out.absorbed]).all()):
         raise ValueError(f"basis of N_C {nc}, Z {z} is not finite")
     return out
+
+
+def _ir_and_rf(cm, start):
+    """(IR power per mode, RF power) [cm^-1 s^-1] of the molecules ``start`` places on the bins of ``cm``, cascading down
+    (``emission.emission_by_energy``): the RF levels' rows (if any) after the IR modes."""
+    X = emission.emission_by_energy(cm, start, with_rf=True).sum(axis=1)
+    return cm.freqs_cm[:cm.n_ir] * X[:cm.n_ir], float(cm.freqs_cm[cm.n_ir:] @ X[cm.n_ir:])
 
 
 #: how far a quantity bounded by construction may stray past its bound by round-off before it is an error (``_round_off``)
@@ -2596,7 +2639,7 @@ def _emission_many(model, starts):
     return X
 
 
-def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weights=None, parent_odd=False):
+def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weights=None, parent_odd=False, rf_levels=()):
     """What one deposit of each of ``energies_ev`` does to a state, per molecule placed there: for each member of its
     hydrogenation ladder (``_basis_inputs``' ``ladder``: N_H0, N_H0-1, ..., with ``extras``' channels), (IR power per mode
     [cm^-1 per deposit], P(H loss), P(H2 loss), P(C2H2 loss), P(proton emission)), as [[(emitted, p_h, p_h2, p_c2h2, p_hp)
@@ -2607,7 +2650,8 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
     The emission follows the cascade of ``build_state_basis`` (``_emission_many``, sinks not taken out), every deposit
     split between its two neighbouring bins; the losses are the single-event yields of the loss cascade
     (``CascadeModel.photon_yields``, the same RRKM rates as the basis's ``_loss_tables``): field-independent, for
-    deposits the bases do not hold (``Population._deposit_flows``)."""
+    deposits the bases do not hold (``Population._deposit_flows``). ``rf_levels``: the state's recurrent-fluorescence
+    levels, in both cascades (the IR power then falls short of the deposit by what they radiate)."""
     energies_ev = np.asarray(energies_ev, dtype=float)
     W = None if weights is None else np.asarray(weights, dtype=float)
     if W is not None:
@@ -2616,7 +2660,8 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
     top = float(energies_ev.max())
     for m, (f_, a_, n_, h2_ok) in enumerate(ladder):
         f_ = np.asarray(f_, dtype=float)
-        cm = energy_me.CascadeModel(f_, a_, (top + 0.5) * dos.CM_PER_EV, de_cm)   # every deposit's upper bin inside
+        cm = energy_me.CascadeModel(f_, a_, (top + 0.5) * dos.CM_PER_EV, de_cm,   # every deposit's upper bin inside
+                                    electronic=rf_levels)
         x = energies_ev * dos.CM_PER_EV / cm.de_cm
         i0 = np.floor(x).astype(int)
         starts = np.zeros((energies_ev.size, cm.n))
@@ -2624,7 +2669,7 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
         starts[np.arange(energies_ev.size), i0 + 1] += x - i0
         emitted = f_[None, :] * _emission_many(cm, starts if W is None else W @ starts)
         e_cl, Y = _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, max(LOSS_E_MAX_EV, top + 5.0),
-                                       extras[m] if extras else (), parent_odd)
+                                       extras[m] if extras else (), parent_odd, rf_levels)
         tol = max(ROUND_OFF, RECURSION_ULPS * np.finfo(float).eps * e_cl.size)   # the yields' recursion up e_cl
         p = {c: _round_off(np.interp(energies_ev * dos.CM_PER_EV, e_cl, y), 0.0, 1.0, f"P({c}) per deposit", tol)
              for c, y in Y.items()}
@@ -2642,17 +2687,17 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
 _YIELD_MEMO = {}
 
 
-def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(), parent_odd=False):
+def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(), parent_odd=False, rf_levels=()):
     """(loss-grid energies [cm^-1], {"H": P(E), "H2": P(E), and those of ``extra``}): the single-event loss yields of one
     ladder member (``CascadeModel.photon_yields`` with the RRKM rates of the basis's ``_loss_tables``) on its loss grid to
     ``e_max_ev``."""
     h = hashlib.sha1()
     for v in (f_, np.asarray(a_, dtype=float), n_, h2_ok, tuple(h_even), tuple(h_odd), tuple(h2), float(e_max_ev),
-              tuple(extra), LOSS_DE_CM) + ((True,) if parent_odd else ()):
+              tuple(extra), LOSS_DE_CM) + ((True,) if parent_odd else ()) + ((tuple(rf_levels),) if rf_levels else ()):
         _feed(h, v)
     key = h.hexdigest()
     if key not in _YIELD_MEMO:
-        cl, E, counts, beta = _loss_grid(f_, a_, e_max_ev)
+        cl, E, counts, beta = _loss_grid(f_, a_, e_max_ev, rf_levels)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
         ch = {"H": _h_loss_rate(f_, E, counts, pick, n_, h_even, h_odd, beta, parent_odd)}
         if h2_ok:
@@ -2665,8 +2710,9 @@ def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(
 
 #: bump when deposit_response changes, so stored responses are rebuilt (4: the channels of ``loss_extras``; 6,
 #: 2026-11-30: the portable keys of ``_feed``; the shifted states' "ion" sets also hold the deposits of their exact
-#: shifted yield, ``_shifted_yield``)
-RESPONSE_VERSION = 6
+#: shifted yield, ``_shifted_yield``; 7, 2026-12-13: the RF levels of the state in its cascades, ``rf_levels``,
+#: unchanged without them)
+RESPONSE_VERSION = 7
 #: kinetic energies [eV] above IP at which a capture's deposit is held ("rec"): the captured electron brings its own
 #: (``capture_energy``, ~kT-2kT), split between the two nodes about it keeping its mean (pahchem audit M2; until
 #: 2026-11-05 a capture deposited the IP alone, while the recombination cooling took the kinetic energy from the gas)
@@ -2680,18 +2726,26 @@ RESPONSE_SETS = ("rec", "aug")
 
 
 def _response_inputs(mol, z, de_cm, e_max_cm, params, which):
-    """(ladder, de_cm, h_even, h_odd, h2, extras, energies[, weights[, parent_odd]]) of ``deposit_response`` for set
-    ``which`` of state z: an odd-N_H0 parent appends (weights, True), so the other keys stay as they were."""
+    """(ladder, de_cm, h_even, h_odd, h2, extras, energies[, weights[, parent_odd[, rf_levels]]]) of ``deposit_response``
+    for set ``which`` of state z: an odd-N_H0 parent appends (weights, True), RF levels (``rf_levels``) append
+    (weights, parent_odd, levels), so the other keys stay as they were."""
     inp = _basis_inputs(mol, z, ("draine",), de_cm, e_max_cm, params)
     head = (inp["ladder"], de_cm, tuple(params.h_even), tuple(params.h_odd), tuple(params.h2), inp["extras"])
     odd = (True,) if inp.get("parent_odd") else ()
+    levels = inp.get("rf_levels", ())
+
+    def tail(weights):
+        if levels:
+            return (weights, bool(odd), levels)
+        return (weights,) + odd if (odd or weights is not None) else ()
+
     if which == "rec":
         ip = float(state_threshold(mol, z)) if z < max(mol.charges) else 0.0
-        return head + (tuple(ip + REC_KE_NODES_EV),) + ((None,) + odd if odd else ())
+        return head + (tuple(ip + REC_KE_NODES_EV),) + tail(None)
     if which == "aug":
-        return head + (tuple(K_AUGER_EXCITATION_EV + HEAT_NODES_EV),) + ((None,) + odd if odd else ())
+        return head + (tuple(K_AUGER_EXCITATION_EV + HEAT_NODES_EV),) + tail(None)
     if which == "heat":
-        return head + (tuple(HEAT_NODES_EV),) + ((None,) + odd if odd else ())
+        return head + (tuple(HEAT_NODES_EV),) + tail(None)
     if len(which) == 2:                            # ("ion", shape): the intact states' products
         rows = ionisation_products(mol, z, params, which[1])
     else:                                          # ("ion", shape, shift, ref_shift): the single step out of z - 1 at them
@@ -2701,7 +2755,7 @@ def _response_inputs(mol, z, de_cm, e_max_cm, params, which):
     at = np.cumsum([0] + [e.size for _, _, e, _ in rows])
     for r, (_, _, _, w) in enumerate(rows):
         W[r, at[r]:at[r + 1]] = w
-    return head + (energies, W) + odd
+    return head + (energies,) + tail(W)
 
 
 def _response_rows(inp):
@@ -2741,6 +2795,19 @@ def _build_shares(inp):
     return emission_temperature_shares(**inp)
 
 
+_NO_RF_WARNED = []
+
+
+def _warn_no_rf():
+    """Warn once per process that ``recurrent_fluorescence`` asks for RF while no state of the library has a level."""
+    if not _NO_RF_WARNED:
+        import warnings
+
+        warnings.warn("no RF levels in the population; RF is off here (Params.rf_levels names no library molecule)",
+                      stacklevel=3)
+        _NO_RF_WARNED.append(True)
+
+
 class Population:
     """Band fluxes, charge and intact fractions of a library at an environment (module docstring).
 
@@ -2766,6 +2833,8 @@ class Population:
             raise ValueError(f"anion_h_addition must be 'as_neutral' or 'none', not {params.anion_h_addition!r}")
         if not (isinstance(params.superh_levels, int) and params.superh_levels >= 0):
             raise ValueError(f"superh_levels must be an integer >= 0, not {params.superh_levels!r}")
+        if params.recurrent_fluorescence and not any(rf_levels(m, z, params) for m in given for z in m.charges):
+            _warn_no_rf()
         if params.de_cm != Params.de_cm or params.e_max_ev != Params.e_max_ev:
             raise ValueError(f"Params.de_cm ({params.de_cm:g}) and e_max_ev ({params.e_max_ev:g}) set BaselineModel's grid "
                              f"only: a Population's cascades take its constructor's de_cm and e_max_ev, its loss cascades "
@@ -2868,7 +2937,9 @@ class Population:
                           d["ladder_h"] if "ladder_h" in d else None, d["ladder_h2"] if "ladder_h2" in d else None,
                           tuple(d[f"ladder_freqs_{k}"] for k in range(1, n_l + 1)),
                           tuple(d[f"ladder_emitted_{k}"] for k in range(1, n_l + 1)),
-                          d["ladder_c2h2"] if "ladder_c2h2" in d else None, d["ladder_hp"] if "ladder_hp" in d else None)
+                          d["ladder_c2h2"] if "ladder_c2h2" in d else None, d["ladder_hp"] if "ladder_hp" in d else None,
+                          float(d["rf_power"]) if "rf_power" in d else 0.0,
+                          tuple(float(v) for v in d["ladder_rf_power"]) if "ladder_rf_power" in d else ())
 
     def _stored(self, inp):
         """(key, stored basis or None) of ``inp``: on disk, or without ``cache_dir`` this process's (``_BASIS_MEMO``).
@@ -2892,6 +2963,7 @@ class Population:
                      ladder_h2=b.ladder_h2 if b.ladder_h2 is not None else np.zeros((4, K_H_G0_GRID.size)),
                      ladder_c2h2=b.ladder_c2h2 if b.ladder_c2h2 is not None else np.zeros((4, K_H_G0_GRID.size)),
                      ladder_hp=b.ladder_hp if b.ladder_hp is not None else np.zeros((4, K_H_G0_GRID.size)),
+                     rf_power=b.rf_power, ladder_rf_power=np.array(b.ladder_rf_power, dtype=float),
                      **{f"ladder_freqs_{k + 1}": f_ for k, f_ in enumerate(b.ladder_freqs)},
                      **{f"ladder_emitted_{k + 1}": e for k, e in enumerate(b.ladder_emitted)})
             os.replace(tmp, self.cache_dir / f"{key}.npz")
@@ -4917,7 +4989,7 @@ class Population:
                 sp = mol.species[z]
                 c2 = tuple(superh_c2h2_e0(nh0, K, z)) if p.superh_carbon_loss == "murga22" else None
                 e_cl, Q = superh_event_yields(sp.freqs_cm, _einstein_a(sp, p), K, superh_e0(p, z), p.h_superh_ds, top,
-                                              p.superh_chemistry == "deep", c2)
+                                              p.superh_chemistry == "deep", c2, rf_levels(mol, z, p))
                 energies, W = self._flow_energies(mol, z, which)
                 for j in range(1, K + 1):
                     for row in range(1, j + 2):                    # n = 1 ... j extra H lost, then C2H2

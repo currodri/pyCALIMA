@@ -148,7 +148,7 @@ def test_band_conventions_conserve_the_emitted_energy(name):
     for z in mol.charges:
         b = pop.basis(mol, z, population.field_shape(env))
         absorbed = env.g0 * (b.absorbed + b.recombination)
-        assert pop.state_band_fluxes(mol, z, env)[0] == pytest.approx(absorbed, rel=0.01)
+        assert pop.state_band_fluxes(mol, z, env)[0] + env.g0 * b.rf_power == pytest.approx(absorbed, rel=0.01)
 
 
 def test_emission_temperature_shares_are_normalised_and_order_the_classes():

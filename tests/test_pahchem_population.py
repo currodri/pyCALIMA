@@ -158,7 +158,7 @@ def test_emitted_band_energy_equals_absorbed_heating():
     for z in mol.charges:
         b = pop.basis(mol, z, population.field_shape(env))
         absorbed = env.g0 * (b.absorbed + b.recombination)                  # photons plus recombination heating
-        assert pop.state_band_fluxes(mol, z, env)[0] == pytest.approx(absorbed, rel=0.01)
+        assert pop.state_band_fluxes(mol, z, env)[0] + env.g0 * b.rf_power == pytest.approx(absorbed, rel=0.01)
 
 
 def test_recombination_heating_deposits_the_threshold_at_the_ionisation_rate():
@@ -175,7 +175,7 @@ def test_recombination_heating_deposits_the_threshold_at_the_ionisation_rate():
     library = population.Population([mol], {"all": (1.0, 1e4)}, params=Params(charge_ladder="library"))
     assert library.basis(mol, 1, shape).recombination == 0.0                # the top of the chain
     assert off.basis(mol, 0, shape).recombination == 0.0
-    assert b0.emitted.sum() == pytest.approx(b0.absorbed + b0.recombination, rel=0.01)
+    assert b0.emitted.sum() + b0.rf_power == pytest.approx(b0.absorbed + b0.recombination, rel=0.01)
     assert b0.emitted.sum() > 1.2 * off.basis(mol, 0, shape).emitted.sum()  # neutrals: tens of per cent more power
 
 
@@ -2102,7 +2102,7 @@ def test_highly_charged_states_ionise_only_above_their_threshold_and_conserve_en
     grid = population.deposit_grid(population._unit_field(shape), sigma, y)
     assert grid[-1] >= th > population.E_DEP[-1]
     b = pop.basis(mol, z, shape)
-    assert b.emitted.sum() == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
+    assert b.emitted.sum() + b.rf_power == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
 
 
 def test_multiphoton_loss_ceiling_rises_until_converged():

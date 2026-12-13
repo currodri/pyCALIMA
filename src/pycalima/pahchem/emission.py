@@ -54,18 +54,20 @@ def cascade_photons(model, channel_rates=None) -> np.ndarray:
     return N
 
 
-def emission_by_energy(model, start) -> np.ndarray:
+def emission_by_energy(model, start, with_rf=False) -> np.ndarray:
     """X[i, j]: photons emitted in IR mode i while at bin j, for ``start`` molecules placed over the bins.
 
     The arrivals in each bin are followed down the cascade of ``model`` (a
     CascadeModel without sinks), split jumps included, so sum_j X[:, j] equals
     ``cascade_photons`` weighted by ``start``. Recurrent-fluorescence levels,
-    if any, carry their share of the down-jumps but are not returned.
+    if any, carry their share of the down-jumps; their rows (after the IR
+    modes, as ``model.freqs_cm``) are returned only ``with_rf``.
     """
     A = np.array(start, dtype=float)
+    rows = model.freqs_cm.size if with_rf else model.n_ir
     if energy_me.HAVE_NUMBA:
-        return energy_me._cascade_down_numba(model.k_modes, model._lo, model._hi, model._w, A[None, :], model.n_ir, True)[0]
-    X = np.zeros((model.n_ir, model.n))
+        return energy_me._cascade_down_numba(model.k_modes, model._lo, model._hi, model._w, A[None, :], rows, True)[0]
+    X = np.zeros((rows, model.n))
     for j in range(model.n - 1, 0, -1):
         if A[j] <= 0.0:
             continue
@@ -75,7 +77,7 @@ def emission_by_energy(model, start) -> np.ndarray:
         denom = km.sum() - to_self.sum()
         if denom <= 0.0:
             continue                                   # cannot emit: the cascade ends here
-        X[:, j] = A[j] * km[:model.n_ir] / denom
+        X[:, j] = A[j] * km[:rows] / denom
         np.add.at(A, lo, np.where(lo < j, (1.0 - w) * km, 0.0) * A[j] / denom)
         np.add.at(A, hi, np.where(hi < j, w * km, 0.0) * A[j] / denom)
     return X
