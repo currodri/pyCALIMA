@@ -5,7 +5,8 @@ hydrogenation follow from the local conditions through pahchem's physics. Only
 the molecules' abundances are fitted. In outline:
 
 - **Library** (``library_v400``, PAHdb v4.00: every pure C/H skeleton with a
-  neutral and a cation, charges -1 ... +3; ``library_m20``, the Maragkoudakis+20 sample of PAHdb v3.20, for
+  neutral and a cation, charges -1 ... +3, after a data QC that drops
+  ``V400_QC_DROPPED``; ``library_m20``, the Maragkoudakis+20 sample of PAHdb v3.20, for
   comparison). A molecule's thresholds are the DFT total-energy differences
   of its charge states (TOTAL_E, adiabatic; grade C), where both states share
   one functional and basis; the others take a fit a + b / sqrt(N_C) to the
@@ -123,6 +124,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import logging
 import os
 import re
 from dataclasses import dataclass, field, replace
@@ -343,7 +345,47 @@ def library_m20(path=None, min_nc=0, all_anions=False):
     return out
 
 
-def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cache_dir=None):
+#: PAHdb data QC (``qc_reason``, ``library_v400(qc="drop")``). Rule 1: no mode above QC_MAX_FREQ_CM (the highest C-H
+#: stretch of the library is 3166 cm^-1). Rule 2 (the user's decision of 2026-12-13): the most intense mode above
+#: QC_GIANT_KM_MOL (2.7x the 99th percentile of the library states' strongest bands, 7440 km/mol; median 502) carrying more
+#: than QC_GIANT_SHARE of the state's thermal IR power at QC_SHARE_T_K: one mode that would carry most of the cascade's
+#: energy, 30-1500x the median, the signature of a B3LYP artefact
+QC_MAX_FREQ_CM = 3300.0
+QC_GIANT_KM_MOL, QC_GIANT_SHARE, QC_SHARE_T_K = 2.0e4, 0.5, 1000.0
+
+#: the PAHdb v4.00 records ``library_v400`` drops by ``qc_reason`` (default selection and include_superh alike):
+#: {UID: reason}, as diagnostics/pahchem/check_pahdb_qc.py writes it
+V400_QC_DROPPED = {
+    562: "C82H24 (561)+: 47687 km/mol at 1709 cm^-1, 86 % of the 1000 K IR power",
+    566: "C98H28 (565)+: mode at 3938 cm^-1 above 3300 cm^-1",
+    4434: "C98H28 (565)++: mode at 4440 cm^-1 above 3300 cm^-1",
+    6294: "C48H26 (3912)++: 22593 km/mol at 1754 cm^-1, 78 % of the 1000 K IR power",
+    6536: "C84H24 (6512)+: 767221 km/mol at 1747 cm^-1, 91 % of the 1000 K IR power",
+    7388: "C116H32 (7389)-: 304495 km/mol at 1665 cm^-1, 87 % of the 1000 K IR power",
+    9398: "C94H26 (9408)+: 23682 km/mol at 1632 cm^-1, 51 % of the 1000 K IR power",
+    9470: "C94H26 (9481)+: 23849 km/mol at 1643 cm^-1, 55 % of the 1000 K IR power",
+    9649: "C94H26 (563)+: 295437 km/mol at 1796 cm^-1, 91 % of the 1000 K IR power",
+    10180: "C60H20 (10190)+: 355549 km/mol at 1758 cm^-1, 91 % of the 1000 K IR power",
+}
+
+
+def qc_reason(record):
+    """Why the PAHdb record (``ames_suite.read_xml``) fails the data QC (QC_MAX_FREQ_CM, QC_GIANT_KM_MOL), or None."""
+    f = np.asarray(record["freqs_cm"], dtype=float)
+    intensity = np.asarray(record["intensity"], dtype=float)
+    if f.max() >= QC_MAX_FREQ_CM:
+        return f"mode at {f.max():.0f} cm^-1 above {QC_MAX_FREQ_CM:.0f} cm^-1"
+    i = int(np.argmax(intensity))
+    if intensity[i] > QC_GIANT_KM_MOL:
+        x = np.minimum(f / (dos.KB_CM * QC_SHARE_T_K), 700.0)
+        power = intensity * f**3 / np.expm1(x)                  # A h nu n(T), A ~ nu^2 I
+        share = power[i] / power.sum()
+        if share > QC_GIANT_SHARE:
+            return f"{intensity[i]:.0f} km/mol at {f[i]:.0f} cm^-1, {100 * share:.0f} % of the 1000 K IR power"
+    return None
+
+
+def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cache_dir=None, qc="drop"):
     """[Molecule] of PAHdb v4.00: every pure C/H skeleton with a neutral and a cation.
 
     - **Grouping.** Charge states are grouped by ``ames_suite.bond_graph_hash``
@@ -373,6 +415,19 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
     - **Bare skeletons** (``Molecule.bare``): PAHdb's N_H = 0 entries with the
       molecule's carbon framework (``carbon_graph``), by charge: 204 of v4.00's
       3107 H-bearing neutrals have one (N_C 14-34, 54, 66, 96).
+    - **Data QC** (``qc="drop"``, the default since 2026-12; ``"off"``: as
+      before). A record failing ``qc_reason`` is dropped from its group before
+      the ladder is built, so a failed neutral or cation removes the molecule
+      (and its stand-ins), a failed dication ends the ladder at +1, and a
+      failed anion starts it at 0. The threshold fits are made before the QC,
+      as the total energies are not in question. v4.00 loses ``V400_QC_DROPPED``:
+      rule 1, C98H28 (565)+ and ++ (3938 and 4440 cm^-1 modes carrying 51 and
+      57 % of a 10 eV cascade's energy); rule 2, the cations of C84H24 (6512),
+      C60H20 (10190), C94H26 (563), C82H24 (561), C94H26 (9481) and (9408)
+      (each molecule goes), the anion of C116H32 (7389) and the dication of
+      C48H26 (3912). Not caught, and kept: C216H36 (615)++ (88846 km/mol at
+      1007 cm^-1, no single mode dominating) and C52H18 (10470), whose 35733
+      km/mol at 92 cm^-1 lies below every IR window but is suspicious.
 
     ``records`` defaults to ``ames_suite.xml_index`` of the v4.00 dataset
     (cached in ``cache_dir``).
@@ -401,6 +456,16 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
             if z in g and z + 1 in g and level(g[z]) == level(g[z + 1]) and g[z]["basis"] != "?":
                 steps.setdefault(z, []).append((g[z]["nc"], (g[z + 1]["total_e"] - g[z]["total_e"]) * HARTREE_EV))
     coef = {z: np.polyfit(np.array(v)[:, 0] ** -0.5, np.array(v)[:, 1], 1) for z, v in steps.items() if len(v) > 10}
+    if qc not in ("drop", "off"):
+        raise ValueError(f"qc must be 'drop' or 'off', not {qc!r}")
+    if qc == "drop":                                     # after the fits: the total energies are not in question
+        dropped = {}
+        for g in groups.values():
+            for z in [z for z in g if qc_reason(g[z])]:
+                dropped[g[z]["uid"]] = qc_reason(g[z])
+                del g[z]
+        if dropped:
+            logging.getLogger(__name__).info("library_v400: %d records fail the data QC (V400_QC_DROPPED)", len(dropped))
     out = []
     for g in groups.values():
         if 0 not in g or 1 not in g:

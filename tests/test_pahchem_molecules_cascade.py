@@ -181,3 +181,43 @@ def test_population_rejects_baseline_grid_fields():
     for over in ({"de_cm": 600.0}, {"e_max_ev": 30.0}):
         with pytest.raises(ValueError, match="BaselineModel"):
             population.Population([mol], {"all": (1.0, 1e4)}, params=Params(**over))
+
+
+# -- B: PAHdb data QC ---------------------------------------------------------------------------------------------------
+def test_v400_states_pass_the_qc():
+    """No state of the QC'd library has a mode at or above QC_MAX_FREQ_CM, nor a giant mode carrying most of its 1000 K
+    IR power; the stand-ins copy computed states, so they pass too."""
+    from pycalima.pahchem import cooling
+
+    for sup in (False, True):
+        for m in _v400(include_superh=sup):
+            for sp in m.species.values():
+                f, a = np.asarray(sp.freqs_cm), np.asarray(sp.einstein_a)
+                assert f.max() < population.QC_MAX_FREQ_CM
+                intensity = a / (1.2512e-7 * f**2)
+                p = f * cooling.thermal_mode_rates(f, a, population.QC_SHARE_T_K)
+                i = np.argmax(intensity)
+                assert not (intensity[i] > population.QC_GIANT_KM_MOL and p[i] / p.sum() > population.QC_GIANT_SHARE)
+
+
+def test_qc_rule_reproduces_the_drop_list():
+    """The records the rule drops from the QC-off library (both selections) are V400_QC_DROPPED; qc="off" restores them,
+    and "drop" removes exactly the molecules whose neutral or cation failed, truncating the others' ladders."""
+    by_uid = {r["uid"]: r for r in _records()}
+    seen = set()
+    for sup in (False, True):
+        off = _v400(include_superh=sup, qc="off")
+        for m in off:
+            seen |= {u for u in m.uids.values() if population.qc_reason(by_uid[u])}
+        on = {m.name: m for m in _v400(include_superh=sup)}
+        for m in off:
+            bad = {z for z, u in m.uids.items() if u in population.V400_QC_DROPPED}
+            if bad & {0, 1}:
+                assert m.name not in on
+            elif bad:
+                kept = on[m.name]
+                assert not bad & set(kept.uids) and set(kept.uids) < set(m.uids)
+            else:
+                assert on[m.name].uids == m.uids
+    assert seen == set(population.V400_QC_DROPPED)
+    assert len(_v400(qc="off")) - len(_v400()) == 7                    # C98H28 (565) and six giant-mode cations
