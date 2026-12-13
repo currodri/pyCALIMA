@@ -15,6 +15,11 @@ import numpy as np
 
 _EINSTEIN_A_PER_KM_MOL = 1.2512e-7  # A [s^-1] = this x nu^2 [cm^-2] x I [km/mol]
 _STATES_NAME = re.compile(r"^C(\d+)(?:H(\d+))?_(-?\d+)$")
+#: the C-H stretch window [cm^-1], half-open [lo, hi): the modes ``PAHSpecies.stripped`` removes per missing H and the
+#: ones ``baseline.scaled_einstein_a`` scales by ``Params.stretch_scale``, one window for both (until 2026-12 stripped
+#: used 2900-3200 and the scale a closed 2600-3200). PAHdb v4.00's aromatic C-H stretches lie at 2933-3166 cm^-1 (anions
+#: lowest); 2600 also takes in the aliphatic CH2/CH3 stretches (2700-3000) of the super-hydrogenated species
+CH_STRETCH_CM = (2600.0, 3200.0)
 
 
 @dataclass(frozen=True, eq=False)
@@ -62,9 +67,9 @@ class PAHSpecies:
     def stripped(self, nh: int) -> "PAHSpecies":
         """An approximate mode set for the same skeleton with ``nh`` H atoms.
 
-        Removes, per missing H, one C-H stretch (2900-3200 cm^-1), in-plane
-        bend (1050-1350) and out-of-plane bend (700-950), the least intense
-        first (among equally intense ones, such as a symmetric molecule's
+        Removes, per missing H, one C-H stretch (``CH_STRETCH_CM``, 2600-3200),
+        in-plane bend (1050-1350) and out-of-plane bend (700-950), the least
+        intense first (among equally intense ones, such as a symmetric molecule's
         IR-inactive modes, the first in mode order: a stable sort, the same
         on every machine; until 2026-11-30 NumPy's default sort broke those
         ties by its CPU's SIMD kernel, and the laptop and megatron dropped
@@ -75,18 +80,24 @@ class PAHSpecies:
         carry nearly all of a window's intensity (95 % of the coronene C-H
         stretch in 2 of 12 modes), so removing the most intense modes, as
         before 2026-10-20, took about half the IR cooling away with the first
-        H (pahchem-audit, C1).
+        H. Until 2026-12 the stretch window was 2900-3200; every intact PAHdb
+        v4.00 library state has its N_H stretches in both, so only the
+        aliphatic stretches of super-hydrogenated species (2700-2900) moved.
 
         This keeps 3N-6 modes but not the skeleton's softening on
         dehydrogenation: against the PAHdb C54 modes, ln rho(E) is 6-8 lower at
         5-20 eV, while d ln rho/dE (which sets k(E)) is closer to C54 than the
         parent's is. A placeholder until DFT modes of each state exist
-        (pahchem-data-requests, T1).
+        (docs/physics/pah-photophysics/open-questions.md).
 
         Against the few dehydrogenated species PAHdb has, the thermal IR power
         (300 / 800 / 1500 K) is right for a few H lost: C96H23 0.98 / 1.00 /
         1.02, C96H22 0.86 / 0.91 / 0.99, C54H17+ 0.46 / 1.00 / 1.09 of PAHdb's
-        (the population strips at most 3 H). It is not for a bare skeleton:
+        (the population strips at most 3 H), as Bauschlicher & Ricca (2013)
+        find for one or two H lost. It is not for dications (C96H23++ 2.6 /
+        2.5 / 2.4, C96H22++ 0.41 / 0.42 / 0.43): rescaling the parent's modes
+        misses the bands a dehydrogenated state gains, the 5.1 um C-C band
+        and the accidental cation bands among them. Nor for a bare skeleton:
         C54 0.14 / 0.18 / 0.18, C24 0.08 / 0.09 / 0.10, because PAHdb's bare
         skeletons carry C-C bands (C54: 5x the parent's 1350-1700 cm^-1) that
         no rescaling of the parent's modes gives. For N_H = 0 pass the PAHdb
@@ -100,7 +111,7 @@ class PAHSpecies:
         f = np.asarray(self.freqs_cm, dtype=float)
         A = np.ones_like(f) if self.einstein_a is None else np.asarray(self.einstein_a, dtype=float).copy()
         keep = np.ones(f.size, bool)
-        for lo, hi in ((2900.0, 3200.0), (1050.0, 1350.0), (700.0, 950.0)):
+        for lo, hi in (CH_STRETCH_CM, (1050.0, 1350.0), (700.0, 950.0)):
             window = (f >= lo) & (f < hi)
             cand = np.nonzero(keep & window)[0]
             if cand.size < n:
@@ -123,11 +134,15 @@ class PAHSpecies:
 
         The FREQUENCY column is used as written: PAHdb stores frequencies
         already scaled, and the SCALE column only records the factor applied
-        (coronene's duo C-H out-of-plane bend is 861.4 cm^-1 there, the
-        matrix-isolation band 857). The legacy ``pah_mol_data.load_pah_modes``
-        multiplies by SCALE again, which puts every mode 2.1 % low (C-H
-        stretches 4.0 %); it is not used here. Einstein A = 1.2512e-7 nu^2 I
-        [s^-1] for nu in cm^-1 and I in km/mol.
+        (coronene's duo C-H out-of-plane bend is 861.4 cm^-1 there, against
+        the 857 of PAHdb's experimental, matrix-isolation, spectrum). The
+        legacy ``pah_mol_data.load_pah_modes`` multiplies by SCALE again, which
+        puts every mode 2.1 % low (C-H stretches 4.0 %); it is not used here.
+        The v4.00 XML's SCALE attribute is 0.9794 (most modes), 0.9691 and
+        0.9597 (C-H stretches): Bauschlicher+18 Table 2's B3LYP/6-31G* factors
+        (Ricca+25 section 2.1 prints 0.964 / 0.979 / 0.975, which the data do
+        not carry; docs/physics/pah-photophysics/open-questions.md). Einstein
+        A = 1.2512e-7 nu^2 I [s^-1] for nu in cm^-1 and I in km/mol.
         """
         path = Path(path)
         m = _STATES_NAME.match(path.stem)

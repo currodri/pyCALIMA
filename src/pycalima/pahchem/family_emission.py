@@ -109,7 +109,7 @@ class FamilyEmission:
         key = self._mode_key(z, nh) + (levels,)
         if key not in self._cascades:
             sp = self.state_species(z, nh)
-            # the model's CH-stretch scale, as the population fits use (pahchem-audit C7)
+            # the model's CH-stretch scale and ir_scale (scaled_einstein_a), as the population fits use
             self._cascades[key] = (sp, energy_me.CascadeModel(sp.freqs_cm, scaled_einstein_a(sp, self.model.p),
                                                               self.e_max_cm,
                                                               self.de_cm, electronic=levels))

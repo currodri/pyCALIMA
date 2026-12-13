@@ -76,7 +76,7 @@ def test_every_number_has_a_source_and_confidence(card):
 import numpy as np
 
 from pycalima.pahchem import dos
-from pycalima.pahchem.molecule import PAHSpecies
+from pycalima.pahchem.molecule import CH_STRETCH_CM, PAHSpecies
 
 
 def _random_modes(n, seed=0):
@@ -1093,7 +1093,7 @@ def test_stripped_species_breaks_ties_by_mode_order(pah_states):
         f, a = np.asarray(sp.freqs_cm, float), np.asarray(sp.einstein_a, float)
         for n in (1, 2, 3):
             keep = np.ones(f.size, bool)
-            for lo, hi in ((2900.0, 3200.0), (1050.0, 1350.0), (700.0, 950.0)):
+            for lo, hi in (CH_STRETCH_CM, (1050.0, 1350.0), (700.0, 950.0)):
                 cand = np.nonzero(keep & (f >= lo) & (f < hi))[0]
                 assert np.unique(a[cand]).size < cand.size                      # ties to break
                 keep[cand[np.lexsort((cand, a[cand]))[:n]]] = False             # by intensity, then mode order

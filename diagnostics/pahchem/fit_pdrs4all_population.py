@@ -249,7 +249,7 @@ def main():
     ap.add_argument("--tag", default="", help="suffix of the scan cache name")
     ap.add_argument("--capture-model", choices=("bt94", "lab_trend"), default="bt94")
     ap.add_argument("--capture-cap", type=float, default=None)
-    ap.add_argument("--stretch-scale", default="1", help="Einstein A factor of the CH stretch modes, or 'lab'")
+    ap.add_argument("--stretch-scale", default="1", help="Einstein A factor of the CH stretch modes, or 'matrix' (alias 'lab') or 'gas'")
     ap.add_argument("--drop", nargs="*", default=[], help="bands left out of the fit, e.g. 3.3")
     args = ap.parse_args()
     if args.scan:
@@ -257,7 +257,7 @@ def main():
 
         suffix = ("" if args.library == "m20" else f"_{args.library}") + (f"_{args.tag}" if args.tag else "")
         shifts = {int(k): float(v) for k, v in (kv.split(":") for kv in args.ip_shift.split(",") if kv)}
-        stretch = population.LAB_STRETCH_SCALE if args.stretch_scale == "lab" else float(args.stretch_scale)
+        stretch = population.stretch_scale_value(args.stretch_scale)
         params = Params(yield_model=args.yield_model, detachment=args.detachment, capture_scale=args.capture_scale,
                         capture_model=args.capture_model, capture_cap=args.capture_cap, stretch_scale=stretch)
         res = scan(cache=_paths.get_results_dir() / f"pahchem_population_scan{suffix}.pkl", lib_name=args.library,

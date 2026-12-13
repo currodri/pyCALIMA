@@ -151,7 +151,7 @@ class Attachment:
     """
 
     def __init__(self, neutral, anion, ea_ev, radius_cm, e_excess_cm=15000.0, grain_cm=2.0,
-                 g_neutral=1, g_anion=2, window_cm=20.0, capture_fraction=1.0):
+                 g_neutral=1, g_anion=2, window_cm=20.0, capture_fraction=1.0, anion_einstein_a=None):
         if not 0.0 < capture_fraction <= 1.0:
             raise ValueError(f"capture_fraction must be in (0, 1], not {capture_fraction}")
         self.capture_fraction = float(capture_fraction)
@@ -176,14 +176,14 @@ class Attachment:
         m = min(n - self.i_ea - 1, conv.size - 1)
         num = np.zeros(n)
         num[self.i_ea + 1:self.i_ea + 1 + m] = conv[1:m + 1]
-        num_w = cooling._window_sum(num, half)
-        rho_a_erg = cooling._window_sum(counts_a, half) / (grain_cm * ERG_PER_CM)   # [erg^-1] x window bins
+        num_w = dos.tilted_window_sum(num, half)
+        rho_a_erg = dos.tilted_window_sum(counts_a, half) / (grain_cm * ERG_PER_CM)   # [erg^-1] x window bins
         self.k_detach = np.zeros(n)
         hi = slice(self.i_ea + 1, n)
         with np.errstate(divide="ignore", invalid="ignore"):
             self.k_detach[hi] = np.where(rho_a_erg[hi] > 0, pre * num_w[hi] / rho_a_erg[hi], 0.0)
-        k_modes = cooling.mode_emission_rates(self.energy_cm, counts_a, anion.freqs_cm, anion.einstein_a,
-                                              window_cm=window_cm)
+        a_anion = anion.einstein_a if anion_einstein_a is None else anion_einstein_a   # the callers' scaled A
+        k_modes = cooling.mode_emission_rates(self.energy_cm, counts_a, anion.freqs_cm, a_anion, window_cm=window_cm)
         self.k_ir = k_modes.sum(axis=0)
         steps = np.maximum(np.rint(np.asarray(anion.freqs_cm) / grain_cm).astype(np.int64), 1)
         self.p_stab = _stabilisation(np.ascontiguousarray(k_modes), self.k_ir + self.k_detach, steps, self.i_ea)
@@ -193,7 +193,7 @@ class Attachment:
         conv_e[1:] = np.convolve(g * eps, counts_n)[:counts_n.size - 1]
         num_e = np.zeros(n)
         num_e[self.i_ea + 1:self.i_ea + 1 + m] = conv_e[1:m + 1]
-        num_e_w = cooling._window_sum(num_e, half)
+        num_e_w = dos.tilted_window_sum(num_e, half)
         self.eps_detach = np.zeros(n)
         with np.errstate(divide="ignore", invalid="ignore"):
             self.eps_detach[hi] = np.where(num_w[hi] > 0, num_e_w[hi] / num_w[hi], 0.0)

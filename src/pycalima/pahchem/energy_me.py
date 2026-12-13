@@ -18,8 +18,9 @@ Two solutions:
 - ``CascadeModel.photon_yields``: the probability that a molecule raised to
   E_j ends in each channel before it cools down, with no further absorption.
   This is the single-photon branching with a proper sink; it is at most 1.
-  Unlike the sink-free integral of Andrews et al. (2016, eq. 7), it cannot
-  count one molecule twice.
+  Andrews et al. (2016, eqs. 4-8) build their G_n from the Poisson
+  distribution of the cooling with no dissociation sink, which can count one
+  molecule twice; this cannot.
 - ``CascadeModel.steady_state``: the stationary P(E) under continuous
   irradiation, with multiphoton heating included. Each dissociated molecule
   is re-injected cold (a renewal process), so the effective rate

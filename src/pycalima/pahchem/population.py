@@ -4,27 +4,28 @@ A library of molecules is given. Each molecule's charge balance and
 hydrogenation follow from the local conditions through pahchem's physics. Only
 the molecules' abundances are fitted. In outline:
 
-- **Library** (``library_m20``). The Maragkoudakis+20 sample of PAHdb v3.20:
-  133 molecules with neutral and cation, 38 with the anion too. It runs from
-  N_C 22 to 216 and includes the Ricca+18 straight-edge species. A molecule's
-  IP and EA are the DFT total-energy differences of its charge states
-  (TOTAL_E, adiabatic; grade C), where both states share one functional and
-  basis (mostly B3LYP/4-31G, PAHdb's default, assumed where COMMENTS names no
-  basis). Pairs computed at different levels take the IP
-  of a fit a + b / sqrt(N_C) to the consistent pairs (``ip_source = "fit"``)
-  and drop the anion. Its edge-H counts (solo, duo, trio, quartet) are PAHdb's.
+- **Library** (``library_v400``, PAHdb v4.00: every pure C/H skeleton with a
+  neutral and a cation, charges -1 ... +3, after a data QC that drops
+  ``V400_QC_DROPPED``; ``library_m20``, the Maragkoudakis+20 sample of PAHdb v3.20, for
+  comparison). A molecule's thresholds are the DFT total-energy differences
+  of its charge states (TOTAL_E, adiabatic; grade C), where both states share
+  one functional and basis; the others take a fit a + b / sqrt(N_C) to the
+  consistent pairs (``ip_source = "fit"``). Its edge-H counts (solo, duo,
+  trio, quartet) are PAHdb's.
 - **Charge** (``charge_fractions``). A chain over the molecule's charge states
   (``Molecule.ionisation_ev`` holds the threshold of each step z -> z+1).
   PAHdb v4.00's thresholds are raised to the measured ones by CALIBRATED_SHIFTS
   (``Params.threshold_calibration``, the default since 2026-11-11). The
   ingredients are the baseline's:
 
-  - Li & Draine sigma;
+  - the UV cross section of ``Params.uv_cross_section`` (``photo.sigma_uv``;
+    the Octopus TD-DFT library by default);
   - Jochims+96 yields at the DFT threshold (photodetachment at the EA), and
     Wenzel+20 for the cation where it applies (N_C >= 32, IP < 11.3 eV; it was
     measured on cation -> dication only, so the dication takes Jochims');
-  - BT94 electron capture, with sticking 1 for cations and the statistical s_e
-    of ``attachment`` for neutrals;
+  - BT94 electron capture, with the cation sticking of ``Params.capture_model``
+    (``lab_cold`` by default) and the statistical s_e of ``attachment`` for
+    neutrals;
   - associative detachment of anions with H only with ``Params.associative_detachment = "all"``
     (``anion_associative_detachment``: measured on dehydrogenated anions, and the chain holds N_H0).
 
@@ -74,8 +75,19 @@ the molecules' abundances are fitted. In outline:
   per CH2 site, skeleton loss from ~+6): not modelled yet.
 - **Emission** (``Population.band_fluxes``). The exact microcanonical cascade
   of each charge state for one absorbed photon (``emission.cascade_photons``),
-  folded with that state's heating spectrum. With ``dehydrogenated_emission``
-  (the default since 2026-10-25) N_H0-1 ... N_H0-3 emit too, on their stripped
+  folded with that state's heating spectrum. Recurrent fluorescence (RF):
+  ``Params.rf_levels`` names the source of the electronic levels
+  (``rf_levels``, ``photo.rf_levels``); every cascade of an H-bearing state
+  (emission, ladder, loss tables, responses, super-H tables; not the bare
+  skeleton) carries them, and the power they radiate is
+  ``StateBasis.rf_power``. The default, "malloci07", names BaselineModel's
+  parents only: population molecules get no Malloci levels, so population
+  RF is off at the default, pending clean-up topic 2 (photoabsorption), which
+  settles the low-lying levels. "uvlib" (the Octopus library's cations) is
+  opt-in: its levels failed the comparison with Malloci+07
+  (diagnostics/pahchem/check_rf_levels.py, 2026-12-13). With
+  ``dehydrogenated_emission`` (the default since 2026-10-25) N_H0-1 ...
+  N_H0-3 emit too, on their stripped
   modes, in the chain's proportions (``emission_weights``); the share below
   N_H0-3 is not modelled (``hydrogenation_fractions``), as the stripped modes
   of a bare skeleton are 5-12x too weak against PAHdb's (``PAHSpecies.stripped``).
@@ -120,6 +132,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import logging
 import os
 import re
 from dataclasses import dataclass, field, replace
@@ -130,7 +143,9 @@ import numpy as np
 from pycalima.pahchem import chemistry, dos, emission, energy_me, fields, impact, photo, rates, threshold_shifts
 from pycalima.pahchem.andrews16 import CORONENE_GEOMETRIC_A2
 from pycalima.pahchem.baseline import E_PH as E_PH_FUV
-from pycalima.pahchem.baseline import CH_STRETCH_CM, LAB_STRETCH_SCALE, Params, scaled_einstein_a  # noqa: F401
+from pycalima.pahchem.baseline import (  # noqa: F401
+    CH_STRETCH_CM, GAS_STRETCH_SCALE, LAB_STRETCH_SCALE, MATRIX_STRETCH_SCALE, Params, scaled_einstein_a,
+    stretch_scale_value)
 
 try:  # optional accelerator (the ``accel`` extra); the NumPy path gives the same numbers
     from numba import njit
@@ -255,7 +270,7 @@ def library_m20(path=None, min_nc=0, all_anions=False):
     """[Molecule] of the Maragkoudakis+20 sample with N_C >= ``min_nc``.
 
     Charge states are matched by bond graph (``ames_suite.read_ascii_graphs``),
-    not by formula and edge-H counts, which isomers share (review A).
+    not by formula and edge-H counts, which isomers share.
 
     - The cation is the sample cation with the neutral's bond graph. This
       corrects one M20 row pairing, C66H18 (714).
@@ -340,13 +355,58 @@ def library_m20(path=None, min_nc=0, all_anions=False):
     return out
 
 
-def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cache_dir=None):
+#: PAHdb data QC (``qc_reason``, ``library_v400(qc="drop")``). Rule 1: no mode above QC_MAX_FREQ_CM (the highest C-H
+#: stretch of the library is 3166 cm^-1). Rule 2 (the user's decision of 2026-12-13): the most intense mode above
+#: QC_GIANT_KM_MOL (2.7x the 99th percentile of the library states' strongest bands, 7440 km/mol; median 502) carrying more
+#: than QC_GIANT_SHARE of the state's thermal IR power at QC_SHARE_T_K: one mode that would carry most of the cascade's
+#: energy, 30-1500x the median, the signature of a B3LYP artefact
+QC_MAX_FREQ_CM = 3300.0
+QC_GIANT_KM_MOL, QC_GIANT_SHARE, QC_SHARE_T_K = 2.0e4, 0.5, 1000.0
+
+#: the PAHdb v4.00 records ``library_v400`` drops by ``qc_reason`` (default selection and include_superh alike):
+#: {UID: reason}, as diagnostics/pahchem/check_pahdb_qc.py writes it
+V400_QC_DROPPED = {
+    562: "C82H24 (561)+: 47687 km/mol at 1709 cm^-1, 86 % of the 1000 K IR power",
+    566: "C98H28 (565)+: mode at 3938 cm^-1 above 3300 cm^-1",
+    4434: "C98H28 (565)++: mode at 4440 cm^-1 above 3300 cm^-1",
+    6294: "C48H26 (3912)++: 22593 km/mol at 1754 cm^-1, 78 % of the 1000 K IR power",
+    6536: "C84H24 (6512)+: 767221 km/mol at 1747 cm^-1, 91 % of the 1000 K IR power",
+    7388: "C116H32 (7389)-: 304495 km/mol at 1665 cm^-1, 87 % of the 1000 K IR power",
+    9398: "C94H26 (9408)+: 23682 km/mol at 1632 cm^-1, 51 % of the 1000 K IR power",
+    9470: "C94H26 (9481)+: 23849 km/mol at 1643 cm^-1, 55 % of the 1000 K IR power",
+    9649: "C94H26 (563)+: 295437 km/mol at 1796 cm^-1, 91 % of the 1000 K IR power",
+    10180: "C60H20 (10190)+: 355549 km/mol at 1758 cm^-1, 91 % of the 1000 K IR power",
+}
+
+
+def qc_reason(record):
+    """Why the PAHdb record (``ames_suite.read_xml``) fails the data QC (QC_MAX_FREQ_CM, QC_GIANT_KM_MOL), or None."""
+    f = np.asarray(record["freqs_cm"], dtype=float)
+    intensity = np.asarray(record["intensity"], dtype=float)
+    if f.max() >= QC_MAX_FREQ_CM:
+        return f"mode at {f.max():.0f} cm^-1 above {QC_MAX_FREQ_CM:.0f} cm^-1"
+    i = int(np.argmax(intensity))
+    if intensity[i] > QC_GIANT_KM_MOL:
+        x = np.minimum(f / (dos.KB_CM * QC_SHARE_T_K), 700.0)
+        power = intensity * f**3 / np.expm1(x)                  # A h nu n(T), A ~ nu^2 I
+        share = power[i] / power.sum()
+        if share > QC_GIANT_SHARE:
+            return f"{intensity[i]:.0f} km/mol at {f[i]:.0f} cm^-1, {100 * share:.0f} % of the 1000 K IR power"
+    return None
+
+
+def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cache_dir=None, qc="drop"):
     """[Molecule] of PAHdb v4.00: every pure C/H skeleton with a neutral and a cation.
 
     - **Grouping.** Charge states are grouped by ``ames_suite.bond_graph_hash``
       (one bond graph is one molecule). Where PAHdb holds two entries of one
-      graph and charge, the lower UID is kept.
-    - **Charges.** The contiguous ladder around Z = 0, from -1 up to +3.
+      graph and charge, the lower UID is kept: 47 such groups in v4.00, all
+      differing, by at most 5.3 cm^-1 in a mode among the library's molecules
+      (24 cm^-1 for C16H16+, below min_nc). The newer entries (107xx) look
+      like recomputations, unconfirmed by PAHdb, so the older are kept.
+    - **Charges.** The contiguous ladder around Z = 0, from -1 up to +3, built
+      outward from Z = 0: up while each step z -> z+1 has a threshold, and
+      down likewise, so an unusable anion step drops the anion alone.
     - **Thresholds.** Step z -> z+1 is E(z+1) - E(z) from TOTAL_E where both
       states share a functional and basis (6-31G* for nearly all). Otherwise a
       fit a + b / sqrt(N_C) of that step over the consistent molecules is used,
@@ -365,6 +425,19 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
     - **Bare skeletons** (``Molecule.bare``): PAHdb's N_H = 0 entries with the
       molecule's carbon framework (``carbon_graph``), by charge: 204 of v4.00's
       3107 H-bearing neutrals have one (N_C 14-34, 54, 66, 96).
+    - **Data QC** (``qc="drop"``, the default since 2026-12; ``"off"``: as
+      before). A record failing ``qc_reason`` is dropped from its group before
+      the ladder is built, so a failed neutral or cation removes the molecule
+      (and its stand-ins), a failed dication ends the ladder at +1, and a
+      failed anion starts it at 0. The threshold fits are made before the QC,
+      as the total energies are not in question. v4.00 loses ``V400_QC_DROPPED``:
+      rule 1, C98H28 (565)+ and ++ (3938 and 4440 cm^-1 modes carrying 51 and
+      57 % of a 10 eV cascade's energy); rule 2, the cations of C84H24 (6512),
+      C60H20 (10190), C94H26 (563), C82H24 (561), C94H26 (9481) and (9408)
+      (each molecule goes), the anion of C116H32 (7389) and the dication of
+      C48H26 (3912). Not caught, and kept: C216H36 (615)++ (88846 km/mol at
+      1007 cm^-1, no single mode dominating) and C52H18 (10470), whose 35733
+      km/mol at 92 cm^-1 lies below every IR window but is suspicious.
 
     ``records`` defaults to ``ames_suite.xml_index`` of the v4.00 dataset
     (cached in ``cache_dir``).
@@ -393,29 +466,46 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
             if z in g and z + 1 in g and level(g[z]) == level(g[z + 1]) and g[z]["basis"] != "?":
                 steps.setdefault(z, []).append((g[z]["nc"], (g[z + 1]["total_e"] - g[z]["total_e"]) * HARTREE_EV))
     coef = {z: np.polyfit(np.array(v)[:, 0] ** -0.5, np.array(v)[:, 1], 1) for z, v in steps.items() if len(v) > 10}
+    if qc not in ("drop", "off"):
+        raise ValueError(f"qc must be 'drop' or 'off', not {qc!r}")
+    if qc == "drop":                                     # after the fits: the total energies are not in question
+        dropped = {}
+        for g in groups.values():
+            for z in [z for z in g if qc_reason(g[z])]:
+                dropped[g[z]["uid"]] = qc_reason(g[z])
+                del g[z]
+        if dropped:
+            logging.getLogger(__name__).info("library_v400: %d records fail the data QC (V400_QC_DROPPED)", len(dropped))
     out = []
     for g in groups.values():
         if 0 not in g or 1 not in g:
             continue
-        lo = 0
-        while lo - 1 in g:
-            lo -= 1
-        hi = 1
-        while hi + 1 in g:
-            hi += 1
-        zs = range(lo, hi + 1)
         neu = g[0]
         thresholds, fitted = {}, False
-        for z in zs[:-1]:
+
+        def step(z):                                 # threshold of z -> z+1 [eV], or None if unusable
+            nonlocal fitted
             a, b = g[z], g[z + 1]
             if level(a) == level(b) and a["basis"] != "?":
-                thresholds[z] = (b["total_e"] - a["total_e"]) * HARTREE_EV
-            elif z in coef:
-                thresholds[z] = float(np.polyval(coef[z], neu["nc"] ** -0.5))
+                return (b["total_e"] - a["total_e"]) * HARTREE_EV
+            if z in coef:
                 fitted = True
-            else:
-                break
-        zs = [z for z in zs if z == min(zs) or z - 1 in thresholds]
+                return float(np.polyval(coef[z], neu["nc"] ** -0.5))
+            return None
+
+        # the ladder outward from Z = 0: up from the neutral, then down from it, each stopping at its first gap or
+        # unusable step (until 2026-12 one loop from the anion up stopped at an unusable -1 -> 0 and lost the cation side)
+        hi = 0
+        while hi + 1 in g and (t := step(hi)) is not None:
+            thresholds[hi] = t
+            hi += 1
+        lo = 0
+        while lo - 1 in g and (t := step(lo - 1)) is not None:
+            thresholds[lo - 1] = t
+            lo -= 1
+        if hi < 1:
+            continue                                     # no usable neutral -> cation step
+        zs = list(range(lo, hi + 1))
         th = [thresholds[z] for z in zs[:-1]]
         if any(b <= a for a, b in zip(th, th[1:])):
             continue                                     # non-physical ladder (module docstring)
@@ -568,7 +658,7 @@ def _chain_fractions(ups, down, live):
 # -- C 1s (K-shell) absorption (stage 3, 2026-11-03) ------------------------------------------------------------------
 #: where the C 1s continuum starts in the library's cross section: Verner's atomic C 1s [eV]
 K_EDGE_EV = 291.0
-#: per K vacancy (docs/physics/pahchem-gas-coupling.md section 2.2c): the fluorescence yield of C (Krause 1979, JPCRD 8, 307,
+#: per K vacancy (docs/physics/pah-photophysics/open-questions.md): the fluorescence yield of C (Krause 1979, JPCRD 8, 307,
 #: Table 3: 2.8e-3), and the share of the Auger decays that eject two electrons, 9 % (range 7-12 %): the C 1s hydrocarbons of
 #: Sci. Rep. 8, 16405 (2018), Table 1 (CH4 6.3, C2H2 8.2, C2H4 8.5, C2H6 8.8 %), at an aromatic carbon's valence-electron count
 K_FLUORESCENCE, K_DOUBLE_AUGER = 2.8e-3, 0.09
@@ -986,8 +1076,8 @@ LADDER_STEP_FIT = (0.4640, 16.9086)
 
 #: a computed step further than this (relative) from LADDER_STEP_FIT is not a conductor's e^2/C (``ladder_step``): 1.3 %
 #: of the even-N_H0 molecules with a dication but 35 % of the odd ones, whose charge states PAHdb computed partly with
-#: RB3LYP, partly with UB3LYP (C89H27: 0.91 eV against the fit's 2.26, which put +9 below 13.6 eV; pahchem audit
-#: 2026-11-25, bug 1)
+#: RB3LYP, partly with UB3LYP (C89H27: 0.91 eV against the fit's 2.26, which put +9 below 13.6 eV; found
+#: 2026-11-25)
 LADDER_STEP_TOL = 0.25
 
 
@@ -1208,7 +1298,7 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
     grid = np.asarray(energy_ev, dtype=float)
     f_att = attachment_fraction(mol, params)
     ref = photoelectron_reference(mol, params)
-    key = ("detach_stat", params.sigma_scale, photo.uv_model_key(params.uv_cross_section), float(grain_cm), grid.tobytes(), bool(valence),
+    key = ("detach_stat", params.ir_scale, params.stretch_scale, params.sigma_scale, photo.uv_model_key(params.uv_cross_section), float(grain_cm), grid.tobytes(), bool(valence),
            f_att, ref)
     if key not in mol._cache:
         from pycalima.models.dust_charge.shared_physics import photodetachment_cross_section_vec
@@ -1222,7 +1312,8 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
         y_p = np.divide(photodetachment_cross_section_vec(E, ea, -1), sigma, out=np.zeros_like(E), where=sigma > 0)
         # not kept after: its arrays are ~0.5 MB a molecule (0.4 GB for v4.00), and the result is cached by grid
         at = Attachment(mol.species[0], mol.species[-1], ea, chemistry.disc_radius_cm(mol.nc),
-                        e_excess_cm=(lyman - ea + 0.5) * dos.CM_PER_EV, grain_cm=grain_cm, capture_fraction=f_att)
+                        e_excess_cm=(lyman - ea + 0.5) * dos.CM_PER_EV, grain_cm=grain_cm, capture_fraction=f_att,
+                        anion_einstein_a=scaled_einstein_a(mol.species[-1], params))
         p_det, eps_cm = at.delayed_detachment(E * dos.CM_PER_EV)
         if valence:
             ipv = anion_valence_threshold(mol)
@@ -1305,10 +1396,11 @@ def calibrate_thresholds(library, params=Params()):
 _STICKING_MEMO, STICKING_MEMO = {}, 2048
 
 
-def neutral_sticking(mol, temperature_k, capture_fraction=1.0):
+def neutral_sticking(mol, temperature_k, capture_fraction=1.0, params=Params()):
     """Statistical s_e of the neutral (``attachment``), the neutral in its vibrational ground state, per anion
     formed with ``capture_fraction`` f of the classical captures (``attachment.Attachment``; ``attachment_sticking``
-    gives f s_e, what multiplies the capture rate).
+    gives f s_e, what multiplies the capture rate). The anion's IR stabilisation takes ``scaled_einstein_a`` of
+    ``params`` (only its ``ir_scale`` and ``stretch_scale`` matter here).
 
     The baseline instead uses the neutral's radiative P(E) under the Draine
     field at G0 = 1. That steady state costs ~7 s per molecule, has a mean
@@ -1320,19 +1412,22 @@ def neutral_sticking(mol, temperature_k, capture_fraction=1.0):
 
     if mol.ea_ev is None:
         raise ValueError(f"{mol.name}: no anion in the library, so no neutral sticking")
-    akey = ("attachment", grid_excess_cm(temperature_k), float(capture_fraction))   # the grid holds the Maxwellian
+    akey = ("attachment", grid_excess_cm(temperature_k), float(capture_fraction),   # the grid holds the Maxwellian
+            float(params.ir_scale), float(params.stretch_scale))
     if akey not in mol._cache:
         h = hashlib.sha1(b"attachment")
         neutral, anion = mol.species[0], mol.species[-1]
+        a_anion = np.asarray(scaled_einstein_a(anion, params), dtype=float)
         for v in (np.asarray(neutral.freqs_cm, dtype=float), np.asarray(anion.freqs_cm, dtype=float),
-                  np.asarray(anion.einstein_a, dtype=float), float(mol.ea_ev), mol.nc, akey):
+                  a_anion, float(mol.ea_ev), mol.nc, akey):
             _feed(h, v)
         key = h.hexdigest()
         if key not in _STICKING_MEMO:
             if len(_STICKING_MEMO) >= STICKING_MEMO:
                 del _STICKING_MEMO[next(iter(_STICKING_MEMO))]
             _STICKING_MEMO[key] = (Attachment(neutral, anion, mol.ea_ev, chemistry.disc_radius_cm(mol.nc),
-                                              e_excess_cm=akey[1], capture_fraction=capture_fraction), {})
+                                              e_excess_cm=akey[1], capture_fraction=capture_fraction,
+                                              anion_einstein_a=a_anion), {})
         mol._cache[akey] = _STICKING_MEMO[key]
     at, done = mol._cache[akey]
     t = round(float(temperature_k), 6)
@@ -1363,7 +1458,7 @@ def attachment_sticking(mol, temperature_k, params=Params()):
     """What multiplies the classical capture on the neutral: f (``attachment_fraction``) times the statistical s_e at that f
     (``neutral_sticking``)."""
     f = attachment_fraction(mol, params)
-    return f * neutral_sticking(mol, temperature_k, f)
+    return f * neutral_sticking(mol, temperature_k, f, params)
 
 
 def capture_coefficient(mol, z, temperature_k, params=Params()):
@@ -1664,6 +1759,10 @@ class StateBasis:
     ladder_emitted: tuple = ()
     ladder_c2h2: np.ndarray | None = None   # (4, K_H_G0_GRID): C2H2-loss rates of N_H0 ... N_H0-3 [s^-1] (``loss_extras``)
     ladder_hp: np.ndarray | None = None     # (4, K_H_G0_GRID): proton-emission rates of the same states [s^-1]
+    # recurrent fluorescence (``Params.rf_levels``): the power the electronic levels radiate at G0 = 1 [cm^-1 s^-1], not
+    # in ``emitted`` (emitted.sum() + rf_power = absorbed + recombination), and that of the ladder's states
+    rf_power: float = 0.0
+    ladder_rf_power: tuple = ()
 
     def k_h_at(self, g0, nodes=K_H_G0_GRID):
         """k_H [s^-1] at ``g0`` (array), log-log interpolated on ``nodes`` (``g0_nodes`` of the basis's shape); rates below
@@ -1675,7 +1774,7 @@ class StateBasis:
         return np.exp(np.interp(np.log(g), np.log(nodes), lk))
 
 
-#: the CH-stretch scale and its window live in ``baseline`` (every cascade applies them; pahchem-audit C7)
+#: the CH-stretch scale, its window and ``ir_scale`` live in ``baseline.scaled_einstein_a`` (every cascade applies them)
 _einstein_a = scaled_einstein_a
 
 
@@ -1726,8 +1825,20 @@ def _capture_factor(mol, z, params, temperature_k=300.0):
     return min(f, CAPTURE_MAX)
 
 
+def rf_levels(mol, z, params):
+    """Recurrent-fluorescence levels ((E_n [cm^-1], f), ...) of state z of ``mol``: ``photo.rf_levels`` of
+    ``Params.rf_levels`` (with the uvlib structure of ``Params.uv_cross_section``), () without
+    ``Params.recurrent_fluorescence``. "malloci07" names no library molecule, so it gives none. Every cascade of the
+    state's H-bearing members takes them (emission, loss tables, responses, super-H tables); the bare skeleton does
+    not."""
+    if not params.recurrent_fluorescence:
+        return ()
+    return photo.rf_levels(mol.nc, z, params.rf_levels, None, photo.rf_structure(params.uv_cross_section))
+
+
 def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
     sp = mol.species[z]
+    levels = rf_levels(mol, z, params)
     top = z == max(mol.charges)
     recomb = float(mol.ionisation_ev[z]) if (params.recombination_heating and not top) else 0.0
     ladder, extras = [], []
@@ -1750,7 +1861,9 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
                 # only then does the electron's share enter the basis (and its key)
                 **({"electron_ev": electron_energy(mol, z, params)} if params.ionising_photons_heat else {}),
                 # an odd-N_H0 parent (a pi radical; ``_h_values``): enters the key only then
-                **({"parent_odd": True} if mol.nh % 2 == 1 else {}))
+                **({"parent_odd": True} if mol.nh % 2 == 1 else {}),
+                # recurrent-fluorescence levels (``rf_levels``): enter the inputs and the key only when there are some
+                **({"rf_levels": levels} if levels else {}))
 
 
 #: bump when build_state_basis changes, so stored bases are rebuilt (with the grids, part of every key).
@@ -1760,8 +1873,10 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 #: ``dos.count_tilt``), each state's deposit grid and ceilings up to its hardest non-ionising deposit, and yields
 #: unity only above the threshold; 10 (2026-11-04) the loss channels of ``loss_extras`` (C2H2 loss, proton emission);
 #: 11 (2026-11-29) band-cut fields counted once at their edges (``fields.RadiationField.flux_on``) and Kurucz fields to
-#: their e_max cut; 12 (2026-11-30) the portable keys of ``_feed``, which changed every key (the bases are unchanged).
-BASIS_VERSION = 12
+#: their e_max cut; 12 (2026-11-30) the portable keys of ``_feed``, which changed every key (the bases are unchanged);
+#: 13 (2026-12-13) recurrent-fluorescence levels in every cascade (``rf_levels``) and ``StateBasis.rf_power`` (no
+#: change without levels, and the default has none).
+BASIS_VERSION = 13
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key)
 TSHARES_VERSION = 1
 #: bump when the summed fields (``_unit_field`` "sum") change, so that their stored bases, shares and bare and super-H
@@ -1960,10 +2075,11 @@ def _loss_ceiling(e_dep, h):
     return max(LOSS_E_MAX_EV, top + LOSS_E_MAX_EV - fields.LYMAN_EV)
 
 
-def _loss_grid(freqs, einstein_a, e_max_ev=LOSS_E_MAX_EV):
-    """(CascadeModel, E, counts, beta) of the multiphoton loss cascade up to ``e_max_ev``: the state counts tilted
-    by beta where they would overflow (``dos.count_tilt``; the rates are those of the untilted counts)."""
-    cm = energy_me.CascadeModel(freqs, einstein_a, e_max_ev * dos.CM_PER_EV, LOSS_DE_CM)
+def _loss_grid(freqs, einstein_a, e_max_ev=LOSS_E_MAX_EV, rf_levels=()):
+    """(CascadeModel, E, counts, beta) of the multiphoton loss cascade up to ``e_max_ev``, cooling by IR and by the
+    recurrent fluorescence of ``rf_levels``: the state counts tilted by beta where they would overflow
+    (``dos.count_tilt``; the rates are those of the untilted counts)."""
+    cm = energy_me.CascadeModel(freqs, einstein_a, e_max_ev * dos.CM_PER_EV, LOSS_DE_CM, electronic=rf_levels)
     top = cm.energy_cm[-1] + 200.0
     beta = dos.count_tilt(freqs, top)
     E, counts = dos.beyer_swinehart(freqs, top, beta=beta)
@@ -1989,7 +2105,7 @@ def _h_loss_rate(freqs, E, counts, pick, nh, h_even, h_odd, beta=0.0, parent_odd
 
 
 def _loss_tables(freqs, einstein_a, nh, h2_ok, h, h_even, h_odd, h2, grid=None, e_dep=None, e_max_ev=None, extra=(), *,
-                 parent_odd=False, nodes=K_H_G0_GRID):
+                 parent_odd=False, nodes=K_H_G0_GRID, rf_levels=()):
     """(k_H, k_H2, {name: k}) on K_H_G0_GRID for one hydrogenation state: RRKM sinks competing in its multiphoton cascade,
     with the channels ``extra`` of ``loss_extras``.
     ``grid``: this state's ``_loss_grid`` (to ``e_max_ev``) and H-loss rate, if already built ((cm, E, counts, beta),
@@ -1999,7 +2115,7 @@ def _loss_tables(freqs, einstein_a, nh, h2_ok, h, h_even, h_odd, h2, grid=None, 
     e_max = _loss_ceiling(e_dep, h) if e_max_ev is None else e_max_ev
     while True:
         if grid is None:
-            cm, E, counts, beta = _loss_grid(freqs, einstein_a, e_max)
+            cm, E, counts, beta = _loss_grid(freqs, einstein_a, e_max, rf_levels)
             pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
             k_h = _h_loss_rate(freqs, E, counts, pick, nh, h_even, h_odd, beta, parent_odd)
         else:
@@ -2109,7 +2225,7 @@ def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
     keep = ("nc", "z", "yield_", "shape", "sigma_scale", "threshold_ev", "ionising_heat", "electron_ev", "uv_cross_section",
             "detach_ea")
     return {k: inp[k] for k in keep if k in inp} | dict(freqs=np.asarray(sp.freqs_cm, dtype=float),
-                                                        einstein_a=np.asarray(sp.einstein_a, dtype=float),
+                                                        einstein_a=np.asarray(_einstein_a(sp, params), dtype=float),
                                                         channels=bare_channels(mol, params))
 
 
@@ -2148,8 +2264,9 @@ def bare_event_yields(freqs, einstein_a, channels, e_max_ev):
 #: bump when ``superh_loss_table`` or its stored format changes, so stored tables are rebuilt. 2: the {"H", "C2H2"}
 #: outcome tables (stored as h, c) replaced the one-H k; older code sharing a cache_dir keeps reading its own v1 files.
 #: 3 (2026-11-29): band-cut fields counted once at their edges (``fields.RadiationField.flux_on``), as the bases; 4
-#: (2026-11-30): the portable keys of ``_feed`` (the tables are unchanged)
-SUPERH_VERSION = 4
+#: (2026-11-30): the portable keys of ``_feed`` (the tables are unchanged); 5 (2026-12-13): the RF levels of the state in
+#: its cascades (``rf_levels``; unchanged without them)
+SUPERH_VERSION = 5
 
 #: Boschman+15 (arXiv 1504.08276) Table A.1: coronene's H-addition barriers [eV] above N_H0, on the neutral's step
 #: N_H0 + j -> N_H0 + j + 1 (from its closed-shell states, j even); the cation's are the same one H later (j odd), and
@@ -2264,7 +2381,7 @@ def _superh_outcomes(cm, kh, kc, e0_ev, chain):
 
 def superh_loss_table(freqs, einstein_a, nc, z, yield_, shape, sigma_scale, threshold_ev, levels, e0_ev, ds,
                       ionising_heat=False, electron_ev=None, uv_cross_section="li_draine", detach_ea=None, chain=False,
-                      c2h2_e0=None):
+                      c2h2_e0=None, rf_levels=()):
     """{"H": k[j - 1, n - 1, K_H_G0_GRID], "C2H2": k[j - 1, K_H_G0_GRID]} [s^-1]: the photon-driven losses of the
     super-hydrogenated states N_H0 + j, j = 1 ... ``levels``, of charge z under ``shape``: the events that remove n of its
     extra H (n = 1 ... j), and those that end in C2H2 loss (``c2h2_e0``, else 0). ``_superh_rates`` in the state's
@@ -2282,7 +2399,7 @@ def superh_loss_table(freqs, einstein_a, nc, z, yield_, shape, sigma_scale, thre
     f_ = np.asarray(freqs, dtype=float)
     e_max = _loss_ceiling(e_dep, h)
     while True:
-        cm, E, counts, beta = _loss_grid(f_, einstein_a, e_max)
+        cm, E, counts, beta = _loss_grid(f_, einstein_a, e_max, rf_levels)
         pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
         kh, kc = _superh_rates(f_, E, counts, pick, beta, levels, e0_ev, ds, c2h2_e0)
         Q = _superh_outcomes(cm, kh, kc, e0_ev, chain) if chain else None
@@ -2315,7 +2432,7 @@ def _superh_inputs(mol, z, shape, de_cm, e_max_cm, params):
     _check_superh(params)
     inp = _basis_inputs(mol, z, shape, de_cm, e_max_cm, params)
     keep = ("nc", "z", "yield_", "shape", "sigma_scale", "threshold_ev", "ionising_heat", "electron_ev", "uv_cross_section",
-            "detach_ea", "freqs", "einstein_a")
+            "detach_ea", "freqs", "einstein_a", "rf_levels")
     out = {k: inp[k] for k in keep if k in inp} | dict(levels=int(params.superh_levels), e0_ev=superh_e0(params, z),
                                                        ds=float(params.h_superh_ds))
     if params.superh_chemistry == "deep":
@@ -2340,17 +2457,18 @@ def _build_superh(inp):
     return superh_loss_table(**inp)
 
 
-def superh_event_yields(freqs, einstein_a, levels, e0_ev, ds, e_max_ev, chain=False, c2h2_e0=None):
+def superh_event_yields(freqs, einstein_a, levels, e0_ev, ds, e_max_ev, chain=False, c2h2_e0=None, rf_levels=()):
     """(loss-grid energies [cm^-1], [Q_j]): ``_superh_outcomes`` of N_H0 + j, j = 0 ... levels, after a deposit E
     (Q_j[n] n extra H lost, Q_j[j + 1] C2H2), for the deposits the tables do not hold (``Population._deposit_flows``)."""
     h = hashlib.sha1(b"superh-yields")
-    for v in (np.asarray(freqs, dtype=float), np.asarray(einstein_a, dtype=float), int(levels), float(e0_ev), float(ds),
-              float(e_max_ev), LOSS_DE_CM, bool(chain), () if c2h2_e0 is None else tuple(c2h2_e0)):
+    for v in ((np.asarray(freqs, dtype=float), np.asarray(einstein_a, dtype=float), int(levels), float(e0_ev), float(ds),
+               float(e_max_ev), LOSS_DE_CM, bool(chain), () if c2h2_e0 is None else tuple(c2h2_e0))
+              + ((tuple(rf_levels),) if rf_levels else ())):
         _feed(h, v)
     key = h.hexdigest()
     if key not in _YIELD_MEMO:
         f_ = np.asarray(freqs, dtype=float)
-        cl, E, counts, beta = _loss_grid(f_, einstein_a, e_max_ev)
+        cl, E, counts, beta = _loss_grid(f_, einstein_a, e_max_ev, rf_levels)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
         kh, kc = _superh_rates(f_, E, counts, pick, beta, levels, e0_ev, ds, c2h2_e0)
         _YIELD_MEMO[key] = (cl.energy_cm, _superh_outcomes(cl, kh, kc, e0_ev, chain))
@@ -2358,7 +2476,7 @@ def superh_event_yields(freqs, einstein_a, levels, e0_ev, ds, e_max_ev, chain=Fa
 
 
 def _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sigma_scale, recomb_ev, threshold_ev,
-                   ionising_heat, electron_ev, uv_cross_section="li_draine", detach_ea=None):
+                   ionising_heat, electron_ev, uv_cross_section="li_draine", detach_ea=None, rf_levels=()):
     """(h(e_dep), k_up, recombination power, CascadeModel, start, e_dep) of one state at G0 = 1, e_dep its
     ``deposit_grid``; the model and start are None when nothing is left to emit (every absorption ionises or
     detaches, and no recombination heats). The cascade reaches ``e_max_cm``, or 0.5 eV above the state's hardest
@@ -2372,7 +2490,7 @@ def _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sig
     if not np.any(h > 0.0) and recomb_power <= 0.0:
         return h, k_up, recomb_power, None, None, e_dep
     need = (max(float(e_dep[-1]), recomb_ev) + 0.5) * dos.CM_PER_EV
-    cm = energy_me.CascadeModel(freqs, einstein_a, e_max_cm if need <= e_max_cm else need, de_cm)
+    cm = energy_me.CascadeModel(freqs, einstein_a, e_max_cm if need <= e_max_cm else need, de_cm, electronic=rf_levels)
     # molecules placed on the cascade grid by the deposits (trapezoid over e_dep, split between the two
     # neighbouring bins) and the recombinations, then followed down once: the same photons as weighting
     # emission.cascade_photons by them, in O(modes x bins) instead of O(modes x bins^2)
@@ -2393,7 +2511,7 @@ def _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sig
 
 def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sigma_scale, recomb_ev=0.0,
                                 threshold_ev=0.0, ionising_heat=False, electron_ev=None, uv_cross_section="li_draine",
-                                detach_ea=None, **_):
+                                detach_ea=None, rf_levels=(), **_):
     """W[class, T bin]: how each mode class's IR power is spread over emission temperature (``band_conventions``)
     for the state of these ``_basis_inputs`` (N_H0; the dehydrogenated states take the same shares). The cascade
     of ``build_state_basis``, followed per bin; zeros when the state does not emit."""
@@ -2401,7 +2519,7 @@ def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, 
 
     _, _, _, cm, start, _ = _cascade_start(np.asarray(freqs, dtype=float), einstein_a, nc, z, yield_, shape, de_cm, e_max_cm,
                                            sigma_scale, recomb_ev, threshold_ev, ionising_heat, electron_ev, uv_cross_section,
-                                           detach_ea)
+                                           detach_ea, rf_levels)
     if cm is None:
         return np.zeros((bc.N_CLASSES, bc.T_MID.size))
     X = emission.emission_by_energy(cm, start)
@@ -2410,35 +2528,40 @@ def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, 
 
 def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_cm, h_even, sigma_scale, recomb_ev=0.0,
                       ladder=(), h_odd=(3.16, 10.0), h2=(4.58, 40.0), threshold_ev=0.0, ionising_heat=False,
-                      electron_ev=None, uv_cross_section="li_draine", extras=(), detach_ea=None, parent_odd=False):
+                      electron_ev=None, uv_cross_section="li_draine", extras=(), detach_ea=None, parent_odd=False,
+                      rf_levels=()):
     """``StateBasis`` of one charge state (module docstring); top-level, so it runs in worker processes.
 
     ``recomb_ev`` is the energy each recombination (attachment) into this state
     deposits; the heating rate is this state's own k_up (steady state).
+    ``rf_levels``: the state's recurrent-fluorescence levels, in every cascade (emission, ladder, loss tables); the
+    power they radiate is ``rf_power`` (``ladder_rf_power``), outside ``emitted``.
     """
     h, k_up, recomb_power, cm, start, e_dep = _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm,
                                                              sigma_scale, recomb_ev, threshold_ev, ionising_heat,
-                                                             electron_ev, uv_cross_section, detach_ea)
+                                                             electron_ev, uv_cross_section, detach_ea, rf_levels)
     if cm is None:                                     # every absorption ionises or detaches: nothing to emit
         return StateBasis(np.asarray(freqs, dtype=float), np.zeros(len(freqs)), k_up,
                           np.zeros(K_H_G0_GRID.size), 0.0)
-    emitted = freqs * emission.emission_by_energy(cm, start).sum(axis=1)
+    emitted, rf_power = _ir_and_rf(cm, start)
     # the dehydrogenated states of the ladder, heated by the same deposits (sigma and yield do not depend on N_H
     # here), each on its own modes (``PAHSpecies.stripped``), on the same cascade grid
-    l_freqs, l_emitted = [], []
+    l_freqs, l_emitted, l_rf = [], [], []
     for f_, a_, _, _ in ladder[1:]:
-        cm_k = energy_me.CascadeModel(f_, a_, (cm.n - 1) * cm.de_cm, de_cm)
+        cm_k = energy_me.CascadeModel(f_, a_, (cm.n - 1) * cm.de_cm, de_cm, electronic=rf_levels)
         l_freqs.append(np.asarray(f_, dtype=float))
-        l_emitted.append(l_freqs[-1] * emission.emission_by_energy(cm_k, start).sum(axis=1))
+        e_k, r_k = _ir_and_rf(cm_k, start)
+        l_emitted.append(e_k)
+        l_rf.append(r_k)
     if not np.any(h > 0.0):           # no photon deposits (X-rays only: every absorption ionises): no photon-driven loss
         return StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, np.zeros(K_H_G0_GRID.size), 0.0,
                           float(recomb_power), np.zeros((4, K_H_G0_GRID.size)), np.zeros((4, K_H_G0_GRID.size)),
-                          tuple(l_freqs), tuple(l_emitted))
+                          tuple(l_freqs), tuple(l_emitted), rf_power=rf_power, ladder_rf_power=tuple(l_rf))
     # the state's loss grid serves its k_h and the first ladder step (the same modes); its ceiling rises until the
     # multiphoton cascade converges (LOSS_OVERFLOW_TOL), and the ladder starts from it
     e_loss = _loss_ceiling(e_dep, h)
     while True:
-        cl, E, counts, beta = _loss_grid(freqs, einstein_a, e_loss)
+        cl, E, counts, beta = _loss_grid(freqs, einstein_a, e_loss, rf_levels)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
         # k_h (``intact_fractions(method="single")``) takes the even-H values with degeneracy N_H for any N_H;
         # ladder[0] the odd-H ones for odd N_H, so it shares this rate only for even N_H
@@ -2458,17 +2581,25 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
                     k if (nh + int(parent_odd)) % 2 == 0
                     else _h_loss_rate(freqs, E, counts, pick, nh, h_even, h_odd, beta, parent_odd))
         lh[i], lh2[i], kx = _loss_tables(f_, a_, n_, ok_, h, h_even, h_odd, h2, grid, e_dep, e_loss,
-                                         extras[i] if extras else (), parent_odd=parent_odd, nodes=g0_nodes(shape))
+                                         extras[i] if extras else (), parent_odd=parent_odd, nodes=g0_nodes(shape),
+                                         rf_levels=rf_levels)
         for c, v in kx.items():
             lx[c][i] = v
     out = StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, k_h,
                      float(np.trapezoid(h * e_dep * dos.CM_PER_EV, e_dep)), float(recomb_power), lh, lh2,
-                     tuple(l_freqs), tuple(l_emitted), lx["C2H2"], lx["Hp"])
+                     tuple(l_freqs), tuple(l_emitted), lx["C2H2"], lx["Hp"], rf_power, tuple(l_rf))
     if not (np.isfinite(out.emitted).all() and np.isfinite(out.k_h).all()
             and all(np.isfinite(e).all() for e in out.ladder_emitted)
             and np.isfinite([out.k_up, out.absorbed]).all()):
         raise ValueError(f"basis of N_C {nc}, Z {z} is not finite")
     return out
+
+
+def _ir_and_rf(cm, start):
+    """(IR power per mode, RF power) [cm^-1 s^-1] of the molecules ``start`` places on the bins of ``cm``, cascading down
+    (``emission.emission_by_energy``): the RF levels' rows (if any) after the IR modes."""
+    X = emission.emission_by_energy(cm, start, with_rf=True).sum(axis=1)
+    return cm.freqs_cm[:cm.n_ir] * X[:cm.n_ir], float(cm.freqs_cm[cm.n_ir:] @ X[cm.n_ir:])
 
 
 #: how far a quantity bounded by construction may stray past its bound by round-off before it is an error (``_round_off``)
@@ -2516,7 +2647,7 @@ def _emission_many(model, starts):
     return X
 
 
-def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weights=None, parent_odd=False):
+def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weights=None, parent_odd=False, rf_levels=()):
     """What one deposit of each of ``energies_ev`` does to a state, per molecule placed there: for each member of its
     hydrogenation ladder (``_basis_inputs``' ``ladder``: N_H0, N_H0-1, ..., with ``extras``' channels), (IR power per mode
     [cm^-1 per deposit], P(H loss), P(H2 loss), P(C2H2 loss), P(proton emission)), as [[(emitted, p_h, p_h2, p_c2h2, p_hp)
@@ -2527,7 +2658,8 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
     The emission follows the cascade of ``build_state_basis`` (``_emission_many``, sinks not taken out), every deposit
     split between its two neighbouring bins; the losses are the single-event yields of the loss cascade
     (``CascadeModel.photon_yields``, the same RRKM rates as the basis's ``_loss_tables``): field-independent, for
-    deposits the bases do not hold (``Population._deposit_flows``)."""
+    deposits the bases do not hold (``Population._deposit_flows``). ``rf_levels``: the state's recurrent-fluorescence
+    levels, in both cascades (the IR power then falls short of the deposit by what they radiate)."""
     energies_ev = np.asarray(energies_ev, dtype=float)
     W = None if weights is None else np.asarray(weights, dtype=float)
     if W is not None:
@@ -2536,7 +2668,8 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
     top = float(energies_ev.max())
     for m, (f_, a_, n_, h2_ok) in enumerate(ladder):
         f_ = np.asarray(f_, dtype=float)
-        cm = energy_me.CascadeModel(f_, a_, (top + 0.5) * dos.CM_PER_EV, de_cm)   # every deposit's upper bin inside
+        cm = energy_me.CascadeModel(f_, a_, (top + 0.5) * dos.CM_PER_EV, de_cm,   # every deposit's upper bin inside
+                                    electronic=rf_levels)
         x = energies_ev * dos.CM_PER_EV / cm.de_cm
         i0 = np.floor(x).astype(int)
         starts = np.zeros((energies_ev.size, cm.n))
@@ -2544,7 +2677,7 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
         starts[np.arange(energies_ev.size), i0 + 1] += x - i0
         emitted = f_[None, :] * _emission_many(cm, starts if W is None else W @ starts)
         e_cl, Y = _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, max(LOSS_E_MAX_EV, top + 5.0),
-                                       extras[m] if extras else (), parent_odd)
+                                       extras[m] if extras else (), parent_odd, rf_levels)
         tol = max(ROUND_OFF, RECURSION_ULPS * np.finfo(float).eps * e_cl.size)   # the yields' recursion up e_cl
         p = {c: _round_off(np.interp(energies_ev * dos.CM_PER_EV, e_cl, y), 0.0, 1.0, f"P({c}) per deposit", tol)
              for c, y in Y.items()}
@@ -2562,17 +2695,17 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
 _YIELD_MEMO = {}
 
 
-def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(), parent_odd=False):
+def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(), parent_odd=False, rf_levels=()):
     """(loss-grid energies [cm^-1], {"H": P(E), "H2": P(E), and those of ``extra``}): the single-event loss yields of one
     ladder member (``CascadeModel.photon_yields`` with the RRKM rates of the basis's ``_loss_tables``) on its loss grid to
     ``e_max_ev``."""
     h = hashlib.sha1()
     for v in (f_, np.asarray(a_, dtype=float), n_, h2_ok, tuple(h_even), tuple(h_odd), tuple(h2), float(e_max_ev),
-              tuple(extra), LOSS_DE_CM) + ((True,) if parent_odd else ()):
+              tuple(extra), LOSS_DE_CM) + ((True,) if parent_odd else ()) + ((tuple(rf_levels),) if rf_levels else ()):
         _feed(h, v)
     key = h.hexdigest()
     if key not in _YIELD_MEMO:
-        cl, E, counts, beta = _loss_grid(f_, a_, e_max_ev)
+        cl, E, counts, beta = _loss_grid(f_, a_, e_max_ev, rf_levels)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
         ch = {"H": _h_loss_rate(f_, E, counts, pick, n_, h_even, h_odd, beta, parent_odd)}
         if h2_ok:
@@ -2585,8 +2718,9 @@ def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(
 
 #: bump when deposit_response changes, so stored responses are rebuilt (4: the channels of ``loss_extras``; 6,
 #: 2026-11-30: the portable keys of ``_feed``; the shifted states' "ion" sets also hold the deposits of their exact
-#: shifted yield, ``_shifted_yield``)
-RESPONSE_VERSION = 6
+#: shifted yield, ``_shifted_yield``; 7, 2026-12-13: the RF levels of the state in its cascades, ``rf_levels``,
+#: unchanged without them)
+RESPONSE_VERSION = 7
 #: kinetic energies [eV] above IP at which a capture's deposit is held ("rec"): the captured electron brings its own
 #: (``capture_energy``, ~kT-2kT), split between the two nodes about it keeping its mean (pahchem audit M2; until
 #: 2026-11-05 a capture deposited the IP alone, while the recombination cooling took the kinetic energy from the gas)
@@ -2600,18 +2734,26 @@ RESPONSE_SETS = ("rec", "aug")
 
 
 def _response_inputs(mol, z, de_cm, e_max_cm, params, which):
-    """(ladder, de_cm, h_even, h_odd, h2, extras, energies[, weights[, parent_odd]]) of ``deposit_response`` for set
-    ``which`` of state z: an odd-N_H0 parent appends (weights, True), so the other keys stay as they were."""
+    """(ladder, de_cm, h_even, h_odd, h2, extras, energies[, weights[, parent_odd[, rf_levels]]]) of ``deposit_response``
+    for set ``which`` of state z: an odd-N_H0 parent appends (weights, True), RF levels (``rf_levels``) append
+    (weights, parent_odd, levels), so the other keys stay as they were."""
     inp = _basis_inputs(mol, z, ("draine",), de_cm, e_max_cm, params)
     head = (inp["ladder"], de_cm, tuple(params.h_even), tuple(params.h_odd), tuple(params.h2), inp["extras"])
     odd = (True,) if inp.get("parent_odd") else ()
+    levels = inp.get("rf_levels", ())
+
+    def tail(weights):
+        if levels:
+            return (weights, bool(odd), levels)
+        return (weights,) + odd if (odd or weights is not None) else ()
+
     if which == "rec":
         ip = float(state_threshold(mol, z)) if z < max(mol.charges) else 0.0
-        return head + (tuple(ip + REC_KE_NODES_EV),) + ((None,) + odd if odd else ())
+        return head + (tuple(ip + REC_KE_NODES_EV),) + tail(None)
     if which == "aug":
-        return head + (tuple(K_AUGER_EXCITATION_EV + HEAT_NODES_EV),) + ((None,) + odd if odd else ())
+        return head + (tuple(K_AUGER_EXCITATION_EV + HEAT_NODES_EV),) + tail(None)
     if which == "heat":
-        return head + (tuple(HEAT_NODES_EV),) + ((None,) + odd if odd else ())
+        return head + (tuple(HEAT_NODES_EV),) + tail(None)
     if len(which) == 2:                            # ("ion", shape): the intact states' products
         rows = ionisation_products(mol, z, params, which[1])
     else:                                          # ("ion", shape, shift, ref_shift): the single step out of z - 1 at them
@@ -2621,7 +2763,7 @@ def _response_inputs(mol, z, de_cm, e_max_cm, params, which):
     at = np.cumsum([0] + [e.size for _, _, e, _ in rows])
     for r, (_, _, _, w) in enumerate(rows):
         W[r, at[r]:at[r + 1]] = w
-    return head + (energies, W) + odd
+    return head + (energies,) + tail(W)
 
 
 def _response_rows(inp):
@@ -2661,6 +2803,20 @@ def _build_shares(inp):
     return emission_temperature_shares(**inp)
 
 
+_NO_RF_WARNED = []
+
+
+def _warn_no_rf():
+    """Warn once per process that an explicit non-default ``Params.rf_levels`` gives no state of the library a level
+    (at the default, "malloci07", population RF is off by design: no population molecule has Malloci levels)."""
+    if not _NO_RF_WARNED:
+        import warnings
+
+        warnings.warn("no RF levels in the population; RF is off here (Params.rf_levels gives no library state a level)",
+                      stacklevel=3)
+        _NO_RF_WARNED.append(True)
+
+
 class Population:
     """Band fluxes, charge and intact fractions of a library at an environment (module docstring).
 
@@ -2670,6 +2826,9 @@ class Population:
     bases on disk (None: memory only). ``band_convention`` (``band_conventions``; a name or a
     ``BandConvention``) sets the band positions and profiles of the band fluxes and spectra; "legacy", the default,
     is the Lorentzian 15 / -15 cm^-1 of ``_band_matrix``.
+
+    Recurrent fluorescence: population molecules get no Malloci+07 levels, so population RF is off unless
+    ``Params.rf_levels="uvlib"`` (opt-in; it failed the C0 gate of 2026-12-13), pending clean-up topic 2.
     """
 
     def __init__(self, library, windows_um, local=(), de_cm=100.0, e_max_ev=21.5, params=Params(), cache_dir=None,
@@ -2686,6 +2845,13 @@ class Population:
             raise ValueError(f"anion_h_addition must be 'as_neutral' or 'none', not {params.anion_h_addition!r}")
         if not (isinstance(params.superh_levels, int) and params.superh_levels >= 0):
             raise ValueError(f"superh_levels must be an integer >= 0, not {params.superh_levels!r}")
+        if (params.recurrent_fluorescence and params.rf_levels not in ("malloci07", "none")
+                and not any(rf_levels(m, z, params) for m in given for z in m.charges)):
+            _warn_no_rf()
+        if params.de_cm != Params.de_cm or params.e_max_ev != Params.e_max_ev:
+            raise ValueError(f"Params.de_cm ({params.de_cm:g}) and e_max_ev ({params.e_max_ev:g}) set BaselineModel's grid "
+                             f"only: a Population's cascades take its constructor's de_cm and e_max_ev, its loss cascades "
+                             f"population.LOSS_DE_CM and LOSS_E_MAX_EV")
         if params.ionisation_heating and params.ionising_photons_heat:
             raise ValueError("ionisation_heating (the product's cascade) and ionising_photons_heat (the absorbing state's) "
                              "would count the energy an ionisation leaves twice: choose one")
@@ -2784,7 +2950,9 @@ class Population:
                           d["ladder_h"] if "ladder_h" in d else None, d["ladder_h2"] if "ladder_h2" in d else None,
                           tuple(d[f"ladder_freqs_{k}"] for k in range(1, n_l + 1)),
                           tuple(d[f"ladder_emitted_{k}"] for k in range(1, n_l + 1)),
-                          d["ladder_c2h2"] if "ladder_c2h2" in d else None, d["ladder_hp"] if "ladder_hp" in d else None)
+                          d["ladder_c2h2"] if "ladder_c2h2" in d else None, d["ladder_hp"] if "ladder_hp" in d else None,
+                          float(d["rf_power"]) if "rf_power" in d else 0.0,
+                          tuple(float(v) for v in d["ladder_rf_power"]) if "ladder_rf_power" in d else ())
 
     def _stored(self, inp):
         """(key, stored basis or None) of ``inp``: on disk, or without ``cache_dir`` this process's (``_BASIS_MEMO``).
@@ -2808,6 +2976,7 @@ class Population:
                      ladder_h2=b.ladder_h2 if b.ladder_h2 is not None else np.zeros((4, K_H_G0_GRID.size)),
                      ladder_c2h2=b.ladder_c2h2 if b.ladder_c2h2 is not None else np.zeros((4, K_H_G0_GRID.size)),
                      ladder_hp=b.ladder_hp if b.ladder_hp is not None else np.zeros((4, K_H_G0_GRID.size)),
+                     rf_power=b.rf_power, ladder_rf_power=np.array(b.ladder_rf_power, dtype=float),
                      **{f"ladder_freqs_{k + 1}": f_ for k, f_ in enumerate(b.ladder_freqs)},
                      **{f"ladder_emitted_{k + 1}": e for k, e in enumerate(b.ladder_emitted)})
             os.replace(tmp, self.cache_dir / f"{key}.npz")
@@ -4150,7 +4319,7 @@ class Population:
             mol = self.library[s]
             sp = bare_species(mol, z)
             energies, W = self._flow_energies(mol, z, which)
-            e_cl, Y = bare_event_yields(sp.freqs_cm, sp.einstein_a, bare_channels(mol, self.p), top[s])
+            e_cl, Y = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top[s])
             for c, y in Y.items():
                 p = np.interp(energies * dos.CM_PER_EV, e_cl, y)
                 pe = float(W[idx] @ p) if W is not None else float(p[idx])
@@ -4833,7 +5002,7 @@ class Population:
                 sp = mol.species[z]
                 c2 = tuple(superh_c2h2_e0(nh0, K, z)) if p.superh_carbon_loss == "murga22" else None
                 e_cl, Q = superh_event_yields(sp.freqs_cm, _einstein_a(sp, p), K, superh_e0(p, z), p.h_superh_ds, top,
-                                              p.superh_chemistry == "deep", c2)
+                                              p.superh_chemistry == "deep", c2, rf_levels(mol, z, p))
                 energies, W = self._flow_energies(mol, z, which)
                 for j in range(1, K + 1):
                     for row in range(1, j + 2):                    # n = 1 ... j extra H lost, then C2H2
@@ -5118,7 +5287,7 @@ class Population:
                         continue
                     if z not in yields:
                         sp = bare_species(mol, z)
-                        yields[z] = bare_event_yields(sp.freqs_cm, sp.einstein_a, bare_channels(mol, self.p), top)
+                        yields[z] = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top)
                     e_cl, Y = yields[z]
                     energies, Wf = self._flow_energies(mol, z, which)
                     for c, y in Y.items():

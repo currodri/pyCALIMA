@@ -146,6 +146,46 @@ def malloci_rf_levels(name, charge, **kwargs):
     return rf_levels_from_cross_section(*malloci2007.sigma_of(name, charge), **kwargs)
 
 
+#: ``Params.rf_levels``: where the recurrent-fluorescence levels come from (``rf_levels``)
+RF_LEVEL_SOURCES = ("malloci07", "uvlib", "none")
+_CM_PER_EV = 8065.543937      # dos.CM_PER_EV
+
+
+@lru_cache(maxsize=None)
+def rf_levels(nc, charge, source="malloci07", name=None, structure="mixed"):
+    """Recurrent-fluorescence levels ((E_n [cm^-1], f), ...) of a state with ``nc`` carbon atoms and charge ``charge``.
+
+    - "malloci07": the Malloci+07 spectrum ``name`` (``malloci_rf_levels``; ``baseline.RF_SPECTRA`` names them for
+      BaselineModel's parents), none without a name: no population molecule has one;
+    - "uvlib": the Octopus TD-DFT library's cross section N_C ``uvlib.per_carbon`` of that size and charge
+      (``structure`` "mixed" or "compact", as ``Params.uv_cross_section``), cations only (Z >= +1; Z >= +3 takes the
+      dication's spectrum). Its levels are not those of Malloci+07 within x2 (diagnostics/pahchem/check_rf_levels.py,
+      2026-12-13: k_RF of C24H12+ x2.5-5 "mixed" and x0.003-0.3 "compact", of C54H18+ x17-210 "mixed", x0.95-1.05
+      "compact", at 4-10 eV), so it is opt-in;
+    - "none": no levels.
+
+    Each level is one band of the spectrum at 0.5-3.1 eV (``rf_levels_from_cross_section``).
+    """
+    if source not in RF_LEVEL_SOURCES:
+        raise ValueError(f"rf_levels must be one of {RF_LEVEL_SOURCES}, not {source!r}")
+    if source == "none" or (source == "malloci07" and name is None) or (source == "uvlib" and int(charge) < 1):
+        return ()
+    if source == "malloci07":
+        levels = malloci_rf_levels(name, int(charge))
+    else:
+        from pycalima.pahchem import uvlib
+
+        e = uvlib.library()["energy_ev"]
+        e = e[e <= 4.0]
+        levels = rf_levels_from_cross_section(e, nc * uvlib.per_carbon(nc, int(charge), e, structure=structure))
+    return tuple((float(e) * _CM_PER_EV, float(f)) for e, f in levels)
+
+
+def rf_structure(uv_cross_section):
+    """The ``uvlib`` structure ("compact" or "mixed") that ``Params.uv_cross_section`` takes, for ``rf_levels``."""
+    return "compact" if str(uv_cross_section).split("@")[0].endswith("compact") else "mixed"
+
+
 def sigma_amespahdb(nc, charge, energy_ev) -> np.ndarray:
     """Absorption cross section of the AmesPAHdb suites' ISRF/stellar convolution [cm^2].
 

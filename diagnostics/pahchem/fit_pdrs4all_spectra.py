@@ -117,7 +117,7 @@ def run(args):
     shifts = {int(k): float(v) for k, v in (kv.split(":") for kv in args.ip_shift.split(",") if kv)}
     # --ip-shift replaces the default calibration (population.calibrate_thresholds): empty, the DFT thresholds
     lib = population.shift_thresholds(lib, shifts)
-    stretch = population.LAB_STRETCH_SCALE if args.stretch_scale == "lab" else float(args.stretch_scale)
+    stretch = population.stretch_scale_value(args.stretch_scale)
     params = Params(capture_scale=args.capture_scale, capture_model=args.capture_model,
                     capture_t_power=args.capture_t_power, attachment_fraction=args.attachment_fraction,
                     attachment_model=args.attachment_model, attachment_ea_half=args.attachment_ea_half,
@@ -202,7 +202,7 @@ def _library_and_population(args):
     shifts = {int(k): float(v) for k, v in (kv.split(":") for kv in args.ip_shift.split(",") if kv)}
     # --ip-shift replaces the default calibration (population.calibrate_thresholds): empty, the DFT thresholds
     lib = population.shift_thresholds(lib, shifts)
-    stretch = population.LAB_STRETCH_SCALE if args.stretch_scale == "lab" else float(args.stretch_scale)
+    stretch = population.stretch_scale_value(args.stretch_scale)
     params = Params(capture_scale=args.capture_scale, capture_model=args.capture_model,
                     capture_t_power=args.capture_t_power, attachment_fraction=args.attachment_fraction,
                     attachment_model=args.attachment_model, attachment_ea_half=args.attachment_ea_half,
@@ -559,7 +559,7 @@ def main():
     ap.add_argument("--shape-from", default=None,
                     help="with --fit-shape: a pahchem_spectral_shape_<key>.pkl whose band shape per template and profile is kept "
                          "fixed (no shape fit; the conditions are rescanned): fast sensitivity runs of the charge inputs")
-    ap.add_argument("--stretch-scale", default="1")
+    ap.add_argument("--stretch-scale", default="1", help="CH-stretch Einstein A factor, or 'matrix' (alias 'lab') or 'gas'")
     ap.add_argument("--intact-min", type=float, default=0.5,
                     help="keep a molecule where this share of it emits (see --hydrogenation)")
     ap.add_argument("--hydrogenation", choices=("emit", "intact"), default="emit",
