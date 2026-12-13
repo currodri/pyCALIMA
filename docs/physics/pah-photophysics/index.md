@@ -47,7 +47,7 @@ are:
 | Process | Default | Page |
 |---|---|---|
 | UV absorption | `uv_cross_section = "octopus_library"` | {doc}`absorption` |
-| Vibrational modes, cooling | `modes = "parent"`, `recurrent_fluorescence = True` | {doc}`molecules-cascade` |
+| Vibrational modes, cooling | `modes = "parent"`, `recurrent_fluorescence = True`, `rf_levels = "malloci07"` (RF in the baseline parents only; off in the population) | {doc}`molecules-cascade` |
 | Photoionisation yield | `yield_model = "jochims"`, `yield_cation = "wenzel"` | {doc}`photoionisation` |
 | Charge ladder | `charge_ladder = "cold_limit"`, `threshold_shifts = "dft_ladder"`, `threshold_calibration = "measured"` | {doc}`photoionisation` |
 | Inner-shell ionisation | `kshell = "auger"` | {doc}`photoionisation` |
