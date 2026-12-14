@@ -1691,10 +1691,14 @@ def capture_stop_factors(mol, z, temperature_k, params, p_stop):
     """(rate, energy): the factors on ``capture_coefficient`` and ``capture_energy`` of charge z in hot gas
     (``Params.hot_gas``) when a captured electron must lose its energy in the molecule (Weingartner & Draine 2001,
     Sect. 3.1; ``p_stop`` = ``capture_stopping``). An arrival at E sticks with the effective low-energy sticking s
-    (``attachment_sticking`` x ``_capture_factor``) up to the energy where P_stop peaks, ~20-26 eV (below it the
-    collisions lack the channels that capture slow electrons: vibrations, resonances), and with min(s, P_stop(E)) above it,
-    the bound of energy conservation (the user's choice, 2026-11-04). Arrivals weigh E exp(-E/kT) (1 - U/E), classical
-    focusing; the factors are 1 below ~1e4 K. Returns (rate, energy, energy_low): the factor on the capture rate, on the
+    (``attachment_sticking`` x ``_capture_factor``) up to the energy where P_stop peaks (the argmax on CAPTURE_STOP_EV;
+    ~20-26 eV for z <= 1: below it the collisions lack the channels that capture slow electrons: vibrations, resonances),
+    and with min(s, P_stop(E)) above it, the bound of energy conservation (the user's choice, 2026-11-04). Arrivals
+    weigh E exp(-E/kT) (1 - U/E), classical focusing; for z <= 1 the factors are 1 below ~1e4 K. For z >= 2 they are
+    not: P_stop is largest at the bottom of the grid (C24H12++ 1.33 eV, z = 3 the 1 eV floor), so almost every arrival
+    lies "above the peak" (C24H12 z = 2: rate 0.904, energy_low 0.443 at 1e4 K; 1 - 8e-8 already at 1e3 K). A known
+    defect of this opt-in path, for clean-up topic 7 (UNRESOLVED; strict xfail in test_pahchem_charge_invariants.py).
+    Returns (rate, energy, energy_low): the factor on the capture rate, on the
     mean kinetic energy of the captured electrons, and on the part of it the passages do not hold, the captures at or
     below the peak (those above it lose their energy in passages that ``hot_passages`` counts already). Recombination
     cooling and the "rec" deposit take energy_low (pahchem audit M2)."""

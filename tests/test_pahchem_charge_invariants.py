@@ -239,6 +239,20 @@ def test_hot_gas_capture_stop_factors_are_one_in_cold_gas(temperature_k):
         assert np.allclose(r, 1.0, rtol=0.0, atol=1e-12), (z, r)
 
 
+@pytest.mark.xfail(strict=True, reason="clean-up topic 7: capture_stop_factors takes P_stop's argmax on a grid from 1 eV "
+                   "as the stopping peak, which for z >= 2 sits at the grid's bottom (topic 4 review R1)")
+@pytest.mark.parametrize("temperature_k", [3e3, 1e4])
+@pytest.mark.parametrize("z", [2, 3])
+def test_hot_gas_capture_stop_factors_of_multiply_charged_states_are_one_below_1e4_k(z, temperature_k):
+    """What the singly charged states do (factors 1 to 1e-2 at <= 1e4 K, arrivals below a ~20 eV stopping peak) should
+    hold for z = 2, 3. It does not: C24H12 z = 2 gives (0.904, 0.848, 0.443) at 1e4 K, z = 3 (0.902, 0.876, 0.327). A fix
+    (a peak above the low-energy branch, or WD01's rule) turns this into a pass: then drop the marker."""
+    mol = P.extend_ladder(P.calibrate_thresholds(_raw())[0])
+    p = Params(hot_gas=True)
+    r = P.capture_stop_factors(mol, z, temperature_k, p, P.capture_stopping(mol, z, p))
+    assert np.allclose(r, 1.0, rtol=0.0, atol=1e-2), r
+
+
 # -- the redirect past an emission-limited top (A2, UNRESOLVED C11) ---------------------------------------------------
 def test_redirect_moves_only_the_steps_past_the_top():
     """``_redirect_steps`` on toy arrays, +1 to +3 steps, molecule top 11. Live slots 0-3 only (the live top below the
