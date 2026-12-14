@@ -100,7 +100,7 @@ class Params:
     # or "li_draine" everywhere (before); these two are deprecated (DEPRECATED_UV_CROSS_SECTIONS)
     uv_cross_section: str = "octopus_library"
     ir_scale: float = 1.0                    # ad hoc sensitivity factor on every IR Einstein A (scaled_einstein_a); not an RF proxy
-    yield_model: str = "jochims"             # or "lepage": BaselineModel Montillaud+13's eV form; Population Le Page+01 eq. 14 as printed, ramped to unity above 13.6 eV
+    yield_model: str = "jochims"             # or "lepage": Le Page+01's law in Montillaud+13's eV form (both models; Population ramps it to unity above 13.6 eV; until clean-up topic 3 C2 Population took eq. 14 as printed, photo.yield_lepage2001(form="lepage01"))
     yield_cation: str = "wenzel"             # Z = +1 where Wenzel+20 applies (N_C >= 32, IP2 < 11.3); or "jochims"
     # population only, above the threshold in the EUV: "unity20" (unit yield above max(population.Y_UNITY_EV, T), a step at
     # 20 eV; the top state only there) or "continued" (opt-in, clean-up topic 3 C1: each law to its own end, Jochims+96
@@ -526,7 +526,7 @@ class BaselineModel:
         elif z == 1 and self.p.yield_cation == "wenzel" and self.nc >= 32 and ip < 11.3:
             y = photo.yield_wenzel2020(E_PH, ip, self.nc)
         elif self.p.yield_model == "lepage":
-            y = photo.yield_lepage2001(E_PH, ip)
+            y = photo.yield_lepage2001(E_PH, ip, form="montillaud13")
         else:
             y = photo.yield_jochims1996(E_PH, ip)
         heat_y = np.zeros_like(E_PH) if self.p.ionising_photons_heat else y

@@ -534,7 +534,7 @@ def _yield(mol, z, params=Params(), energy_ev=E_PH):
     """Ionisation (or detachment) yield out of charge z on ``energy_ev`` (default E_PH); zero at the top of the chain.
 
     As the baseline (``Params``): Jochims+96 (or ``yield_model="lepage"``, Le
-    Page+01 eq. 14 as printed), and Wenzel+20 for the cation where it applies
+    Page+01's law in Montillaud+13's eV form, ramped to unity above 13.6 eV), and Wenzel+20 for the cation where it applies
     (``yield_cation``; measured on cation -> dication only, as the baseline). Anions detach with the same yield at the EA,
     or with unit yield above it (``detachment="unity"``). Above 13.6 eV each law runs to its own end
     (``yield_euv="continued"``, opt-in since clean-up topic 3 C1) or steps to unity at Y_UNITY_EV ("unity20", the default).
@@ -557,12 +557,13 @@ def _yield(mol, z, params=Params(), energy_ev=E_PH):
     if z == 1 and params.yield_cation == "wenzel" and mol.nc >= 32 and threshold < 11.3:   # cation -> dication only
         y = photo.yield_wenzel2020(E, threshold, mol.nc)
     elif params.yield_model == "lepage":
-        # Le Page's law is fitted up to 13.6 eV (Verstraete+90's yields) and is a bump about d = 14.9 eV, falling
-        # back to zero above it; above 13.6 eV it rises linearly to unity at Y_UNITY_EV instead (as the anion's
-        # statistical detachment does)
+        # Le Page's law in Montillaud+13's eV form, as BaselineModel (the form that fits Verstraete+90's coronene yields;
+        # until clean-up topic 3, C2, Le Page+01 eq. 14 as printed, still photo.yield_lepage2001(form="lepage01")), is
+        # fitted up to 13.6 eV and is a bump about d = 14.89 eV, falling back to zero above it; above 13.6 eV it rises
+        # linearly to unity at Y_UNITY_EV instead (as the anion's statistical detachment does)
         lyman = E_PH_FUV[-1]
-        y_ly = float(photo.yield_lepage2001(lyman, threshold, form="lepage01"))
-        y = np.where(E <= lyman, photo.yield_lepage2001(E, threshold, form="lepage01"),
+        y_ly = float(photo.yield_lepage2001(lyman, threshold, form="montillaud13"))
+        y = np.where(E <= lyman, photo.yield_lepage2001(E, threshold, form="montillaud13"),
                      y_ly + (1.0 - y_ly) * np.clip((E - lyman) / (Y_UNITY_EV - lyman), 0.0, 1.0))
     else:
         y = photo.yield_jochims1996(E, threshold)

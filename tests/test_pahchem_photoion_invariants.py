@@ -81,11 +81,13 @@ def test_yields_are_continuous_at_the_wenzel_joins_and_the_lyman_limit(variant):
 
 
 def test_lepage_jumps_at_threshold():
-    """Le Page+01's law starts above zero at its threshold (documented exception to continuity)."""
+    """Le Page+01's law starts above zero at its threshold, 0.8 exp[-b (d - IP_cor)^4] (documented exception to
+    continuity): 0.0059 in Montillaud+13's eV form (Population's since clean-up topic 3 C2), 0.101 as printed."""
     m = _mols()[1]
     t = float(P.state_threshold(m, 0))
     y = P._yield(m, 0, VARIANTS["lepage"], energy_ev=np.array([t - 1e-6, t]))
-    assert y[0] == 0.0 and y[1] > 0.02
+    assert y[0] == 0.0 and y[1] == pytest.approx(0.8 * np.exp(-0.00128 * (14.89 - 7.02) ** 4), rel=1e-12)
+    assert float(photo.yield_lepage2001(t, t, form="lepage01")) > 0.1
 
 
 CONTINUED = Params(yield_euv="continued")
@@ -426,3 +428,29 @@ def test_returned_anion_yield_is_a_copy_and_at_most_one():
         y[:] = -1.0
         y2 = P._yield(m, -1, Params())
         assert y2.min() >= 0.0 and y2.max() == 1.0
+
+
+# -- the Le Page form (clean-up topic 3, C2) --------------------------------------------------------------------------
+def test_lepage_takes_the_same_form_in_both_models():
+    """``yield_model="lepage"``: BaselineModel and Population give the same Y on the baseline's grid (to 13.6 eV) for
+    the same threshold, Montillaud+13's eV form."""
+    from pycalima.pahchem.baseline import E_PH as E_B, BaselineModel, Environment
+
+    m = _mols()[0]
+    p = Params(yield_model="lepage")
+    bm = BaselineModel("C24", m.species[0], p)
+    ip = bm.ionisation_energy(0, m.nh)
+    cell = P.shift_thresholds([m], {0: ip - m.ionisation_ev[0]})[0]
+    field = Environment("pdr", 1e3, 1e4, 1.0, 500.0, 40000).field()
+    y_b, _ = bm._absorption(field, photo.sigma_uv(m.nc, 0, E_B, p.uv_cross_section), 0, m.nh)
+    np.testing.assert_array_equal(P._yield(cell, 0, p, energy_ev=E_B), y_b)
+    np.testing.assert_array_equal(y_b, photo.yield_lepage2001(E_B, ip, form="montillaud13"))
+
+
+def test_lepage_meets_verstraete_coronene_yields():
+    """Coronene as the law's own reference (c = 1: threshold = IP_cor = 7.02 eV): 0.625 and 0.78 at 11 and 13.6 eV
+    (Verstraete+90 as Jochims+96 quote them), within 0.05 (0.597, 0.797). With IP 7.29 and IP_cor 7.02, 0.571 at 11 eV."""
+    m = _mols()[0]
+    cell = P.shift_thresholds([m], {0: 7.02 - m.ionisation_ev[0]})[0]
+    y = P._yield(cell, 0, Params(yield_model="lepage"), energy_ev=np.array([11.0, 13.6]))
+    np.testing.assert_allclose(y, [0.625, 0.78], atol=0.05)

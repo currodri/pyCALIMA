@@ -579,10 +579,14 @@ def yield_lepage2001(energy_ev, ip_ev, ip_coronene_ev=7.02, form="montillaud13")
 
     Fitted below 13.6 eV only. The quartic is symmetric about d, so above d
     the expression falls back to zero; ``population._yield`` replaces it
-    there by a ramp to unity.
+    there by a ramp to unity. Both models take the eV form (``Params.yield_model="lepage"``; clean-up topic 3, C2);
+    the printed form serves the Le Page+01 reproduction (``lepage01``).
 
     Coronene (IP 7.29 eV) against Verstraete+90's yields (as Jochims+96 quote them): 0.1, 0.625, 0.78 at 8.9, 11
-    and 13.6 eV; the printed form gives 0.40, 0.71, 0.80, Montillaud's eV form 0.15, 0.60, 0.80 (the eV form fits).
+    and 13.6 eV; with coronene as its own reference (c = 1) the printed form gives 0.40, 0.71, 0.80, Montillaud's eV form
+    0.15, 0.60, 0.80 (the eV form fits). With ``ip_coronene_ev`` 7.02 (Le Page's) and IP 7.29, c = 1.036: 0.36, 0.70,
+    0.80 and 0.12, 0.57, 0.80. At its threshold the law starts at 0.8 exp[-b (d - IP_cor)^4]: 0.0059 in the eV form,
+    0.101 printed.
     """
     E = np.asarray(energy_ev, dtype=float)
     if form == "montillaud13":
