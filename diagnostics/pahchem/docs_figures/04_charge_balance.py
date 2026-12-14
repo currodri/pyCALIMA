@@ -156,7 +156,7 @@ def fig_attachment(lib, out):
     ax.scatter([m.nc for m in cal], fe, s=7, color=COL[2], alpha=0.55, lw=0, label=r"EA logistic (comparison)")
     fa = [k / chemistry.electron_capture(14, 0, x) for x, k in ANTHRACENE_LAB.items()]
     g = np.sqrt(min(fa) * max(fa))
-    ax.errorbar([14 * 1.08], [g], yerr=[[g - min(fa)], [max(fa) - g]], fmt="s", color="k", mfc="none", ms=7, capsize=3,
+    ax.errorbar([14], [g], yerr=[[g - min(fa)], [max(fa) - g]], fmt="s", color="k", mfc="none", ms=7, capsize=3,
                 lw=1.2, label=r"anthracene, flow tubes")
     for x, mk in ((400, "o"), (625, "s")):
         k = C60_LAB[x]
@@ -175,6 +175,8 @@ def fig_attachment(lib, out):
     bx.scatter([m.nc for m in cal], fs, s=7, color=COL[0], alpha=0.6, lw=0, label=r"library anions, defaults (300 K)")
     bx.errorbar([24], [DENIFL_FSE], yerr=[[DENIFL_FSE * (1 - 1 / DENIFL_FACTOR)], [DENIFL_FSE * (DENIFL_FACTOR - 1)]],
                 fmt="D", color="k", ms=7, capsize=3, lw=1.2, label=r"coronene, Denifl et al. (factor 10)")
+    bx.plot([24], [P.attachment_sticking(cor, 300.0, p)], "D", mfc="none", mec=COL[0], mew=1.5, ms=8,
+            label=r"coronene, model")
     print(f"coronene f s_e(300 K): model {P.attachment_sticking(cor, 300.0, p):.3g}")
     for lo, hi in ((14, 24), (40, 120)):
         q = [(m.nc >= lo) & (m.nc <= hi) for m in cal]

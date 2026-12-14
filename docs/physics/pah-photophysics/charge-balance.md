@@ -206,7 +206,7 @@ a way over the Coulomb barrier (hot gas is in {doc}`energetic-particles`).
 $\pm$ 50 %) frees an electron. It was measured on dehydrogenated anions only (C$_6$H$_5^-$, C$_{10}$H$_7^-$, C$_{14}$H$_9^-$), with
 efficiencies of 0.42, 0.34 and 0.30 falling with size, and nothing is measured for an intact anion. The default
 (`associative_detachment="dehydrogenated"`) therefore applies it to the dehydrogenated anions only. The charge chain follows the intact
-molecule, so there it is zero, and `"all"` applies it to every anion.
+molecule, so by default the reaction does not act on it; `"all"` applies it to every anion.
 
 **Metal adducts.** With `metal_adducts=True`, Na$^+$, Mg$^+$, Fe$^+$ and Si$^+$ also bind to a neutral below the
 charge-transfer threshold, as a $+1$ step at the same Langevin rate. No formation rate is measured: Caraiman & Böhme
@@ -248,8 +248,8 @@ left panel has the Draine field with old-star light, the right panel without.
 All the steps above are combined into one chain per molecule, which is solved for its steady state. This section gives
 the steps and the balance.
 
-The steps up are photoionisation and photodetachment, associative detachment, and charge transfer from ions. The
-steps down are electron captures and, for hot ions, proton emission ({doc}`destruction`). Some processes jump
+The steps up are photoionisation and photodetachment, associative detachment, mutual neutralisation and charge transfer
+from ions. The steps down are electron captures and, for internally hot cations, proton emission ({doc}`destruction`). Some processes jump
 several charges at once: the carbon 1s absorption and its Auger decay (`kshell="auger"`, in fields that reach 282 eV),
 the opt-in double ionisation, and the opt-in cosmic-ray and hot-gas passages ({doc}`photoionisation`,
 {doc}`energetic-particles`). No net flux crosses any cut between charge $i$ and $i+1$:
@@ -293,7 +293,8 @@ the gas as the recombination cooling $\Lambda_{\rm rec} = \sum n_e f(z)\,\alpha_
 the kinetic energy of the photoelectrons as the photoelectric heating $\Gamma_{\rm pe}$ ({doc}`photoionisation`). In gas of
 $10^4$ K or hotter the stopping of fast captured electrons is in {doc}`energetic-particles`.
 
-The figure and the table give the channels per absorbed photon power for C$_{54}$H$_{18}$ in two clouds.
+The figure and the table give the channels per absorbed photon power for C$_{54}$H$_{18}$ in two clouds. The table
+reads them at the grid points nearest each cloud's own $\psi$ (1900 and 10).
 
 | Channel | Gas or molecule | Diffuse cloud, $\psi = 1.8\times10^3$ | Translucent cloud, $\psi = 12$ |
 |---|---|---|---|
@@ -332,7 +333,7 @@ each cloud's own $\psi$.
 The budgets close to round-off. The electrons freed, less those captured, equal the protons emitted less the charge the
 ions take, to $2\times10^{-15}$ of the capture flux. The recombination deposit equals the number of captures times
 IP $+ \langle E_k\rangle$, and the cooling equals the captures times $\langle E_k\rangle$, to $4\times10^{-16}$. In the translucent cloud
-the infrared power rises by the charge-transfer energy to 0.02 %. `gas_rates` is not available for the joint charge and hydrogenation
+the infrared power rises by exactly the deposited charge-transfer energy, to 0.02 %. `gas_rates` is not available for the joint charge and hydrogenation
 chain (`hydrogen_chain="joint"`).
 
 ## Parameters
