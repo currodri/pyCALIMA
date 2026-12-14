@@ -22,9 +22,14 @@ Per state whose three kicks have reached T = 20 (``plot_dial3_library.states``),
    keeps sigma >= 0. Unlike a convolution whose kernel width follows the source energy, it does not drift strength
    down the width gradient. That drift (w w' sigma) piled strength into the grid point where the width starts, and
    pushed it below 13.6 eV. The profile is empirical and labelled as such (the no-ad-hoc-factors rule).
-3. **Positions:** ``--shift D`` (default 0.4) moves the neutrals' bands below 6 eV up by D eV, fading out by 10 eV (ad hoc,
-   labelled as such; ions are not shifted), because TD-LDA puts them 0.3-0.65 eV too low (docs §5). ``--shift 0`` keeps TD-LDA's;
-   the npz carries both variants.
+3. **Positions:** ``--shift D`` (default 0.4) moves the neutrals' bands below 6 eV up by D eV, fading out by 10 eV (ions are
+   not shifted), because TD-LDA puts them 0.3-0.65 eV too low (docs §5). The 0.4 eV is a calibration to measured band
+   positions: mean -0.03 eV, RMS 0.18 eV on 7 bands in pyrene, ovalene and HBC (TD-LDA -0.43 / 0.46 eV). A per-molecule
+   hybrid shift (``derive_neutral_shift.py``, clean-up topic 2) was tried and failed: its window centroid is unstable for
+   coronene, ovalene and C42H16, the other 21 neutrals give +0.06 to +0.43 eV. ``--shift 0`` keeps TD-LDA's; the npz
+   carries both variants. F8 of clean-up topic 2 waits for the next rebuild: ``shift_bands``'s ``np.interp`` should take
+   ``left=0``, so that the nodes below E[0] + d get zero, not the first node's sigma (not done here, to keep the
+   shipped library byte-identical).
 4. **EUV and X-rays:** the atoms' photoionisation cross sections, Verner phfit2 C 1s + 2s + 2p (``wdb06_atomic``)
    and hydrogenic H 1s, with the valence part normalised to TD-LDA.
    - TD-LDA is kept to 80 eV. Its excess over the atoms at 30-54.4 eV (x1.33) is real: measured benzene shows x1.30
@@ -220,7 +225,7 @@ def write(out, rows, rows0, table, shift, kedge):
     note = (f"s0 {S0} eV to 7.5 eV, {S_MID} eV at 14-30 eV, {S_TOP} eV above 40 eV; hand-over cos^2 {E_JOIN[0]}-{E_JOIN[1]} eV to the "
             f"atoms (valence x k); C 1s: " + ("measured gas-phase pyrene ISEELS (Gordon+ 2003) to 296 eV, atomic from 310 eV"
                                               if kedge is not None else "atomic (Verner) from 291 eV")
-            + f"; neutrals' bands below 6 eV shifted up by {shift} eV (ad hoc, tapering out by 10 eV), ions TD-LDA's; "
+            + f"; neutrals' bands below 6 eV shifted up by {shift} eV (calibrated to measured band positions, tapering out by 10 eV), ions TD-LDA's; "
             f"sigma_cm2_tdlda has TD-LDA positions throughout")
     np.savez_compressed(
         out / "pah_sigma_library.npz", energy_ev=E_OUT, label=np.array([r[0] for r in rows]),
@@ -319,7 +324,8 @@ def main():
                     help="also write the cations' and dications' RF levels per molecule for pycalima.pahchem.uvlib "
                          "(pah_uv_rf_levels.npz)")
     ap.add_argument("--shift", type=float, default=0.4,
-                    help="ad hoc uniform upward shift [eV] of the NEUTRALS' bands below 6 eV (tapering out by 10 eV); 0 keeps "
+                    help="uniform upward shift [eV] of the NEUTRALS' bands below 6 eV (tapering out by 10 eV), calibrated to "
+                         "measured band positions (mean -0.03 eV, RMS 0.18 eV on 7 bands); 0 keeps "
                          "TD-LDA's positions. Default 0.4 (docs/physics/pah-photophysics/absorption.md)")
     ap.add_argument("--ck-edge", type=Path, default=None,
                     help="measured gas-phase C 1s oscillator strength per carbon (E [eV], f [1e-2 per eV]), e.g. the pyrene curve "

@@ -95,8 +95,8 @@ class Params:
     # photophysics
     sigma_scale: float = 1.0
     # UV absorption (``photo.sigma_uv``): our Octopus TD-DFT library (``uvlib``; the default since 2026-11-01, with the neutrals' bands
-    # shifted up 0.4 eV, ad hoc and labelled in docs/physics/pah-photophysics/open-questions.md; "octopus_library_tdlda" keeps TD-LDA's
-    # positions), Berne+22's Malloci+07 average per C at 5-30 eV with Li & Draine outside ("malloci_average", the default from 2026-10-26),
+    # shifted up 0.4 eV, a calibration to measured band positions: mean -0.03 eV, RMS 0.18 eV on 7 bands in pyrene, ovalene and
+    # HBC, TD-LDA -0.43 / 0.46 eV (clean-up topic 2, D1); "octopus_library_tdlda" keeps TD-LDA's positions), Berne+22's Malloci+07 average per C at 5-30 eV with Li & Draine outside ("malloci_average", the default from 2026-10-26),
     # or "li_draine" everywhere (before); these two are deprecated (DEPRECATED_UV_CROSS_SECTIONS)
     uv_cross_section: str = "octopus_library"
     ir_scale: float = 1.0                    # ad hoc sensitivity factor on every IR Einstein A (scaled_einstein_a); not an RF proxy

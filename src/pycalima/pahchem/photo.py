@@ -401,7 +401,8 @@ MALLOCI_AVERAGE_MOLECULES = ("ovalene", "tetrabenzocoronene", "circumbiphenyl", 
                              "hexabenzocoronene", "dicoronylene", "circumcoronene", "circumovalene")
 #: where the Malloci average is used [eV]; Li & Draine outside (module docstring)
 MALLOCI_AVERAGE_RANGE_EV = (5.0, 30.0)
-#: ``octopus_library`` is ``pycalima.pahchem.uvlib``'s rule (docs/physics/pah-photophysics/absorption.md) with the neutrals' 0.4 eV shift and
+#: ``octopus_library`` is ``pycalima.pahchem.uvlib``'s rule (docs/physics/pah-photophysics/absorption.md) with the neutrals' 0.4 eV shift
+#: (calibrated to measured band positions: mean -0.03 eV, RMS 0.18 eV on 7 bands in pyrene, ovalene and HBC; TD-LDA -0.43 / 0.46 eV) and
 #: the mean over isomers; the suffixes ``_tdlda`` (TD-LDA's positions) and ``_compact`` (the circumcoronene family alone) select the others
 UV_CROSS_SECTIONS = ("malloci_average", "li_draine", "octopus_library", "octopus_library_tdlda", "octopus_library_compact",
                      "octopus_library_tdlda_compact")

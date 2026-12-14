@@ -15,8 +15,12 @@ assembled to 10 keV by ``diagnostics/pahchem/octopus/build_library.py`` and stor
   geometry: coronene a triplet, the others closed-shell singlets); ``proxy`` flags an anchor that takes another charge's, none now;
 - the hydrogen count does not enter. Above ~80 eV, where H 1s adds to the atomic sum, the spectra carry the library's mean H/C.
 
-Two options select what the anchors are. ``positions``: ``"shifted"`` (default) moves the neutrals' bands below 6 eV up by 0.4 eV
-(ad hoc, docs/physics/pah-photophysics/absorption.md); ``"tdlda"`` keeps TD-LDA's positions. ``structure``: ``"mixed"`` (default) uses the equal-weight mean over every
+Two options select what the anchors are. ``positions``: ``"shifted"`` (default) moves the neutrals' bands below 6 eV up by 0.4 eV,
+calibrated to measured band positions: mean -0.03 eV, RMS 0.18 eV on 7 bands in pyrene, ovalene and HBC (TD-LDA's own: -0.43 /
+0.46 eV; docs/physics/pah-photophysics/absorption.md). A per-molecule hybrid derivation (B3LYP sTD-DFT minus TD-LDA,
+diagnostics/pahchem/octopus/derive_neutral_shift.py, clean-up topic 2) was tried and failed its gate: the window centroid is
+unstable for coronene, ovalene and C42H16 (-1.2 to -1.6 eV), the other 21 neutrals give +0.06 to +0.43 eV, and it never beat
+the uniform shift. ``"tdlda"`` keeps TD-LDA's positions. ``structure``: ``"mixed"`` (default) uses the equal-weight mean over every
 library molecule of a size (the C24-C42 isomers and the five C54, four C96 and two C150 ones; at C16 only pyrene exists, so it equals
 ``"compact"`` there; C42H24_3973 is missing, its +1 state never ran), ``"compact"`` the circumcoronene family alone. No compact C42 was run: that anchor is interpolated from C32 and
 C54.
