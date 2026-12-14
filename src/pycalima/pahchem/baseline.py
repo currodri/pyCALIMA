@@ -615,7 +615,10 @@ class BaselineModel:
         net.add("H addition, neutrals", np.where((Z == 0) & can_add, neutral * env.n_h, 0.0), dnh=+1)
         ad_from = {"dehydrogenated": NH < self.nh0, "all": can_add}[p.associative_detachment]
         net.add("associative detachment", np.where((Z == -1) & ad_from, ASSOCIATIVE_DETACHMENT * env.n_h, 0.0), dz=+1, dnh=+1)
-        if p.associative_detachment == "all":    # from the N_H cap it lands on the cap (clean-up topic 4, F2; D8)
+        # From the N_H cap it lands on the cap (clean-up topic 4, F2; D8). Assumed: the H that detaches the electron
+        # leaves again, so dnh = 0 takes no H from the gas, and no H2 is counted from this path
+        # (check_pah_h2_formation.py counts only the plain "associative detachment" flux).
+        if p.associative_detachment == "all":
             net.add("associative detachment, at the N_H cap",
                     np.where((Z == -1) & (NH == top_nh), ASSOCIATIVE_DETACHMENT * env.n_h, 0.0), dz=+1)
         er = chemistry.cross_section_rate(T, p.eley_rideal_a2) * env.n_h
