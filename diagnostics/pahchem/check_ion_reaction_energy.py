@@ -19,7 +19,8 @@ Results (2026-12-14, before D-1), C24H12, C54H18, C96H24, C216H36, over the abso
 2e-4, 1e-4 in the diffuse cell; 0.019, 9e-4, 4e-4, 2e-4 in the translucent cell; 3e-5-7e-5 in the NGC 7023 PDR. Mutual
 neutralisation 5e-6, 1.6e-3, 2.7e-3, 1.3e-3 (diffuse); 3.2e-3, 0.165, 0.119, 0.045 (translucent); <= 9e-5 (PDR). The
 2-17 % of the code scan (c11a) is mostly mutual neutralisation; the charge transfer is large only for C24H12, whose
-anion is rare.
+anion is rare. After D-1, ct_dep = ct in every cell and the translucent cell's IR power rises by 0.9998-1.000
+x ct (C24H12-C216H36); the charge fractions do not change.
 
     check_ion_reaction_energy.py [--npz out.npz]
 """

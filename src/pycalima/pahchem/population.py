@@ -4154,27 +4154,45 @@ class Population:
         return self._ion_ups[env]
 
     def _ion_heat(self, env):
-        """{(s, slot): [(node, k)]} [s^-1 per molecule in the slot]: the ions' exothermic charge transfer onto its cation
-        (``Params.hot_gas``, ``ion_up_rate``) leaves IP(X) - IP(PAH^z) in the product z + 1 (the user's choice of
-        2026-11-05), split between the two HEAT_NODES_EV about it keeping its mean (its "heat" responses); an endothermic
-        one leaves nothing (its deficit is the gas's, ``transfer_cooling``). The last CHAIN_MEMO environments are kept."""
+        """{(s, slot): [(node, k)]} [s^-1 per molecule in the slot]: the exothermic charge transfers out of the slot leave
+        IP(X) - IP(PAH^z) in the product z + 1, split between the two HEAT_NODES_EV about it keeping its mean (its "heat"
+        responses), the rule of the user's choice of 2026-11-05:
+
+        - onto the neutral (z = 0, at every T; clean-up topic 4 D-1, the user's decision D4 of 2026-12-14; before, none):
+          every ion with IP(X) > IP(0) at its ``chemistry.ion_neutral_rate``, de = IP(X) - IP(0) into PAH+. All of it to
+          PAH+ is an upper bound: the share the atom keeps as excitation and the pair as kinetic energy are unmeasured.
+          The 40 % of C+ + PAH that accretes the C (Canosa+95) deposits the same de, also an upper bound. The [M-PAH]+
+          adducts below the threshold (``Params.metal_adducts``, unmeasured) deposit nothing;
+        - onto cations (z >= 1, ``Params.hot_gas``, ``ion_up_rate``): de = IP(X) - IP(PAH^z); an endothermic one leaves
+          nothing (its deficit is the gas's, ``transfer_cooling``).
+
+        Mutual neutralisation (z = -1) deposits nothing: its exothermicity IP(X) - EA goes mostly into the atom's
+        excitation (the Landau-Zener crossing at large R), unmeasured for PAH-. The last CHAIN_MEMO environments are
+        kept."""
         if env not in self._ion_heats:
             heat = {}
-            if self.p.hot_gas:
-                for s, mol in enumerate(self.library):
-                    for z in mol.charges:
-                        if z < 1:
-                            continue
+
+            def add(s, i, k, de):
+                j = min(int(np.searchsorted(HEAT_NODES_EV, de, side="right")) - 1, HEAT_NODES_EV.size - 2)
+                u = (de - HEAT_NODES_EV[j]) / (HEAT_NODES_EV[j + 1] - HEAT_NODES_EV[j])
+                rows = heat.setdefault((s, i), [])
+                rows += [(j, k * (1.0 - u))] if j > 0 else []   # E* = 0 heats nothing
+                rows.append((j + 1, k * u))
+
+            for s, mol in enumerate(self.library):
+                for z in mol.charges:
+                    if z == 0 and z + 1 in mol.charges:
+                        for ion, n in getattr(env, "ions", ()):
+                            de = chemistry.IONS[ion][1] - state_threshold(mol, 0)
+                            if de > 0.0:
+                                add(s, z - self.zmin, n * chemistry.ion_neutral_rate(mol.nc, mol.nh, ion,
+                                                                                    self.p.ion_neutral_efficiency), de)
+                    elif z >= 1 and self.p.hot_gas:
                         for ion, n in getattr(env, "ions", ()):
                             de = chemistry.IONS[ion][1] - state_threshold(mol, z)
-                            if de <= 0.0:
-                                continue
-                            k = n * chemistry.ion_cation_transfer(mol.nc, mol.nh, z, ion, env.temperature_k)
-                            j = min(int(np.searchsorted(HEAT_NODES_EV, de, side="right")) - 1, HEAT_NODES_EV.size - 2)
-                            u = (de - HEAT_NODES_EV[j]) / (HEAT_NODES_EV[j + 1] - HEAT_NODES_EV[j])
-                            rows = heat.setdefault((s, z - self.zmin), [])
-                            rows += [(j, k * (1.0 - u))] if j > 0 else []   # E* = 0 heats nothing
-                            rows.append((j + 1, k * u))
+                            if de > 0.0:
+                                add(s, z - self.zmin, n * chemistry.ion_cation_transfer(mol.nc, mol.nh, z, ion,
+                                                                                       env.temperature_k), de)
             if len(self._ion_heats) >= CHAIN_MEMO:
                 del self._ion_heats[next(iter(self._ion_heats))]
             self._ion_heats[env] = heat

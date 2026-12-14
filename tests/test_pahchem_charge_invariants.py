@@ -426,3 +426,54 @@ def test_lab_pahs_and_lab_trend_ignore_the_ion_source(tmp_path, monkeypatch):
     assert chemistry.lab_sticking_fit("pahs") == pahs and chemistry.lab_recombination_fit() == trend
     chemistry._LAB_STICKING.clear()
     chemistry._LAB_FIT.clear()
+
+
+# -- the ion-reaction energy (D-1) ------------------------------------------------------------------------------------
+TRANSLUCENT = Environment("translucent", 0.1, 500.0, 0.07, 50.0, None, ions=(("C+", 0.07), ("Mg+", 1e-3)))
+
+
+@pytest.mark.parametrize("env", [DIFFUSE, TRANSLUCENT], ids=["diffuse", "translucent"])
+def test_charge_transfer_onto_neutrals_deposits_its_exothermicity_in_the_cation(env):
+    """``_ion_heat`` (D-1): every ion with IP(X) > IP(0) leaves k_L (IP(X) - IP(0)) in PAH+ at every T: the heat rows of
+    the neutral carry sum k de to 1e-12 and their rates sum to <= sum k; no row on any other charge without hot gas
+    (mutual neutralisation deposits nothing); the "heat" flows land on the cation at f(0) times those rates."""
+    pop = _pop()
+    heat = pop._ion_heat(env)
+    i0 = -pop.zmin
+    for s, mol in enumerate(pop.library):
+        assert set(k for k in heat if k[0] == s) == {(s, i0)}
+        k, de = [], []
+        for ion, n in env.ions:
+            d = chemistry.IONS[ion][1] - float(P.state_threshold(mol, 0))
+            if d > 0.0:
+                k.append(n * chemistry.ion_neutral_rate(mol.nc, mol.nh, ion))
+                de.append(d)
+        rows = heat[(s, i0)]
+        nodes = np.array([P.HEAT_NODES_EV[j] for j, _ in rows])
+        rates = np.array([r for _, r in rows])
+        assert abs(rates @ nodes - np.dot(k, de)) <= 1e-12 * np.dot(k, de)
+        assert rates.sum() <= sum(k) * (1.0 + 1e-12)
+    f = pop.charge_matrix(env)
+    got, want = {}, {}
+    for s, z, which, idx, rate, baked in pop._deposit_flows(env, f):
+        if which == "heat":
+            assert z == 1
+            got[(s, idx)] = got.get((s, idx), 0.0) + rate
+    for (s, i), rows in heat.items():
+        for j, r in rows:
+            want[(s, j)] = want.get((s, j), 0.0) + f[s, i] * r
+    assert got.keys() == want.keys() and all(got[k] == pytest.approx(want[k], rel=1e-14) for k in got)
+
+
+def test_ions_below_the_threshold_and_cells_without_ions_deposit_nothing():
+    """Na+ (IP 5.14 eV, below every PAH's IP) leaves no heat row, with the adducts on too (unmeasured: they deposit
+    nothing); a cell without ions has no row and no "heat" flow, so its results are those before D-1 (G-inv)."""
+    from dataclasses import replace
+
+    pop = _pop(Params(metal_adducts=True))
+    assert pop._ion_heat(replace(DIFFUSE, ions=(("Na+", 1e-3),))) == {}
+    assert P.ion_up_rate(pop.library[0], 0, replace(DIFFUSE, ions=(("Na+", 1e-3),)), pop.p) > 0.0     # the adduct
+    bare = replace(DIFFUSE, ions=())
+    plain = _pop()
+    assert plain._ion_heat(bare) == {}
+    assert not any(fl[2] == "heat" for fl in plain._deposit_flows(bare))

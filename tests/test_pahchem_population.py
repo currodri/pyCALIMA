@@ -765,7 +765,7 @@ def test_ions_take_electrons_from_cations_at_the_c60_capture_and_leave_the_exoth
     their figure (to the reading's ~20 %) where it is fitted, and falls with speed; ``capture_efficiency_mean`` lies
     between its values at the ends of the energies averaged. ``Population._ion_heat`` (``Params.hot_gas``): each
     exothermic transfer onto a cation leaves IP(X) - IP(PAH^z) in the product, split between two heat nodes keeping its
-    mean; none without hot gas."""
+    mean; without hot gas only the transfers onto the neutral do (at every T, since clean-up topic 4 D-1)."""
     from pycalima._paths import get_external_data_path
     from pycalima.pahchem import chemistry
     from pycalima.pahchem.baseline import Params
@@ -788,7 +788,9 @@ def test_ions_take_electrons_from_cations_at_the_c60_capture_and_leave_the_exoth
     env = Environment("hot", 1.0, 1e-4, 1.0, 1e6, None, optical_isrf=0.0, ions=(("H+", 1.0), ("He+", 0.1)))
     pop = population.Population([mol], WINDOWS, params=Params(hot_gas=True))
     heat = pop._ion_heat(env)
-    assert heat and population.Population([mol], WINDOWS)._ion_heat(env) == {}
+    cold = population.Population([mol], WINDOWS)
+    assert heat and set(cold._ion_heat(env)) == {(0, -cold.zmin)}                     # the neutral's only
+    assert all(heat[k] == v for k, v in cold._ion_heat(env).items())
     mol = pop.library[0]                                            # its cold-limit ladder
     for z in mol.charges:
         rows = heat.get((0, z - pop.zmin), [])
@@ -797,6 +799,9 @@ def test_ions_take_electrons_from_cations_at_the_c60_capture_and_leave_the_exoth
             d = chemistry.IONS[ion][1] - population.state_threshold(mol, z)
             if z >= 1 and d > 0.0:
                 k.append(n * chemistry.ion_cation_transfer(mol.nc, mol.nh, z, ion, 1e6))
+                de.append(d)
+            elif z == 0 and d > 0.0:
+                k.append(n * chemistry.ion_neutral_rate(mol.nc, mol.nh, ion))
                 de.append(d)
         assert bool(rows) == bool(k)
         if k:
