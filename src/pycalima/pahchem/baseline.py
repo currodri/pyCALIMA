@@ -100,8 +100,19 @@ class Params:
     # or "li_draine" everywhere (before); these two are deprecated (DEPRECATED_UV_CROSS_SECTIONS)
     uv_cross_section: str = "octopus_library"
     ir_scale: float = 1.0                    # ad hoc sensitivity factor on every IR Einstein A (scaled_einstein_a); not an RF proxy
-    yield_model: str = "jochims"             # or "lepage"
+    yield_model: str = "jochims"             # or "lepage": Le Page+01's law in Montillaud+13's eV form (both models; Population ramps it to unity above 13.6 eV; until clean-up topic 3 C2 Population took eq. 14 as printed, photo.yield_lepage2001(form="lepage01"))
     yield_cation: str = "wenzel"             # Z = +1 where Wenzel+20 applies (N_C >= 32, IP2 < 11.3); or "jochims"
+    # population only, above the threshold in the EUV: "unity20" (unit yield above max(population.Y_UNITY_EV, T), a step at
+    # 20 eV; the top state only there) or "continued" (opt-in, clean-up topic 3 C1: each law to its own end, Jochims+96
+    # unity at T + 9.2 eV, Wenzel+20's beta above 15 eV, the top state Jochims at its threshold). With "continued" a
+    # Wenzel cation of N_C 32-49 (beta < 1) absorbs without ionising up to the field's top: its cascades then run to
+    # ~530 eV in a field to 500 eV and beyond (C43H17+ in X-rays: 12.7 GB and 320 s for one state, 1 s before).
+    # "unity20" stays the default (the user's decision on clean-up topic 3, 2026-12-14) and "continued" an opt-in, for two
+    # reasons: Wenzel+20's beta is measured to 20 eV only, and "continued" holds it constant beyond, a non-ionising share
+    # with no data behind it; and in library mode (uncalibrated ladders, 1382 of 1417 v4.00 tops below 13.6 eV) and in the
+    # group tables' +2 the top state's Jochims+96 yield starts below 13.6 eV, so it ionises out of the chain in FUV
+    # fields. The cold-limit default ladders are not affected (lowest top threshold 21.87 eV)
+    yield_euv: str = "unity20"
     # population only, Z >= +2 (no yield measured): "none" (the lab laws, unity above max(20 eV, IP)), "window" (opt-in
     # bound: capped by photo.yield_coulomb_window, the Coulomb-bound electrons autoionising against relaxation, u_c from
     # the Z = +1 data) or "y2" (WD01's escape fraction, none of them autoionising; excluded at Z = +1)
@@ -115,7 +126,7 @@ class Params:
     ionising_photons_heat: bool = False
     # charge
     capture_scale: float = 1.0
-    detachment: str = "valence"              # anion photodetachment: "valence" (statistical + valence photodetachment; default since 2026-10-25, the only one passing V2 and V14), "statistical" (population: WD01 prompt + detailed-balance delayed), "jochims" (Jochims at the EA, every electron taking E - EA; the default before) or "unity" above it
+    detachment: str = "valence"              # population only (BaselineModel detaches with Jochims at the EA); anion photodetachment: "valence" (statistical + valence photodetachment; default since 2026-10-25, the only one passing V2 and V14), "statistical" (population: WD01 prompt + detailed-balance delayed), "jochims" (Jochims at the EA, every electron taking E - EA; the default before) or "unity" above it
     # cation capture (population and BaselineModel): "lab_cold" (chemistry.lab_sticking on the photo-ion data, the
     # default since 2026-11-02; measured at N_C 10-16 only, its rise to 1 by N_C ~ 40 an extrapolation), "lab_pahs" (every PAH
     # point), "bt94" (sticking 1, the default before), "lab_trend" (chemistry.lab_recombination_factor) or "wd01" (comparison:
@@ -141,6 +152,17 @@ class Params:
     # of threshold T: "neutral" (the default since 2026-11-04: at hv - (T - IP(0)), the molecule's neutral ladder shifted
     # rigidly by its charge, as the Octopus ladders shift) or "photon" (at the photon energy, every state alike; before)
     photoelectron_reference: str = "neutral"
+    # population and group_tables: the share of the excess the photoelectron carries below 13.6 eV (Z >= 0; anions detach
+    # with 1 unless detachment is "statistical" or "valence"), Berne+22's coronene 0.46 (photo.PHOTOELECTRON_PARTITION);
+    # above 13.6 eV photo.PARTITION_NODES scaled to join it. One value for the charge chain's deposits, the
+    # photoelectric heating and the group tables (clean-up topic 3, A3: before, photoelectric_heating's argument did not
+    # reach the deposits). Opt-in: "hrodmarsson25", the share by excess energy of nine C13-C20 molecules
+    # (photo.PARTITION_EXCESS, 0.86 at 0.5 eV to 0.48 at 6 eV), or Hrodmarsson+25's own linear law, 0.55 (a float).
+    # It does not reach the collisional deposits: population.escape_table (the C 1s electrons' collisions),
+    # cr_passages and hot_passages call impact with partition "measured" (0.46) whatever this is, so with 0.55 or
+    # "hrodmarsson25" the valence photoelectrons and the collisions' holes use different shares (clean-up topic 3, R3;
+    # left to topic 7, impact)
+    photoelectron_partition: float | str = photo.PHOTOELECTRON_PARTITION
     # population only: cosmic-ray passages (impact.passage_spectrum of cosmic_rays.standard_spectra, per unit
     # Environment.zeta_cr) in the charge chain (+dz steps) and as deposits (E* on population.HEAT_NODES_EV, the state's own
     # with dz = 0). Every charge state is then live, so it costs bases the photons alone would not need; False: an
@@ -242,9 +264,11 @@ class Params:
     # coronene's even states, 0.103 eV per H), with threshold_shifts "andrews16"
     ip_shift_per_h: float = 0.1
     # population and group_tables only: PAHdb v4.00's B3LYP/6-31G* thresholds against the measured ones
-    # (population.calibrate_thresholds). "measured" (the default since 2026-11-11) adds population.CALIBRATED_SHIFTS to
-    # the v4.00 molecules not already shifted by the caller; "none" keeps the DFT values. BaselineModel's thresholds
-    # are Andrews' Table A.1 and take neither
+    # (population.calibrate_thresholds). "measured" (the default since 2026-11-11; per step since clean-up topic 3:
+    # EA +0.37, IP1 +0.60, IP2 +0.33, IP3 and up +0.64, the ladder continued on the DFT step) adds
+    # population.CALIBRATED_SHIFTS to the v4.00 molecules not already shifted by the caller; "measured_v1" (a comparison)
+    # the calibration before (IP2 +0.64, the ladder continued on the calibrated step, population.CALIBRATED_SHIFTS_V1);
+    # "none" keeps the DFT values. BaselineModel's thresholds are Andrews' Table A.1 and take none
     threshold_calibration: str = "measured"
     # carbon loss of the bare skeleton (a key of CARBON_LOSS)
     carbon_loss: str = "leger89"
@@ -511,7 +535,7 @@ class BaselineModel:
         elif z == 1 and self.p.yield_cation == "wenzel" and self.nc >= 32 and ip < 11.3:
             y = photo.yield_wenzel2020(E_PH, ip, self.nc)
         elif self.p.yield_model == "lepage":
-            y = photo.yield_lepage2001(E_PH, ip)
+            y = photo.yield_lepage2001(E_PH, ip, form="montillaud13")
         else:
             y = photo.yield_jochims1996(E_PH, ip)
         heat_y = np.zeros_like(E_PH) if self.p.ionising_photons_heat else y

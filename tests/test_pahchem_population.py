@@ -203,7 +203,7 @@ def test_photoelectric_heating_shares_the_charge_balance_rates():
     pop = population.Population([mol], WINDOWS)
     env = Environment("test", 1e3, 1e4, 3.0, 300.0, 40000)
     shape = population.field_shape(env)
-    G, _ = pop._pe_stack(shape, photo.PHOTOELECTRON_PARTITION)
+    G, _ = pop._pe_stack(shape)
     own = pop.library[0]                                                    # its ladder, to the cold limit
     live = pop._live_charges(own, shape)
     for z in live[:-1]:
@@ -214,7 +214,11 @@ def test_photoelectric_heating_shares_the_charge_balance_rates():
     assert G[0, live[-1] - pop.zmin] == 0.0 and G[0, max(own.charges) - pop.zmin] == 0.0
     gamma, gz, eps = pop.photoelectric_heating(env)
     assert gamma[0] == pytest.approx(gz[0].sum()) and 0.0 < eps[0] < 0.2
-    _, gz5, _ = pop.photoelectric_heating(env, partition=0.5)
+    from dataclasses import replace
+
+    from pycalima.pahchem.baseline import Params
+
+    _, gz5, _ = population.Population([mol], WINDOWS, params=replace(Params(), photoelectron_partition=0.5)).photoelectric_heating(env)
     i0, i1 = 0 - pop.zmin, 1 - pop.zmin
     assert gz5[0, i0] == pytest.approx(gz[0, i0] * 0.5 / photo.PHOTOELECTRON_PARTITION)
     if -1 in mol.charges:
@@ -392,7 +396,7 @@ def test_ionisation_heating_closes_each_ionisation_in_its_product(double):
             for h in (False, True)}
     pop = pops[True]
     own = pop.library[0]
-    G, _ = pop._pe_stack(shape, photo.PHOTOELECTRON_PARTITION)
+    G, _ = pop._pe_stack(shape)
     k_up, k2 = pop._stack(shape)[0], pop._double_stack(shape)
     live = pop._live_charges(own, shape)
     for z in live[:-1]:                                              # the top state's ionisations leave the chain
@@ -1072,7 +1076,7 @@ def test_a_summed_field_of_abutting_bands_has_the_rates_of_its_parts(parts):
         """Photons, absorbed power, ionisation rate, photoelectric power, heating spectrum and deposits of ``f``."""
         return [f.photon_rate(np.ones(E.size), E), f.photon_rate(sigma * E, E), photo.ionisation_rate(f, sigma, y, E),
                 photo.photoelectron_power(f, sigma, y, E, ip), photo.heating_spectrum(f, sigma, y, E),
-                population.deposit_spectrum(f, sigma, y, ip, True, e_dep=e_dep)]
+                population.deposit_spectrum(f, sigma, y, ip, True, photo.photoelectron_energy(population.E_PH, ip)[0], e_dep=e_dep)]
 
     def check(got, want, k=1.0):
         for g, v in zip(got, want, strict=True):       # the spectra's round-off on the scale of each
@@ -1359,7 +1363,7 @@ def test_k_h_table_interpolates_the_multiphoton_steady_state():
     sigma = photo.sigma_uv(mol.nc, 1, population.E_PH)
     own = pop.library[0]                         # the population's copy: its ladder, so +1 is not the top state
     h = population.deposit_spectrum(population._unit_field(shape), sigma, population._yield(own, 1),
-                                    population.state_threshold(own, 1), False)
+                                    population.state_threshold(own, 1), False, None)
     cm = energy_me.CascadeModel(sp.freqs_cm, sp.einstein_a, pop.e_max_cm, pop.de_cm)
     E, counts = dos.beyer_swinehart(sp.freqs_cm, cm.energy_cm[-1] + 200.0)
     ts = rates.transition_state_for_entropy(sp.freqs_cm, 3050.0, pop.p.h_even[1], n_scaled=5)
@@ -2085,10 +2089,14 @@ def test_compact_state_spectra_hold_every_emitting_state_and_no_unreachable_basi
 
 
 def test_highly_charged_states_ionise_only_above_their_threshold_and_conserve_energy():
-    """A state whose threshold lies above Y_UNITY_EV ionises from it on, not below. In an EUV field its non-ionising
-    deposits run above E_DEP on the photon nodes (``deposit_grid``), and its IR power is its non-ionising absorption
-    plus the energy each recombination into it leaves."""
+    """A state whose threshold lies above Y_UNITY_EV ionises from it on, not below: unit yield there (Jochims+96 from it
+    with ``yield_euv="continued"``). In an EUV field its non-ionising deposits run above E_DEP on the photon
+    nodes (``deposit_grid``), and its IR power is its non-ionising absorption plus the energy each recombination into it
+    leaves."""
+    from dataclasses import replace
+
     from pycalima.pahchem import photo
+    from pycalima.pahchem.baseline import Params
 
     pop = population.Population(_ladder_molecules()[1:], WINDOWS)
     mol = pop.library[0]
@@ -2096,6 +2104,8 @@ def test_highly_charged_states_ionise_only_above_their_threshold_and_conserve_en
     th = mol.ionisation_ev[z]
     y = population._yield(mol, z)
     assert np.all(y[population.E_PH < th] == 0.0) and np.all(y[population.E_PH >= th] == 1.0)
+    yc = population._yield(mol, z, replace(Params(), yield_euv="continued"))
+    np.testing.assert_array_equal(yc, photo.yield_jochims1996(population.E_PH, th))
     shape = population.field_shape(Environment("hii", 1e5, 1.0, 1e2, 1e4, 40000, field_e_max_ev=100.0))
     assert z in pop._live_charges(mol, shape)
     sigma = photo.sigma_uv(mol.nc, z, population.E_PH, pop.p.uv_cross_section)
@@ -2333,7 +2343,7 @@ def test_joint_observables_follow_the_networks_thresholds_and_deposit_shares():
     w, = flat.joint_state_observables(env)
     (zs, F), = flat.joint_fractions(env)
     f = flat.charge_matrix(env)[0]
-    G = flat._pe_stack(shape, population.photo.PHOTOELECTRON_PARTITION)[0][0]
+    G = flat._pe_stack(shape)[0][0]
     assert np.allclose(w["heating"], w["heating"][:, :1]) and np.allclose(w["cooling"], w["cooling"][:, :1])
     assert flat.photoelectric_heating(env)[0][0] == pytest.approx(env.g0 * (f * G).sum() * population.chemistry.EV_ERG,
                                                                   rel=1e-12)

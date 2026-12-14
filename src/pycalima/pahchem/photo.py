@@ -475,7 +475,9 @@ def uv_model_key(model) -> str:
 
 
 def yield_jochims1996(energy_ev, ip_ev) -> np.ndarray:
-    """Linear rise from IP to unity at IP + 9.2 eV (Jochims et al. 1996)."""
+    """Linear rise from IP to unity at IP + 9.2 eV (Jochims et al. 1996, eqs. 4-5, p. 1007): measured on six neutrals of
+    C6-C18 (benzene to benz[a]anthracene, 5-25 eV); its extension to >= 50 C is the authors' conjecture (p. 1009), and
+    pahchem applies it to cations, anions and every charge beyond."""
     return np.clip((np.asarray(energy_ev, dtype=float) - ip_ev) / 9.2, 0.0, 1.0)
 
 
@@ -486,7 +488,8 @@ def yield_wenzel2020(energy_ev, ip_ev, nc, alpha=0.3) -> np.ndarray:
     to 12.9 eV, a linear rise to beta(N_C) at 15 eV, then flat; beta =
     0.59 + 8.1e-3 N_C (32 <= N_C < 50), 1 above. Fitted to their SOLEIL
     yields of C30H14+ to C48H20+ and stated for N_C >= 32 (extendable to ~100,
-    their conclusions); undefined for IP2 >= 11.3 eV. Both raise.
+    their conclusions); undefined for IP2 >= 11.3 eV. Both raise. The paper applies it at
+    the measured appearance energy AE2+ (``ip_ev`` here: the molecule's IP(+1 -> +2)).
     """
     if nc < 32:
         raise ValueError(f"Wenzel+20 eq. 5 is stated for N_C >= 32, not {nc}")
@@ -502,8 +505,12 @@ def yield_wenzel2020(energy_ev, ip_ev, nc, alpha=0.3) -> np.ndarray:
 #: u_c of ``yield_coulomb_window``: the fractional depth at which a Coulomb-bound photoelectron autoionises as often as
 #: the ion relaxes. The window yield reproduces the lowest measured cation yield, C30H14+ 0.83 at 15 eV (Wenzel+20,
 #: AE2+ 10.2 eV, B from population.LADDER_STEP_FIT), less its 21 % calibration error, 0.66: every shortfall at Z = +1
-#: (fragmentation too) taken as the window's, so the largest u_c the cation data allow, and the bound
-ESCAPE_DEPTH = 0.354
+#: (fragmentation too) taken as the window's, so the largest u_c the cation data allow, and the bound. One calibration
+#: point; the window has no published validation (opt-in, a bound). 0.357 since clean-up topic 3 (B1, LADDER_STEP_FIT
+#: refitted on DFT steps: 3.510 eV at N_C 30 instead of 3.551); 0.354 before. It applies under every
+#: ``Params.threshold_calibration``, "measured_v1" included, so "measured_v1" with ``coulomb_escape="window"`` is not
+#: bitwise to before topic 3 (its thresholds are; R5)
+ESCAPE_DEPTH = 0.357
 
 
 def _window_moments(u_c, n=64):
@@ -528,8 +535,8 @@ def yield_coulomb_window(energy_ev, ip_ev, depth_ev, u_c=ESCAPE_DEPTH) -> np.nda
     the molecule at a rate ~ u^1.5 that does not fall with Z at fixed u; each autoionises with p(u) = 1 / (1 + (u_c/u)^1.5)
     against its relaxation into vibrations, adding (6 D^2 / (E_h + D)^3)(E_h I1 + D I2) (``_window_moments``). u_c = inf
     is WD01's y2 (no bound electron escapes), u_c = 0 unit yield. The yield is a function of E_h / D alone: 6 I2(u_c) at
-    threshold (0.58 at ``ESCAPE_DEPTH``, every electron bound), a dip of the parabola to 0.55 at E_h = 0.14 D, 0.73 at
-    E_h = D, 1 far above. Zero below IP. docs/physics/pahchem-gas-coupling.md section 2.2c.
+    threshold (0.57 at ``ESCAPE_DEPTH``, every electron bound), a dip of the parabola to 0.55 at E_h = 0.14 D, 0.73 at
+    E_h = D, 1 far above. Zero below IP. docs/physics/pah-photophysics/photoionisation.md.
     """
     E = np.asarray(energy_ev, dtype=float)
     eh = np.maximum(E - ip_ev, 0.0)
@@ -543,11 +550,37 @@ def yield_coulomb_window(energy_ev, ip_ev, depth_ev, u_c=ESCAPE_DEPTH) -> np.nda
 
 
 #: ``double_fraction``: P2 = DOUBLE_MAX x^2 / (x^2 + DOUBLE_HALF_EV^2), x = E - IP(Z) - IP(Z+1) [eV], the knock-out rise
-#: near threshold (exponent ~2, Hartman+13 Table I). One curve through coronene (Hartman+13 Fig. 8, parent ions: a lower
-#: limit, the dications fragment before detection), pentacene (their Fig. 9), C60 (Kafle+08 Fig. 2, every charge-2
-#: product) and C60+ (Baral+16 Tables I-III) within ~40 %: 0.06, 0.10, 0.15, 0.22 at x = 12, 18, 27, 60 eV. Nothing is
-#: measured above +1, and the same curve is taken at every charge. docs/physics/pahchem-gas-coupling.md section 2.2c
+#: near threshold (exponent ~2, Hartman+13 Table I). The measured shares (DOUBLE_SHARE_POINTS) disagree with each other
+#: (clean-up topic 3, F-1): Hartman+13's coronene and pentacene parent-ion ratios, lower limits (their dications fragment
+#: before detection), lie above Baral+16's C60+ and below Kafle+08's C60 from x ~ 26 eV. The curve meets the coronene
+#: limits (within 0.01 at x = 5-30 eV), is 1.04-1.6x Baral's at x = 35-110 eV, and below pentacene's limits (2.3x at
+#: x = 10 eV) and Kafle's above x ~ 26 eV (0.5x at 60-100 eV). A fit to Baral alone, (0.255, 37 eV), within 13 % of
+#: it, falls 0.03-0.05 below the coronene limits at x = 10-30 eV, so it was not adopted (decision D5). Nothing is
+#: measured above +1, and the same curve is taken at every charge. docs/physics/pah-photophysics/photoionisation.md
 DOUBLE_MAX, DOUBLE_HALF_EV = 0.25, 22.0
+#: (source, x [eV], double / (single + double), kind): the measured shares behind DOUBLE_MAX and DOUBLE_HALF_EV.
+#: "lower" are lower limits (parent ions only). Read off the figures at 300-400 dpi (+-0.005 for Hartman, +-3 Mb on
+#: Kafle's cross sections); Baral's from the tables, +-24 %. x: Hartman above their E2+ (Table I: coronene 18.8,
+#: pentacene 18.62 eV); Kafle above IP(C60) + IP(C60+) = 7.58 + 11.35 eV; Baral above their 30.2 eV threshold (Fig. 5).
+DOUBLE_SHARE_POINTS = (
+    # Hartman+13 PRA 87 063403, Fig. 8 (p. 063403-4): coronene, doubly to all charged parent ions R_t
+    *(("hartman13 coronene Fig. 8", x, v, "lower") for x, v in ((5.0, 0.012), (10.0, 0.045), (15.0, 0.076),
+                                                                (20.0, 0.108), (25.0, 0.134), (30.0, 0.155))),
+    # Hartman+13 Fig. 9 curve (4) (p. 063403-5): pentacene R_s, as R_s / (1 + R_s)
+    *(("hartman13 pentacene Fig. 9", x, rs / (1.0 + rs), "lower") for x, rs in ((10.0, 0.11), (20.0, 0.19), (30.0, 0.24),
+                                                                               (50.0, 0.31), (100.0, 0.315), (150.0, 0.34),
+                                                                               (200.0, 0.39))),
+    # Kafle+08 JPSJ 77 014302, Fig. 2 (p. 014302-3): C60, sigma(2+) / (sigma(+) + sigma(2+)), every charge-2 product;
+    # sigma(2+) 24.8 Mb at 50 eV from the text (p. 014302-3)
+    *(("kafle08 C60 Fig. 2", e - 18.93, s2 / (s1 + s2), "all") for e, s1, s2 in (
+        (30.0, 215.0, 9.0), (35.0, 168.0, 13.0), (40.0, 129.0, 17.0), (45.0, 108.0, 21.0), (50.0, 86.0, 24.8),
+        (60.0, 42.0, 21.0), (80.0, 20.0, 13.5), (100.0, 11.0, 9.5), (120.0, 8.0, 8.0))),
+    # Baral+16 ("Photoionization and photofragmentation of the C60+ molecular ion"), Appendix Tables I-III: C60+, double (C60 3+ and its C2-loss products)
+    # over single (C60 2+ of Table I plus Table II) and double
+    *(("baral16 C60+ Tables I-III", e - 30.2, d / (s + d), "all") for e, s, d in (
+        (35.0, 301.21, 2.63), (65.0, 101.6, 12.9), (75.0, 75.4, 13.28), (90.0, 46.69, 11.12), (105.0, 36.34, 10.35),
+        (120.0, 27.9, 7.71), (140.0, 21.25, 5.41))),
+)
 
 
 def double_fraction(energy_ev, dip_ev, p_max=DOUBLE_MAX, x_half_ev=DOUBLE_HALF_EV) -> np.ndarray:
@@ -573,7 +606,14 @@ def yield_lepage2001(energy_ev, ip_ev, ip_coronene_ev=7.02, form="montillaud13")
 
     Fitted below 13.6 eV only. The quartic is symmetric about d, so above d
     the expression falls back to zero; ``population._yield`` replaces it
-    there by a ramp to unity.
+    there by a ramp to unity. Both models take the eV form (``Params.yield_model="lepage"``; clean-up topic 3, C2);
+    the printed form serves the Le Page+01 reproduction (``lepage01``).
+
+    Coronene (IP 7.29 eV) against Verstraete+90's yields (as Jochims+96 quote them): 0.1, 0.625, 0.78 at 8.9, 11
+    and 13.6 eV; with coronene as its own reference (c = 1) the printed form gives 0.40, 0.71, 0.80, Montillaud's eV form
+    0.15, 0.60, 0.80 (the eV form fits). With ``ip_coronene_ev`` 7.02 (Le Page's) and IP 7.29, c = 1.036: 0.36, 0.70,
+    0.80 and 0.12, 0.57, 0.80. At its threshold the law starts at 0.8 exp[-b (d - IP_cor)^4]: 0.0059 in the eV form,
+    0.101 printed.
     """
     E = np.asarray(energy_ev, dtype=float)
     if form == "montillaud13":
@@ -591,23 +631,38 @@ def ionisation_rate(field, sigma_cm2, yield_, energy_ev) -> float:
     return field.photon_rate(np.asarray(sigma_cm2) * np.asarray(yield_), energy_ev)
 
 
-#: mean share of E - IP carried by the photoelectron for Z >= 0: Berné+22 (App. C.4), the unweighted average over
-#: 7.1-10.1 eV of the coronene photoelectron spectra of Bréchignac+14; 0.5 is the classical value (V90, BT94)
+#: mean share of E - IP carried by the photoelectron for Z >= 0: Berné+22 (App. C.4), 0.46 +- 0.06, the unweighted
+#: average over 7.3 (the IP) to 10.5 eV of the coronene photoelectron spectra of Bréchignac+14 (their Fig. 2, every
+#: electron below 4.7 eV collected); 0.5 is the classical value (V90, BT94). Coronene is the only measurement in the
+#: library's size range; the nine C13-C20 molecules of Hrodmarsson+25 give 0.58-0.76 over the same excess window
+#: (docs/physics/pah-photophysics/open-questions.md)
 PHOTOELECTRON_PARTITION = 0.46
 
 
 #: (hv [eV], <E_k>/(hv - IP)) above 13.6 eV: the means over 8 PAHs (C13-C20) of the Hrodmarsson+25 (A&A 698, A202)
 #: photoelectron matrices (Zenodo 10.5281/zenodo.15271348, deposited by Verstraete et al.; their 7-22 eV SOLEIL
 #: data, reduced 2026-10-22; ``pahchem.hrodmarsson2025``): 0.43-0.48 at 13.6, 0.47-0.52 at 15,
-#: 0.53-0.59 at 18, 0.55-0.61 at 20, 0.54-0.62 at 21.9 eV
+#: 0.53-0.59 at 18, 0.55-0.61 at 20, 0.54-0.62 at 21.9 eV. The mean over all nine (0.473, 0.499, 0.564, 0.585, 0.582)
+#: matches the nodes to <= 0.015; the 13.6 eV node is set to 0.46 to join PHOTOELECTRON_PARTITION (the data give 0.47)
 PARTITION_NODES = ((13.6, 0.46), (15.0, 0.49), (18.0, 0.56), (20.0, 0.58), (21.9, 0.58))
+
+#: (excess hv - IE [eV], <E_k>/(hv - IE)) below 13.6 eV for the opt-in partition "hrodmarsson25"
+#: (``Params.photoelectron_partition``): the mean over the nine C13-C20 molecules of Hrodmarsson+25,
+#: ``hrodmarsson2025.share_by_excess`` (bins of +-0.12 eV about each node, to 3 decimals; the test checks the table
+#: against the reduction). Held at its end values outside 0.5-6 eV. No size trend at fixed excess over C13-C20; coronene's
+#: 0.46 (PHOTOELECTRON_PARTITION) lies 0.12 below all nine over 7.3-10.5 eV, and is the only measurement in the library's
+#: size range (clean-up topic 3, decision D3: the constant stays the default)
+PARTITION_EXCESS = ((0.5, 0.86), (1.0, 0.777), (1.5, 0.737), (2.0, 0.678), (3.0, 0.65), (4.0, 0.565), (5.0, 0.53),
+                    (6.0, 0.483))
 
 
 def photoelectron_energy(energy_ev, threshold_ev, partition=PHOTOELECTRON_PARTITION, reference_ev=None):
     """(<E_k>, E_int) [eV] of the photoelectron and of the ion after an ionisation at ``energy_ev``.
 
-    - E <= 13.6 eV: <E_k> = ``partition`` (E - threshold).
-    - 13.6-21.9 eV: the measured share (``PARTITION_NODES``, scaled by ``partition`` / 0.46 so that the two join).
+    - E <= 13.6 eV: <E_k> = ``partition`` (E - threshold); with ``partition = "hrodmarsson25"`` (opt-in) the share at
+      that excess, ``PARTITION_EXCESS``.
+    - 13.6-21.9 eV: the measured share (``PARTITION_NODES``, scaled by s / 0.46 so that the two join, s the share just
+      below 13.6 eV: ``partition``, or ``PARTITION_EXCESS`` at the excess 13.6 - reference).
     - Above 21.9 eV: the ion keeps the internal energy it has at 21.9 eV (the hole energy, ~6 eV for these
       PAHs), and the electron takes the rest, E - threshold - E_int. No photoelectron spectra of PAHs exist
       above 22 eV; this is the molecular limit (KE = hv - binding energy), not the solid-state WDB06 parabola.
@@ -617,15 +672,24 @@ def photoelectron_energy(energy_ev, threshold_ev, partition=PHOTOELECTRON_PARTIT
     The shares were measured on neutrals, at photon energies. ``reference_ev`` (the molecule's neutral IP) reads them
     for a state of another threshold at E - (threshold - reference): every occupied level of a PAH moves alike with its
     charge (Octopus LDA ladders of C24-C216, -1 to +2: one shift to +-0.05 eV from the HOMO to > 16 eV below it), so its
-    holes at a given excess are its neutral's, the hole above included. None: at E itself.
+    holes at a given excess are its neutral's, the hole above included. None (this function's default): at E itself,
+    the photon reference; ``population`` passes the neutral IP (``Params.photoelectron_reference`` "neutral", its
+    default).
     """
     E = np.asarray(energy_ev, dtype=float)
     excess = np.clip(E - threshold_ev, 0.0, None)
     ref = threshold_ev if reference_ev is None else reference_ev
     E = E - (threshold_ev - ref)                       # the photon energy at which the neutral sees this excess
     e_n, f_n = np.array(PARTITION_NODES).T
-    scale = partition / PHOTOELECTRON_PARTITION
-    share = np.minimum(np.where(E <= e_n[0], partition, scale * np.interp(E, e_n, f_n)), 1.0)
+    if isinstance(partition, str):
+        if partition != "hrodmarsson25":
+            raise ValueError(f"partition must be a float or 'hrodmarsson25', not {partition!r}")
+        x_n, s_n = np.array(PARTITION_EXCESS).T
+        below = np.interp(excess, x_n, s_n)
+        scale = float(np.interp(max(e_n[0] - ref, 0.0), x_n, s_n)) / PHOTOELECTRON_PARTITION
+    else:
+        below, scale = partition, partition / PHOTOELECTRON_PARTITION
+    share = np.minimum(np.where(E <= e_n[0], below, scale * np.interp(E, e_n, f_n)), 1.0)
     e_int_top = (1.0 - min(scale * f_n[-1], 1.0)) * max(e_n[-1] - ref, 0.0)
     e_int = np.where(E <= e_n[-1], (1.0 - share) * excess, np.minimum(e_int_top, excess))
     return excess - e_int, e_int
@@ -636,13 +700,15 @@ def photoelectron_power(field, sigma_cm2, yield_, energy_ev, threshold_ev, parti
     """Kinetic energy given to the gas by photoelectrons, int sigma Y F <E_k> dE [eV s^-1].
 
     The same sigma, yield and threshold as ``ionisation_rate``, so the heating and the charge balance share
-    one rate. <E_k> = ``partition`` (E - threshold), the share of the excess the electron carries (the default
-    for photoionisation; 1 if the electron takes all of it), unless ``electron_energy_ev`` gives the mean
-    energy per event on ``energy_ev`` directly (e.g. ``population.statistical_detachment``).
+    one rate. <E_k> is ``photoelectron_energy``'s at ``partition`` (the share of the excess below 13.6 eV, 1 if the
+    electron takes all of it; the measured nodes above, and the hole energy held above 21.9 eV), at the photon
+    reference, unless ``electron_energy_ev`` gives the mean energy per event on ``energy_ev`` directly (e.g.
+    ``population.electron_energy``). Until clean-up topic 3 (A5) the default was ``partition`` (E - threshold) at every
+    energy, without the nodes or the hole cap; below 13.6 eV the two agree.
     """
     E = np.asarray(energy_ev, dtype=float)
     if electron_energy_ev is None:
-        ek = partition * np.clip(E - threshold_ev, 0.0, None)
+        ek = photoelectron_energy(E, threshold_ev, partition)[0]
     else:
         ek = np.asarray(electron_energy_ev, dtype=float)
     return field.photon_rate(np.asarray(sigma_cm2) * np.asarray(yield_) * ek, E)

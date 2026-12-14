@@ -9,9 +9,9 @@ the molecules' abundances are fitted. In outline:
   ``V400_QC_DROPPED``; ``library_m20``, the Maragkoudakis+20 sample of PAHdb v3.20, for
   comparison). A molecule's thresholds are the DFT total-energy differences
   of its charge states (TOTAL_E, adiabatic; grade C), where both states share
-  one functional and basis; the others take a fit a + b / sqrt(N_C) to the
-  consistent pairs (``ip_source = "fit"``). Its edge-H counts (solo, duo,
-  trio, quartet) are PAHdb's.
+  one functional and basis; a step between states of different levels ends
+  the ladder, as a gap does. Its edge-H counts (solo, duo, trio, quartet) are
+  PAHdb's.
 - **Charge** (``charge_fractions``). A chain over the molecule's charge states
   (``Molecule.ionisation_ev`` holds the threshold of each step z -> z+1).
   PAHdb v4.00's thresholds are raised to the measured ones by CALIBRATED_SHIFTS
@@ -36,7 +36,8 @@ the molecules' abundances are fitted. In outline:
   (``chain_overflow``). With ``charge_ladder = "library"`` (before 2026-11-02)
   the chain stops at the library's highest charge (+1 for PAHdb v3.20, which
   has no dications): that state holds the higher charges, emitting as itself,
-  and absorbs without ionising below Y_UNITY_EV.
+  and absorbs without ionising below Y_UNITY_EV (below its extrapolated threshold, ``top_threshold``, with
+  ``Params.yield_euv`` "continued").
 - **Hydrogenation** (``intact_fractions``). A dehydrogenation chain per
   molecule, N_H = N_H0 ... 0, with H loss (one step), H2 loss (two steps) and
   H addition, solved in steady state at each environment; f(N_H0) is the
@@ -192,13 +193,18 @@ def _run_jobs(build, jobs, workers, keep):
             for job, r in zip(jobs[i:], ex.map(build, jobs[i:])):
                 keep(job, r)
 
-#: above this every state ionises (or detaches) on absorption: the lab yields reach ~1 by 15-20 eV, of neutrals
-#: (Jochims+96) and of cations (Zhen+16 0.8-0.9 at 18 eV; Wenzel+20 0.87-0.98 at 20 eV). Below it the lab laws hold.
+#: the end of the two yield ramps above 13.6 eV (Le Page's law, ``Params.yield_model`` "lepage", and the anion's
+#: valence photodetachment, ``statistical_detachment``), and with ``Params.yield_euv`` "unity20" (the default; "continued"
+#: is opt-in, see ``Params.yield_euv`` for why) the energy above which every state ionises (or detaches) on absorption. The lab yields reach ~1 by 15-20 eV, of neutrals
+#: (Jochims+96; Verstraete+90's unity near 17.7 eV is a normalisation, sigma_ion = sigma_abs at the maximum, not a
+#: measurement) and of cations (Zhen+16 0.8-0.9 at 18 eV; Wenzel+20 0.87-0.98 at 20 eV: branching ratios, upper bounds
+#: on the yield). Nothing is measured at Z >= +2. With ``Params.yield_euv`` "continued" each law runs to its own end instead.
 #: Not WDB06: their eq. 15 (a <= 6 A) restores WD01's y0 only and keeps the Coulomb-escape factor y2, which the cation
 #: yields exceed ~2x. A state whose threshold lies above it (highly charged) ionises from its threshold on, not below
 #: (``_yield``); no yield above +1 -> +2 has been measured.
 Y_UNITY_EV = 20.0
-#: the RAMSES-RTZ group edges above 13.6 eV, the PARTITION_NODES energies and the C K edge [eV]
+#: the RAMSES-RTZ group edges above 13.6 eV, the PARTITION_NODES energies, the C K absorption edge (Henke's 284.2 eV,
+#: ``impact.K_EDGE_EV``) and the neutral's C 1s ionisation energy (K_IONISATION_EV) [eV]
 EUV_NODES_EV = (15.2, 18.0, 20.0, 21.9, 24.59, 54.42, 284.2, 291.0)
 
 
@@ -223,7 +229,7 @@ E_PH_VIS = np.concatenate([E_PH_FUV[0] + _D_STEP * np.arange(-round(float(E_PH_F
 E_PH = np.concatenate([E_PH_VIS, E_PH_FUV, _euv_grid()])
 # Above E_PH's 500 eV top the non-1s absorption is counted nowhere: 2.5-3.6 % of sigma there, <= 0.5 % of the 1s photons
 # of an alpha = 1.2 power law (clean-up topic 2, F9); the C 1s part goes to 10 keV with ``Params.kshell`` "auger".
-#: energy-deposit grid of the cascades [eV]. Non-ionising absorptions deposit E (always < Y_UNITY_EV); ionisations
+#: energy-deposit grid of the cascades [eV]. Non-ionising absorptions deposit E (above E_DEP's top: ``deposit_grid``); ionisations
 #: deposit the ion's internal energy (``photo.photoelectron_energy``) if ``Params.ionising_photons_heat`` (in the absorbing
 #: state; ``Params.ionisation_heating`` puts it in the product, ``ionisation_deposits``). It holds
 #: every 0.5-13.6 eV photon node (so cut fields integrate exactly as before), steps of the same 0.025 eV from 0.1 to
@@ -246,12 +252,18 @@ class Molecule:
     uids: dict                     # {Z: PAHdb UID}
     ip_ev: float                   # neutral -> cation
     ea_ev: float | None = None     # anion -> neutral, if the anion is in the library
-    ip_source: str = "dft"         # or "fit" (module docstring)
+    ip_source: str = "dft"         # or "fit" (``library_m20``: an IP from its a + b / sqrt(N_C) fit)
     ionisation_ev: dict | None = None   # {z: threshold of z -> z+1 [eV]}; default from ip_ev, ea_ev
     source: str = "pahdb-v3.20"
     stand_in_from: int | None = None    # the highest computed charge, where ``extend_ladder`` added stand-ins above it
     bare: dict | None = None            # {Z: PAHSpecies} of the bare skeleton (N_H = 0) where PAHdb computed it (``library_v400``)
     threshold_offsets: dict = field(default_factory=dict)   # {z: eV} ``shift_thresholds`` added to the DFT thresholds
+    # the whole calibration ``shift_thresholds`` applied ({z: eV}, also for steps the molecule lacks), and how
+    # ``extend_ladder`` continues the ladder: "dft" (on the DFT step, then the calibration of min(z, 2); clean-up topic 3) or
+    # "measured_v1" (the calibrated step repeated, before); ``extension_step``. "dft" is the default of every molecule,
+    # ``library_m20``'s and hand-built ones too, whose extended ladders therefore moved with LADDER_STEP_FIT (R5)
+    ladder_shifts: dict = field(default_factory=dict)
+    ladder_rule: str = "dft"
     _cache: dict = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self):
@@ -283,6 +295,10 @@ def library_m20(path=None, min_nc=0, all_anions=False):
       ``all_anions`` from the whole of PAHdb v3.20, Table H3's first.
 
     ``path`` is the PAHdb v3.20 ASCII file (default ``ames_suite.ascii_path()``).
+
+    The molecules take ``Molecule.ladder_rule`` "dft" and no calibration (``calibrate_thresholds`` leaves them), so their
+    ladders above the highest computed charge continue on LADDER_STEP_FIT, refitted in clean-up topic 3 (B1): not bitwise
+    to before (R5).
     """
     from pycalima.pahchem import ames_suite, maragkoudakis2020
 
@@ -413,9 +429,12 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
       outward from Z = 0: up while each step z -> z+1 has a threshold, and
       down likewise, so an unusable anion step drops the anion alone.
     - **Thresholds.** Step z -> z+1 is E(z+1) - E(z) from TOTAL_E where both
-      states share a functional and basis (6-31G* for nearly all). Otherwise a
-      fit a + b / sqrt(N_C) of that step over the consistent molecules is used,
-      and the molecule records it in ``ip_source`` ("fit" if any step needed it).
+      states share a functional and basis (6-31G* for nearly all). A step between
+      states computed at different levels is unusable and ends the ladder like a
+      gap; no v4.00 molecule needs more: C28H16- (BP86/6-31+G*) has no cation, and
+      C212H44++ (4-31G) is dropped for EA > IP. Until clean-up topic 3 (A2) such a
+      step took a fit a + b / sqrt(N_C) over the consistent pairs (``ip_source``
+      "fit"), which no molecule of the library used (UNRESOLVED C7).
     - **Selection.** min_nc <= N_C <= max_nc, H-bearing; species with H off
       the aromatic edges (super-hydrogenated, methylated, side chains) only
       with ``include_superh`` (they are separate molecules: their bond graph
@@ -434,8 +453,7 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
       before). A record failing ``qc_reason`` is dropped from its group before
       the ladder is built, so a failed neutral or cation removes the molecule
       (and its stand-ins), a failed dication ends the ladder at +1, and a
-      failed anion starts it at 0. The threshold fits are made before the QC,
-      as the total energies are not in question. v4.00 loses ``V400_QC_DROPPED``:
+      failed anion starts it at 0. v4.00 loses ``V400_QC_DROPPED``:
       rule 1, C98H28 (565)+ and ++ (3938 and 4440 cm^-1 modes carrying 51 and
       57 % of a 10 eV cascade's energy); rule 2, the cations of C84H24 (6512),
       C60H20 (10190), C94H26 (563), C82H24 (561), C94H26 (9481) and (9408)
@@ -464,16 +482,9 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
     for r in sorted(keep, key=lambda r: r["uid"]):
         groups.setdefault(r["graph"], {}).setdefault(r["charge"], r)
     level = lambda r: (str(r["method"]).lstrip("RU").upper(), r["basis"])
-    # per-step fits over consistent pairs
-    steps = {}
-    for g in groups.values():
-        for z in range(-1, 3):
-            if z in g and z + 1 in g and level(g[z]) == level(g[z + 1]) and g[z]["basis"] != "?":
-                steps.setdefault(z, []).append((g[z]["nc"], (g[z + 1]["total_e"] - g[z]["total_e"]) * HARTREE_EV))
-    coef = {z: np.polyfit(np.array(v)[:, 0] ** -0.5, np.array(v)[:, 1], 1) for z, v in steps.items() if len(v) > 10}
     if qc not in ("drop", "off"):
         raise ValueError(f"qc must be 'drop' or 'off', not {qc!r}")
-    if qc == "drop":                                     # after the fits: the total energies are not in question
+    if qc == "drop":
         dropped = {}
         for g in groups.values():
             for z in [z for z in g if qc_reason(g[z])]:
@@ -486,17 +497,13 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
         if 0 not in g or 1 not in g:
             continue
         neu = g[0]
-        thresholds, fitted = {}, False
+        thresholds = {}
 
         def step(z):                                 # threshold of z -> z+1 [eV], or None if unusable
-            nonlocal fitted
             a, b = g[z], g[z + 1]
             if level(a) == level(b) and a["basis"] != "?":
                 return (b["total_e"] - a["total_e"]) * HARTREE_EV
-            if z in coef:
-                fitted = True
-                return float(np.polyval(coef[z], neu["nc"] ** -0.5))
-            return None
+            return None                              # mismatched levels end the ladder, as a gap does
 
         # the ladder outward from Z = 0: up from the neutral, then down from it, each stopping at its first gap or
         # unusable step (until 2026-12 one loop from the anion up stopped at an unusable -1 -> 0 and lost the cation side)
@@ -520,7 +527,7 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
             {"aliphatic": off_edge(neu), "ch3": neu["n_ch3"]} if include_superh else {})
         sk = bare.get(neu.get("carbon_graph"))
         out.append(Molecule(f"{formula} ({neu['uid']})", neu["nc"], neu["nh"], edges, species, {z: g[z]["uid"] for z in zs},
-                            thresholds[0], thresholds.get(-1), "fit" if fitted else "dft",
+                            thresholds[0], thresholds.get(-1), "dft",
                             {z: thresholds[z] for z in zs[:-1]}, "pahdb-v4.00",
                             bare={z: ames_suite.species_from_record(r, f"PAHdb v4.00 UID {r['uid']} (bare)")
                                   for z, r in sk.items()} if sk else None))
@@ -532,33 +539,54 @@ def _yield(mol, z, params=Params(), energy_ev=E_PH):
     """Ionisation (or detachment) yield out of charge z on ``energy_ev`` (default E_PH); zero at the top of the chain.
 
     As the baseline (``Params``): Jochims+96 (or ``yield_model="lepage"``, Le
-    Page+01 eq. 14 as printed), and Wenzel+20 for the cation where it applies
+    Page+01's law in Montillaud+13's eV form, ramped to unity above 13.6 eV; with "continued", Jochims+96 for states whose
+    threshold lies above 13.6 eV), and Wenzel+20 for the cation where it applies
     (``yield_cation``; measured on cation -> dication only, as the baseline). Anions detach with the same yield at the EA,
-    or with unit yield above it (``detachment="unity"``).
+    or with unit yield above it (``detachment="unity"``). Above 13.6 eV each law runs to its own end
+    (``yield_euv="continued"``, opt-in since clean-up topic 3 C1) or steps to unity at Y_UNITY_EV ("unity20", the default:
+    Wenzel+20's beta is measured to 20 eV only, and in library mode the top state's Jochims+96 yield would start in FUV).
     """
     E = np.asarray(energy_ev, dtype=float)
+    if params.yield_euv not in ("continued", "unity20"):
+        raise ValueError(f"yield_euv must be 'continued' or 'unity20', not {params.yield_euv!r}")
     if z == max(mol.charges):
-        # the top state ionises out of the chain (``chain_overflow``) only above Y_UNITY_EV and its own threshold
-        return _coulomb_escape(mol, z, params, E, (E >= max(Y_UNITY_EV, top_threshold(mol))).astype(float))
+        # the top state ionises out of the chain (``chain_overflow``): unit yield above max(Y_UNITY_EV, threshold)
+        # ("unity20", the default), or Jochims+96 from its own threshold (``top_threshold``; "continued", clean-up topic 3 C1)
+        if params.yield_euv == "unity20":
+            return _coulomb_escape(mol, z, params, E, (E >= max(Y_UNITY_EV, top_threshold(mol))).astype(float))
+        return np.clip(_coulomb_escape(mol, z, params, E, photo.yield_jochims1996(E, top_threshold(mol))), 0.0, 1.0)
     threshold = mol.ionisation_ev[z]
     if z == -1 and params.detachment == "unity":
         return (E >= threshold).astype(float)
     if z == -1 and params.detachment in ("statistical", "valence"):
-        return statistical_detachment(mol, params, energy_ev=E, valence=params.detachment == "valence")[0]
+        # a copy: the cached array is shared (clean-up topic 3, A4)
+        return statistical_detachment(mol, params, energy_ev=E, valence=params.detachment == "valence")[0].copy()
     if z == 1 and params.yield_cation == "wenzel" and mol.nc >= 32 and threshold < 11.3:   # cation -> dication only
         y = photo.yield_wenzel2020(E, threshold, mol.nc)
     elif params.yield_model == "lepage":
-        # Le Page's law is fitted up to 13.6 eV (Verstraete+90's yields) and is a bump about d = 14.9 eV, falling
-        # back to zero above it; above 13.6 eV it rises linearly to unity at Y_UNITY_EV instead (as the anion's
-        # statistical detachment does)
+        # Le Page's law in Montillaud+13's eV form, as BaselineModel (the form that fits Verstraete+90's coronene yields;
+        # until clean-up topic 3, C2, Le Page+01 eq. 14 as printed, still photo.yield_lepage2001(form="lepage01")), is
+        # fitted up to 13.6 eV and is a bump about d = 14.89 eV, falling back to zero above it; above 13.6 eV it rises
+        # linearly to unity at Y_UNITY_EV instead (as the anion's statistical detachment does). A state whose threshold
+        # lies at or above 13.6 eV has no Le Page part: its ramp would start from 0 below the threshold and jump at it
+        # (C54 +3/+4/+5: 0.199/0.636/1.0), so under "continued" it takes Jochims+96 from its threshold, as the top
+        # state does (clean-up topic 3, R2); "unity20" keeps the ramp
         lyman = E_PH_FUV[-1]
-        y_ly = float(photo.yield_lepage2001(lyman, threshold, form="lepage01"))
-        y = np.where(E <= lyman, photo.yield_lepage2001(E, threshold, form="lepage01"),
-                     y_ly + (1.0 - y_ly) * np.clip((E - lyman) / (Y_UNITY_EV - lyman), 0.0, 1.0))
+        if params.yield_euv == "continued" and threshold >= lyman:
+            y = photo.yield_jochims1996(E, threshold)
+        else:
+            y_ly = float(photo.yield_lepage2001(lyman, threshold, form="montillaud13"))
+            y = np.where(E <= lyman, photo.yield_lepage2001(E, threshold, form="montillaud13"),
+                         y_ly + (1.0 - y_ly) * np.clip((E - lyman) / (Y_UNITY_EV - lyman), 0.0, 1.0))
     else:
         y = photo.yield_jochims1996(E, threshold)
-    # unity above Y_UNITY_EV only above the threshold too (thresholds above 20 eV: highly charged states), none below it
-    return _coulomb_escape(mol, z, params, E, np.where(E >= max(Y_UNITY_EV, threshold), 1.0, np.where(E < threshold, 0.0, y)))
+    # none below the threshold. "continued" (opt-in, clean-up topic 3 C1): each law to its own end, Jochims+96 unity at
+    # T + 9.2 eV, Wenzel+20 its beta above 15 eV; "unity20" (the default): unity above max(Y_UNITY_EV, threshold), a step
+    # at 20 eV (and at the threshold of states above 20 eV)
+    if params.yield_euv == "unity20":
+        y = np.where(E >= max(Y_UNITY_EV, threshold), 1.0, y)
+    y = _coulomb_escape(mol, z, params, E, np.where(E < threshold, 0.0, y))
+    return np.clip(y, 0.0, 1.0)
 
 
 def _shifted_yield(mol, z, params, shift, energy_ev=E_PH):
@@ -661,14 +689,20 @@ def _chain_fractions(ups, down, live):
 
 
 # -- C 1s (K-shell) absorption (stage 3, 2026-11-03) ------------------------------------------------------------------
-#: where the C 1s continuum starts in the library's cross section: Verner's atomic C 1s [eV]
-K_EDGE_EV = 291.0
+#: the neutral's C 1s ionisation energy [eV], where the photoelectron is free (Verner+96's atomic 291.0 eV; benzene's gas
+#: value is 290.42 eV): E_K(0) of ``kshell_branching``. The 1s vacancies start below it, at sigma_K's first point
+#: (282.1 eV, the 1s -> pi* resonances: the "stay" branch). Not ``impact.K_EDGE_EV`` (284.2 eV, Henke's absorption edge,
+#: where the collisions' K vacancies start); until clean-up topic 3 (A6) this was population.K_EDGE_EV too
+K_IONISATION_EV = 291.0
 #: per K vacancy (docs/physics/pah-photophysics/open-questions.md): the fluorescence yield of C (Krause 1979, JPCRD 8, 307,
 #: Table 3: 2.8e-3), and the share of the Auger decays that eject two electrons, 9 % (range 7-12 %): the C 1s hydrocarbons of
-#: Sci. Rep. 8, 16405 (2018), Table 1 (CH4 6.3, C2H2 8.2, C2H4 8.5, C2H6 8.8 %), at an aromatic carbon's valence-electron count
+#: Sci. Rep. 8, 16405 (2018, Hult Roos+18), Table 1 (CH4 6.3, C2H2 8.2, C2H4 8.5, C2H6 8.8 %), at an aromatic carbon's
+#: valence-electron count. Their own fit, DA = 0.415 N_ve + 5.46 %, gives 11-12 % for aromatic C (N_ve 13-16) but
+#: over-predicts the measured hydrocarbons (10.4 against 8.5 % for C2H4): 9 % sits in the lower half of 7-12 %
 K_FLUORESCENCE, K_DOUBLE_AUGER = 2.8e-3, 0.09
 #: the doubly charged ion's mean excitation after a C KVV Auger decay [eV]: ``impact.K_AUGER_EXCITATION_EV`` (17.3 eV,
-#: Huo+23), its one owner, for the photoabsorptions here and the collisions there
+#: Huo+23's mean over the benzene Auger spectrum of Carniato+20, Fig. 3b, who state no mean themselves; no PAH Auger
+#: spectrum exists), its one owner, for the photoabsorptions here and the collisions there
 K_AUGER_EXCITATION_EV = impact.K_AUGER_EXCITATION_EV
 #: energies above K_AUGER_EXCITATION_EV [eV] on which a C 1s product's extra heat from its outgoing electrons is held: each
 #: has its ``deposit_response``, and ``impact.escape_outcomes``' E* is split between neighbouring nodes keeping its mean
@@ -798,7 +832,7 @@ def _convolve(a, b):
 
 
 #: photon grid of the K-shell rates [eV]: the measured edge from its first point (282.1 eV), then to 10 keV
-K_GRID = np.unique(np.concatenate([np.arange(282.0, 320.0 + 1e-9, 0.05), np.geomspace(320.0, 1e4, 400), [K_EDGE_EV]]))
+K_GRID = np.unique(np.concatenate([np.arange(282.0, 320.0 + 1e-9, 0.05), np.geomspace(320.0, 1e4, 400), [K_IONISATION_EV]]))
 
 
 def sigma_kshell(nc, params, energy_ev):
@@ -812,10 +846,15 @@ def sigma_kshell(nc, params, energy_ev):
 
 
 def _ladder_ip(mol, z):
-    """IP(z) [eV] on the cold-limit ladder, continued past the top state with its last step."""
+    """IP(z) [eV] on the cold-limit ladder, continued past the top state with its last step (with ``Molecule.ladder_rule``
+    "dft" its last DFT step, plus the calibration of min(z, 2), as ``extend_ladder``)."""
     top = max(mol.charges)
     if z <= top:
         return float(state_threshold(mol, z))
+    if mol.ladder_rule == "dft":
+        s = _extension_shift
+        step = float(state_threshold(mol, top)) - s(mol, top) - _dft_threshold(mol, top - 1)
+        return float(state_threshold(mol, top)) - s(mol, top) + (z - top) * step + s(mol, z)
     step = float(state_threshold(mol, top)) - float(state_threshold(mol, top - 1))
     return float(state_threshold(mol, top)) + (z - top) * step
 
@@ -825,7 +864,7 @@ def _photoelectron(mol, z, params, energy_ev):
     from the continuum (above the edge), the edge E_K(z) [eV] and the Coulomb window's depth D [eV] (``kshell_branching``)."""
     E = np.asarray(energy_ev, dtype=float)
     ip = _ladder_ip(mol, z)
-    e_k = K_EDGE_EV + ip - float(mol.ionisation_ev[0])
+    e_k = K_IONISATION_EV + ip - float(mol.ionisation_ev[0])
     depth = max(z + 1, 0) * (_ladder_ip(mol, z + 1) - ip)
     free = E >= e_k
     in_window = ~free & (E >= e_k - depth) if depth > 0 else np.zeros_like(free)
@@ -844,7 +883,7 @@ def _photoelectron(mol, z, params, energy_ev):
 def kshell_branching(mol, z, params, energy_ev):
     """(P[0..3] of dz per C 1s absorption on ``energy_ev``, E_K(z) [eV], depth D [eV]).
 
-    The 1s electron lands at E' = E - E_K(z), E_K(z) = K_EDGE_EV + IP(z) - IP(0) (the core level shifts with the charge as the
+    The 1s electron lands at E' = E - E_K(z), E_K(z) = K_IONISATION_EV + IP(z) - IP(0) (the core level shifts with the charge as the
     valence does). Above 0 it escapes. In the Coulomb window, -D <= E' < 0 with D = (z+1) times the ion's IP step, it is bound
     and escapes as the valence electrons do there (``Params.coulomb_escape``: all with "none", 1 / (1 + (u_c/u)^1.5) with
     "window", none with "y2"). Below the window (the 1s -> pi* resonances) it stays. The hole then fluoresces (K_FLUORESCENCE)
@@ -878,39 +917,66 @@ def kshell_rates(mol, z, params, field1):
 
     Per absorption (``kshell_branching``): the photoelectron, at E - E_K(z), escapes from the continuum above the edge,
     escapes slowly (~0 eV) from the Coulomb window as ``Params.coulomb_escape`` says, or stays below it; the hole fluoresces
-    or Auger-decays with one electron at E_K - IP(z) - IP(z+1) - K_AUGER_EXCITATION_EV, or two sharing that less IP(z+2).
+    or Auger-decays with one electron or two. Each branch has its own Auger energy, so that the absorbed photon is
+    accounted for (clean-up topic 3, D-1; until then every branch took the free one, which created E_K - E per window
+    event and gave the stay branch a second charge's IP):
+    - free: one electron at e_a1 = E_K - IP(z) - IP(z+1) - K_AUGER_EXCITATION_EV, or two sharing e_a1 - IP(z+2);
+    - window: the bound photoelectron's E - E_K (< 0) taken from the Auger electron, e_a1 - (E_K - E), or two sharing
+      that less IP(z+2);
+    - stay (1s -> pi*, one charge fewer): one at E - IP(z) - K_AUGER_EXCITATION_EV, or two sharing that less IP(z+1).
     Each outgoing electron collides on its way out (``escape_table`` of the product z+2): its extra charges and E* are
-    convolved over the electrons, the photoelectron's mixed over the spectrum first (the Auger part does not depend on E).
-    The product keeps K_AUGER_EXCITATION_EV + E*; the fluorescence branch (0.3 %) is given the same, an overestimate for it.
-    The electrons lose what they leave: E* and the extra charges' ionisation energies (the product's IP)."""
+    convolved over the electrons, the photoelectron's and the window and stay Auger electrons' mixed over the spectrum
+    first (a double Auger's two electrons from the mixture of their half energies: the means exact).
+    The product keeps K_AUGER_EXCITATION_EV + E*; the fluorescence branch (0.3 %) is given the same, an overestimate for it
+    (+0.2 % of the K absorbed power, the photon taking the rest).
+    The electrons' power is what the absorbed photons leave after the fluorescence photons, the products' heat and the
+    charges' ionisation energies on the ladder (R1: closed by construction; before, each collisional charge was priced at
+    the IP of z+2)."""
     E = K_GRID
     tw = _trapezoid_weights(E)
     rate = sigma_kshell(mol.nc, params, E) * params.sigma_scale * field1.flux_on(E) * tw   # per K_GRID node [s^-1]
     pe, free, e_k, _ = _photoelectron(mol, z, params, E)
     ip = [_ladder_ip(mol, z + i) for i in range(3)]
-    e_a1 = e_k - ip[0] - ip[1] - K_AUGER_EXCITATION_EV
-    e_a2 = e_a1 - ip[2]
-    if e_a2 < 0.0:                      # >= 150 eV over the cold-limit ladders; negative only for inconsistent thresholds
-        raise ValueError(f"C 1s Auger energy {e_a2:.1f} eV < 0 for {mol.name} at {z:+d}: thresholds inconsistent")
+    xk = K_AUGER_EXCITATION_EV
+    e_a1 = e_k - ip[0] - ip[1] - xk
     w, f = K_FLUORESCENCE, K_DOUBLE_AUGER
+    # the three branches: weights per K_GRID node [s^-1], (single, double) Auger energies [eV] per node
+    branches = {"free": (rate * free, np.full_like(E, e_a1), np.full_like(E, e_a1 - ip[2])),
+                "window": (rate * np.where(free, 0.0, pe), e_a1 - (e_k - E), e_a1 - (e_k - E) - ip[2]),
+                "stay": (rate * (1.0 - pe), E - ip[0] - xk, E - ip[0] - ip[1] - xk)}
+    branches = {name: tuple(v[r_b > 0.0] for v in (r_b, a1, a2)) for name, (r_b, a1, a2) in branches.items()}
+    for name, (r_b, a1, a2) in branches.items():
+        if np.any(a2 < 0.0):                     # >= 139 eV over the cold-limit ladders
+            raise ValueError(f"C 1s Auger energy {a2.min():.1f} eV < 0 ({name}) for {mol.name} at {z:+d}: "
+                             "thresholds inconsistent")
     zp = min(z + 2, max(mol.charges))
     tab = escape_table(mol, zp, params)
     n_dz, n_e = tab.shape[1], tab.shape[2]
     t_photo = np.where(free, E - e_k, 0.0)
-    # the photo part [dz, E*]: free photoelectrons collide (dz +1 and their outcome); window ones escape (dz +1, ~0 eV);
-    # the rest stay (dz 0)
-    M = np.zeros((n_dz + 1, n_e))
-    M[1:] += _escape_mix(tab, t_photo, rate * free)
-    M[1, 0] += float(np.sum(rate * np.where(free, 0.0, pe)))
-    M[0, 0] += float(np.sum(rate * (1.0 - pe)))
-    # the Auger part, the same at every E: fluorescence (no electron), one electron, two
-    d1 = _escape_mix(tab, np.array([e_a1]), np.array([1.0]))
-    d2 = _escape_mix(tab, np.array([0.5 * e_a2]), np.array([1.0]))
-    A = np.zeros((2 * n_dz + 1, n_e))
-    A[0, 0] += w
-    A[1:1 + n_dz] += (1 - w) * (1 - f) * d1
-    A[2:] += (1 - w) * f * _convolve(d2, d2)[:, :n_e]
-    full = _convolve(M, A)
+
+    def auger(r_b, a1, a2):
+        """[dz, E*] of the hole's decay per event of a branch: fluorescence (no electron), one electron, two."""
+        wt = r_b / r_b.sum()
+        A = np.zeros((2 * n_dz + 1, n_e))
+        A[0, 0] += w
+        A[1:1 + n_dz] += (1 - w) * (1 - f) * _escape_mix(tab, a1, wt)
+        d2 = _escape_mix(tab, 0.5 * a2, wt)
+        A[2:] += (1 - w) * f * _convolve(d2, d2)[:, :n_e]
+        return A
+
+    # the photo part of each branch [dz, E*]: free photoelectrons collide (dz +1 and their outcome); window ones escape
+    # (dz +1, ~0 eV); stay ones remain (dz 0)
+    full = np.zeros((3 * n_dz + 1, 2 * n_e - 1))
+    for name, (r_b, a1, a2) in branches.items():
+        if r_b.sum() <= 0.0:
+            continue
+        M = np.zeros((n_dz + 1, n_e))
+        if name == "free":
+            M[1:] += _escape_mix(tab, t_photo[free & (rate > 0.0)], r_b)
+        else:
+            M[int(name == "window"), 0] = float(r_b.sum())
+        c = _convolve(M, auger(r_b, a1, a2))
+        full[:c.shape[0], :c.shape[1]] += c
     total = float(full.sum())
     R = full[:, :n_e]
     beyond = 1.0 - float(R.sum()) / total if total > 0.0 else 0.0
@@ -919,17 +985,13 @@ def kshell_rates(mol, z, params, field1):
     e_star = np.arange(n_e) * ESCAPE_DE
     k_node = R[1:] @ _node_split(e_star)              # [dz - 1, node]; dz = 0 changes no charge and is not followed
     k = k_node.sum(axis=1)
-    # what the electrons give the molecule per outgoing electron of energy T: E* plus the extra charges' IP
-    x_t = np.einsum("tde,d->t", tab, np.arange(n_dz) * _ladder_ip(mol, zp)) + np.einsum("tde,e->t", tab, e_star)
-    collide, i, wi = _log_t_weights(t_photo)
-    x_photo = np.where(collide, (1.0 - wi) * x_t[i] + wi * x_t[i + 1], 0.0)
-
-    def x_at(t):
-        c, j, u = _log_t_weights(np.array([t]))
-        return float(np.where(c, (1.0 - u) * x_t[j] + u * x_t[j + 1], 0.0)[0])
-    k_tot = float(rate.sum())
-    lost = float(np.sum(rate * free * x_photo)) + k_tot * (1 - w) * ((1 - f) * x_at(e_a1) + 2.0 * f * x_at(0.5 * e_a2))
-    power = float(np.sum(rate * free * t_photo)) + k_tot * (1 - w) * ((1 - f) * e_a1 + f * e_a2) - lost
+    # the electrons' power by subtraction (clean-up topic 3, R1): what is absorbed less the fluorescence photons (the rest
+    # of each fluorescing branch), the products' K_AUGER_EXCITATION_EV + E* and the charges' work IP(z) ... IP(z+dz-1) on
+    # the ladder (``_ladder_ip`` past the top). Until R1 each outgoing electron's collisional charges were priced at
+    # IP(zp) (residual up to 5.7e-3 of the absorbed power, the gas heating overstated)
+    ips = np.cumsum([_ladder_ip(mol, z + i) for i in range(k.size)])
+    fluo = rate * w * (free * (e_k - ip[0] - xk) + np.where(free, 0.0, pe) * (E - ip[0] - xk) + (1.0 - pe) * E)
+    power = float(np.sum(rate * E) - np.sum(fluo) - np.sum(k_node * (xk + HEAT_NODES_EV[None, :])) - np.sum(k * ips))
     hi = E > E_PH[-1]
     absorbed_hi = float(np.sum(np.where(hi, rate * E, 0.0)))
     s_ph = sigma_kshell(mol.nc, params, E_PH) * params.sigma_scale
@@ -1074,38 +1136,69 @@ def _build_cr(job):
 CR_SHAPES = ("L", "H")
 
 
-#: (a, b) of IP(+1 -> +2) - IP(0 -> +1) = a + b / sqrt(N_C) [eV], over the 743 PAHdb v4.00 molecules of ``library_v400``
-#: whose neutral, cation and dication have DFT thresholds (rms 0.24 eV; 3.9, 2.8, 2.2 eV at N_C 24, 54, 96): the step of
-#: a molecule with no computed dication (``extend_ladder``)
-LADDER_STEP_FIT = (0.4640, 16.9086)
+#: (a, b) of the DFT step IP(+1 -> +2) - IP(0 -> +1) = a + b / sqrt(N_C) [eV], fitted (unweighted) over the 683 even-N_H0
+#: molecules of ``library_v400`` (after its data QC) whose neutral, cation and dication have DFT thresholds (rms 0.16 eV;
+#: 3.86, 2.76, 2.22 eV at N_C 24, 54, 96): the DFT step of a molecule with no computed dication (``extension_step``).
+#: Since clean-up topic 3 (B1); before, LADDER_STEP_FIT_V1, stated as over "743 molecules, rms 0.24 eV", a basis that does
+#: not reproduce (740 records, rms 0.27 eV over both parities), and compared with calibrated steps
+LADDER_STEP_FIT = (0.5785, 16.0541)
+#: the fit of ``Params.threshold_calibration = "measured_v1"`` (before clean-up topic 3), compared with calibrated steps
+LADDER_STEP_FIT_V1 = (0.4640, 16.9086)
 
 #: a computed step further than this (relative) from LADDER_STEP_FIT is not a conductor's e^2/C (``ladder_step``): 1.3 %
 #: of the even-N_H0 molecules with a dication but 35 % of the odd ones, whose charge states PAHdb computed partly with
 #: RB3LYP, partly with UB3LYP (C89H27: 0.91 eV against the fit's 2.26, which put +9 below 13.6 eV; found
-#: 2026-11-25)
+#: 2026-11-25). The comparison is DFT step with DFT fit (``Molecule.ladder_rule`` "dft")
 LADDER_STEP_TOL = 0.25
 
 
 def ladder_step(mol, computed=None):
     """The Coulomb step [eV] the ladder repeats beyond (and below) the computed charges: ``computed``, a step of the
-    molecule's own thresholds, when it lies within LADDER_STEP_TOL of LADDER_STEP_FIT, else the fit (also with no
-    computed step)."""
-    fit = LADDER_STEP_FIT[0] + LADDER_STEP_FIT[1] / np.sqrt(mol.nc)
+    molecule's own thresholds (DFT with ``Molecule.ladder_rule`` "dft", calibrated with "measured_v1"), when it lies within
+    LADDER_STEP_TOL of the rule's fit (LADDER_STEP_FIT, LADDER_STEP_FIT_V1), else the fit (also with no computed step)."""
+    a, b = LADDER_STEP_FIT if mol.ladder_rule == "dft" else LADDER_STEP_FIT_V1
+    fit = a + b / np.sqrt(mol.nc)
     if computed is None or abs(computed / fit - 1.0) > LADDER_STEP_TOL:
         return float(fit)
     return float(computed)
+
+
+def _dft_threshold(mol, z):
+    """Threshold z of ``mol`` less the calibration ``shift_thresholds`` added to it (``Molecule.threshold_offsets``)."""
+    return float(mol.ionisation_ev[z]) - mol.threshold_offsets.get(z, 0.0)
+
+
+def _extension_shift(mol, z):
+    """The calibration [eV] of an extended threshold z -> z + 1: that of min(z, 2) (``Molecule.ladder_shifts``); IP(z >= 3)
+    is unmeasured and takes IP3's."""
+    return float(mol.ladder_shifts.get(min(z, 2), 0.0))
+
+
+def extension_step(mol):
+    """The step [eV] ``extend_ladder`` repeats above the highest computed charge c: with ``Molecule.ladder_rule`` "dft" the
+    molecule's own DFT step IP(c - 1 -> c) - IP(c - 2 -> c - 1) (``ladder_step``: the fit without a computed dication, or
+    with one too far from it); with "measured_v1" the same of the calibrated thresholds."""
+    c = mol.stand_in_from if mol.stand_in_from is not None else max(mol.charges)
+    if c < 2 or c - 2 not in mol.ionisation_ev:
+        return ladder_step(mol)
+    if mol.ladder_rule == "dft":
+        return ladder_step(mol, _dft_threshold(mol, c - 1) - _dft_threshold(mol, c - 2))
+    return ladder_step(mol, mol.ionisation_ev[c - 1] - mol.ionisation_ev[c - 2])
 
 
 def extend_ladder(mol, law=None):
     """``mol`` with its charges up to its top charge (``impact.coulomb_limit`` with the disruption law ``law``, default
     ``Params.disruption``'s; ``Params.charge_ladder = "cold_limit"``); ``mol`` itself if it reaches it already.
 
-    - **Thresholds** continue the last computed step, as for a charged conductor (each charge adds e^2/C), and as
-      ``top_threshold`` assumed: they reproduce PAHdb's +2 -> +3 of C54H18 and C96H24 to 0.07 eV, and with the
-      calibrated shifts of the PDRs4All fits give 13.4-14.1 eV for the isomers of C30H14, C32H14 and C36H18 against
-      Wenzel+20's measured 13.9-14.1 eV. A molecule with no computed dication takes its +1 -> +2 step from
-      LADDER_STEP_FIT, and so does one whose computed step is more than LADDER_STEP_TOL off the fit (``ladder_step``;
-      28 of v4.00's molecules, mostly odd-N_H0 radicals, since 2026-11-25).
+    - **Thresholds** continue the last computed DFT step (``extension_step``), as for a charged conductor (each charge
+      adds e^2/C), and as ``top_threshold`` assumes: they reproduce PAHdb's +2 -> +3 of C54H18 and C96H24 to 0.07 eV.
+      Each extended threshold then takes the calibration of min(z, 2) (``Molecule.ladder_shifts``, CALIBRATED_SHIFTS by
+      default: IP3's +0.64, measured as AE3+, for every z >= 2). Ovalene's IP3 is 13.84 eV against Wenzel+20's 13.9.
+      A molecule with no computed dication takes its DFT step from LADDER_STEP_FIT, and so does one whose computed step
+      is more than LADDER_STEP_TOL off the fit (``ladder_step``; mostly odd-N_H0 radicals). One rule for both kinds
+      since clean-up topic 3 (B1): before, a molecule with a dication repeated its calibrated step (the DFT step +0.04
+      eV, the IP2 and IP1 shifts' difference), one without took the uncalibrated fit; that rule is
+      ``Molecule.ladder_rule`` "measured_v1" (``Params.threshold_calibration = "measured_v1"``).
     - **Stand-ins:** the states above the highest computed charge take its modes (``Molecule.stand_ins``):
       multiply charged spectra are cation-like (Bakes+01, Malloci+07, Banhatti+21) and no prescription for their
       change beyond +2 is published. Their UV cross section is +2's (``photo.sigma_uv``), as WD01 and Draine & Li 2007
@@ -1119,22 +1212,34 @@ def extend_ladder(mol, law=None):
     if top < 1:
         raise ValueError(f"{mol.name}: extend_ladder needs a computed cation")
     th = dict(mol.ionisation_ev)
-    if top == 1:
-        step = ladder_step(mol)
-        th[1] = th[0] + step
+    step = extension_step(mol)
+    off = dict(mol.threshold_offsets)
+    if mol.ladder_rule == "dft":
+        base = _dft_threshold(mol, top - 1)
+        for z in range(top, z_top):
+            base = base + step
+            off[z] = _extension_shift(mol, z)
+            th[z] = base + off[z]
     else:
-        step = ladder_step(mol, th[top - 1] - th[top - 2])
-    for z in range(max(top, 2), z_top):
-        th[z] = th[z - 1] + step
+        if top == 1:
+            th[1] = th[0] + step
+        for z in range(max(top, 2), z_top):
+            th[z] = th[z - 1] + step
     species = mol.species | {z: mol.species[top] for z in range(top + 1, z_top + 1)}
-    return replace(mol, species=species, ionisation_ev=th, stand_in_from=top, _cache={})
+    return replace(mol, species=species, ionisation_ev=th, stand_in_from=top, _cache={},
+                   threshold_offsets=off if mol.ladder_rule == "dft" else mol.threshold_offsets)
 
 
 def top_threshold(mol):
     """Ionisation energy out of the top state [eV], extrapolated from the last two steps of the ladder (or
-    the last step plus 3 eV): only for the electron energy of the EUV ionisations that leave the chain."""
+    the last step plus 3 eV): only for the electron energy of the EUV ionisations that leave the chain. With
+    ``Molecule.ladder_rule`` "dft" the extrapolation is of the DFT thresholds, plus the top's calibration (min(top, 2),
+    as ``extend_ladder``)."""
     zs = sorted(mol.ionisation_ev)
     if len(zs) >= 2:
+        if mol.ladder_rule == "dft":
+            a, b = _dft_threshold(mol, zs[-1]), _dft_threshold(mol, zs[-2])
+            return 2.0 * a - b + _extension_shift(mol, zs[-1] + 1)
         return 2.0 * mol.ionisation_ev[zs[-1]] - mol.ionisation_ev[zs[-2]]
     return mol.ionisation_ev[zs[-1]] + 3.0
 
@@ -1143,13 +1248,15 @@ def state_threshold(mol, z):
     return top_threshold(mol) if z == max(mol.charges) else mol.ionisation_ev[z]
 
 
-def electron_energy(mol, z, params=Params(), partition=photo.PHOTOELECTRON_PARTITION, energy_ev=E_PH):
+def electron_energy(mol, z, params=Params(), energy_ev=E_PH):
     """<E_k> [eV] of the electron of each ionisation (detachment) out of charge z on ``energy_ev``: the share
-    ``partition`` of the excess over ``state_threshold`` for Z >= 0, all of it for the anion below 13.6 eV
-    (``photo.photoelectron_energy``), or the energies of ``statistical_detachment``."""
+    ``Params.photoelectron_partition`` of the excess over ``state_threshold`` for Z >= 0 (``photo.photoelectron_energy``),
+    the energies of ``statistical_detachment`` for the anion with ``Params.detachment`` "statistical" or "valence", and
+    with "jochims" or "unity" all of the excess E - EA at every energy (partition 1: the share is capped at 1 above
+    13.6 eV too; C24H12- at 30 eV takes 29.5 eV)."""
     if z == -1 and params.detachment in ("statistical", "valence"):
         return statistical_detachment(mol, params, energy_ev=energy_ev, valence=params.detachment == "valence")[1]
-    return photo.photoelectron_energy(energy_ev, state_threshold(mol, z), 1.0 if z < 0 else partition,
+    return photo.photoelectron_energy(energy_ev, state_threshold(mol, z), 1.0 if z < 0 else params.photoelectron_partition,
                                       reference_ev=photoelectron_reference(mol, params))[0]
 
 
@@ -1214,7 +1321,7 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
     there (sum 1).
 
     - dz = 1: one electron with the <E_k> of ``electron_energy`` (``photo.photoelectron_energy``, the measured partition at
-      PHOTOELECTRON_PARTITION; for the anion ``statistical_detachment``'s mean over its prompt, valence and delayed
+      ``Params.photoelectron_partition``; for the anion ``statistical_detachment``'s mean over its prompt, valence and delayed
       branches, whose deposits are not followed one by one).
     - dz = 2: the double ionisations of ``Params.double_ionisation``, the two electrons sharing the excess over
       ``double_threshold`` as one would.
@@ -1248,7 +1355,8 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
         rate = valence_sigma(c, z, params, shape) * y * field1.flux_on(E_PH) * _trapezoid_weights(E_PH)
         if z >= 0:
             ref = photoelectron_reference(mol, params)
-            e1 = photo.photoelectron_energy(E_PH, thr, reference_ev=None if ref is None else ref + ref_shift)[1]
+            e1 = photo.photoelectron_energy(E_PH, thr, params.photoelectron_partition,
+                                            reference_ev=None if ref is None else ref + ref_shift)[1]
             p2 = (photo.double_fraction(E_PH, double_threshold(mol, z)) if params.double_ionisation == "knockout"
                   else np.zeros(E_PH.size))
         else:
@@ -1256,7 +1364,7 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
             p2 = np.zeros(E_PH.size)
         rows = [(1, rate * (1.0 - p2), e1)]
         if np.any(p2 > 0.0):
-            rows.append((2, rate * p2, photo.photoelectron_energy(E_PH, double_threshold(mol, z),
+            rows.append((2, rate * p2, photo.photoelectron_energy(E_PH, double_threshold(mol, z), params.photoelectron_partition,
                                                                   reference_ev=photoelectron_reference(mol, params))[1]))
         for dz, w, e in rows:
             on = w > 0.0
@@ -1280,10 +1388,17 @@ def anion_valence_threshold(mol):
     the charge. Without an IP(+1) (no computed dication, the "library" ladder), or with one whose step is more than
     LADDER_STEP_TOL off the fit, the step is LADDER_STEP_FIT's (``ladder_step``), the one ``extend_ladder`` gives such
     a molecule, so both ladders agree. At least the EA. C24H12 3.55, C54H18 3.75, C96H24 3.88 eV with the calibrated
-    shifts. Until 2026-11-02 the step without an IP(+1) was WD01's e^2/a (1 + 0.3 A/a) at the disc radius, which is
-    0.78x (0.73-0.85x) the DFT steps: the threshold was ~0.5 eV higher."""
+    shifts. With ``Molecule.ladder_rule`` "dft" (since clean-up topic 3, B1) the step is the DFT one, IP(0) - step_DFT, so
+    the anion's valence threshold does not move with the IP2 calibration (+0.04 eV against the calibrated step of
+    "measured_v1"). Until 2026-11-02 the step without an IP(+1) was WD01's e^2/a (1 + 0.3 A/a) at the disc radius, which is
+    0.78x (0.73-0.85x) the DFT steps: the threshold was ~0.5 eV higher. The floor at the EA holds for 26 v4.00 molecules
+    (2 IP(0) - IP(+1) < EA, e.g. C76H22 (6614): 2.02 against 3.14 eV): their valence photoemission starts at the EA, on
+    top of the prompt detachment, as a conductor's would (EA = IP(0) less one step)."""
     th = mol.ionisation_ev
-    ipv = th[0] - ladder_step(mol, th[1] - th[0] if 1 in th else None)
+    if mol.ladder_rule == "dft":
+        ipv = th[0] - ladder_step(mol, _dft_threshold(mol, 1) - _dft_threshold(mol, 0) if 1 in th else None)
+    else:
+        ipv = th[0] - ladder_step(mol, th[1] - th[0] if 1 in th else None)
     return max(float(ipv), float(th[-1]))
 
 
@@ -1293,7 +1408,8 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
     removal of a valence electron too. Any grid works, also below 5 eV, where the photons above the EA detach too.
 
     - Prompt: the WD01 photodetachment cross section (eq. 20, ``shared_physics.photodetachment_cross_section_vec``,
-      threshold EA), as a share of the absorption (``absorption_sigma``, at least that cross section); the electron takes
+      threshold EA; WD01 fitted it roughly to C6F6- (Christophorou+94), not to a PAH: no absolute PAH-anion
+      photodetachment cross section is measured), as a share of the absorption (``absorption_sigma``, at least that cross section); the electron takes
       E - EA.
     - Valence (``valence``): of the other absorptions, a share y_v leaves promptly with a valence electron, the
       neutral left excited: WD01's valence-band photoemission of a negative grain (their eq. 2 and Sect. 2), with
@@ -1304,13 +1420,14 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
     - Delayed: every other absorption converts internally and the anion, at internal energy E, autodetaches with
       the detailed-balance probability P_det(E) before IR emission takes it below EA (``attachment``,
       ``Attachment.delayed_detachment``); the electron leaves with the autodetachment spectrum's mean energy, a
-      few 0.1 eV (thermionic; Bull+15 for UV-excited PAH anions). The rest stays as vibrational energy.
+      few 0.1 eV (thermionic; "Bull+15 for UV-excited PAH anions" was cited here, a reference not identified: unsourced).
+      The rest stays as vibrational energy.
     """
     grid = np.asarray(energy_ev, dtype=float)
     f_att = attachment_fraction(mol, params)
     ref = photoelectron_reference(mol, params)
     key = ("detach_stat", params.ir_scale, params.stretch_scale, params.sigma_scale, photo.uv_model_key(params.uv_cross_section), float(grain_cm), grid.tobytes(), bool(valence),
-           f_att, ref)
+           f_att, ref, params.photoelectron_partition)
     if key not in mol._cache:
         from pycalima.models.dust_charge.shared_physics import photodetachment_cross_section_vec
         from pycalima.pahchem.attachment import Attachment
@@ -1329,11 +1446,11 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
         if valence:
             ipv = anion_valence_threshold(mol)
             y_v = photo.yield_jochims1996(E, ipv)
-            ek_v = photo.photoelectron_energy(E, ipv, reference_ev=ref)[0]
+            ek_v = photo.photoelectron_energy(E, ipv, params.photoelectron_partition, reference_ev=ref)[0]
         else:
             ipv, y_v, ek_v = ea, np.zeros_like(E), np.zeros_like(E)
         rest = (1.0 - y_p) * (1.0 - y_v)                 # absorptions that convert internally
-        y = y_p + (1.0 - y_p) * y_v + rest * p_det
+        y = np.clip(y_p + (1.0 - y_p) * y_v + rest * p_det, 0.0, 1.0)    # the sum strays above 1 by round-off (A4)
         ek = np.divide(y_p * np.clip(E - ea, 0.0, None) + (1.0 - y_p) * y_v * ek_v
                        + rest * p_det * eps_cm / dos.CM_PER_EV, y, out=np.zeros_like(E), where=y > 0)
         # above 13.6 eV: valence photoemission from the anion, rising to unity at Y_UNITY_EV, with the
@@ -1342,7 +1459,17 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
         y_out, ek_out = np.empty_like(grid), np.empty_like(grid)
         y_out[lo], ek_out[lo] = y[:-1], ek[:-1]          # in the input order: the grid need not be sorted
         y_out[~lo] = np.clip(y[-1] + (1.0 - y[-1]) * (hi - lyman) / (Y_UNITY_EV - lyman), 0.0, 1.0)
-        ek_out[~lo] = photo.photoelectron_energy(hi, ipv, reference_ev=ref if valence else None)[0]   # EA: not the ladder
+        ek_out[~lo] = photo.photoelectron_energy(hi, ipv, params.photoelectron_partition,
+                                                 reference_ev=ref if valence else None)[0]   # EA: not the ladder
+        if not valence:
+            # "statistical" (clean-up topic 3, D-2): the yield of 13.6 eV, y(13.6), keeps its mixture's molecule, which
+            # keeps that mixture's mean internal energy E_int(13.6) = 13.6 - EA - <E_k>(13.6), and its electron takes
+            # E - EA - E_int(13.6); only the ramp's increment takes the photoemission energy. Until then every electron
+            # above 13.6 eV took that, a jump in <E_k> (C96H24- 0.16 -> 5.3 eV). Energy is conserved and the molecule's
+            # internal energy stays on the deposit grid ("valence" keeps the rule of before)
+            e_int = max(lyman - ea - ek[-1], 0.0)
+            ek_out[~lo] = np.divide(y[-1] * (hi - ea - e_int) + (y_out[~lo] - y[-1]) * ek_out[~lo], y_out[~lo],
+                                    out=np.zeros_like(hi), where=y_out[~lo] > 0)
         mol._cache[key] = (y_out, ek_out)
     return mol._cache[key]
 
@@ -1356,49 +1483,73 @@ def _with_ea(mol, shift_ev):
 
 
 #: The calibration of PAHdb v4.00's thresholds, {z: eV} added to step z -> z+1 (``Params.threshold_calibration``
-#: "measured", the default since 2026-11-11, ``calibrate_thresholds``; before, the validation scripts and group tables
-#: applied it themselves). v4.00's thresholds are adiabatic B3LYP/6-31G* (``library_v400``); the comparison with the
-#: Cagliari compilation (Malloci+07, measured values where known) is diagnostics/pahchem/calibrate_charge_inputs.py:
+#: "measured", the default since 2026-11-11, ``calibrate_thresholds``; per step since clean-up topic 3, B1). v4.00's
+#: thresholds are adiabatic B3LYP/6-31G* (``library_v400``). Each step is calibrated on its own measured set
+#: (diagnostics/pahchem/check_ip_calibration.py; calibrate_charge_inputs.py for the Cagliari compilation, Malloci+07):
 #:
-#: - EA (z = -1) +0.37: v4.00 - measured -0.39 eV, v4.00 - Malloci's 6-31+G* -0.35. It is the diffuse functions 6-31G*
-#:   lacks: 6-31+G* raises the EA by a median 0.34 eV (Malloci+07, 24 molecules; our Delta-SCF runs, 7: 0.28-0.42),
+#: - EA (z = -1) +0.37, n = 6: v4.00 - measured -0.39 eV, v4.00 - Malloci's 6-31+G* -0.35. It is the diffuse functions
+#:   6-31G* lacks: 6-31+G* raises the EA by a median 0.34 eV (Malloci+07, 24 molecules; our Delta-SCF runs, 7: 0.28-0.42),
 #:   from 0.44 at N_C 16 to 0.26 at 96, and matches the measured EAs (5 of 6 within 0.1 eV). A constant is within
 #:   ~0.1 eV to N_C ~ 100 and 0.1-0.15 eV high beyond, where the EA exceeds ~2 eV and s_e has reached f.
-#: - IP1 (z = 0) +0.60: v4.00 - measured -0.62 eV (-0.48 to -0.70, 16 molecules), B3LYP's known underestimate.
-#: - IP2 (z = 1) +0.64: v4.00 - Malloci -0.14 eV, Malloci - measured ~ -0.5 (wide scatter). IP3 (z = 2) takes the same,
-#:   assumed: nothing is measured.
-CALIBRATED_SHIFTS = {-1: 0.37, 0: 0.6, 1: 0.64, 2: 0.64}
+#: - IP1 (z = 0) +0.60, n = 16: v4.00 - measured -0.62 eV (-0.48 to -0.70), B3LYP's known underestimate.
+#: - IP2 (z = 1) +0.33, n = 9: the direct cation -> dication appearance energies AE2+ (Zhen+16 Table 1, Wenzel+20
+#:   Table 1) - v4.00, median +0.33 eV (mean 0.33, range 0.14-0.70; coronene +0.37, ovalene +0.33). An appearance
+#:   energy lies between the adiabatic and the vertical value (the Cagliari vertical - adiabatic of this step: median
+#:   0.17 eV), so the adiabatic shift is ~+0.16 to +0.33. Until clean-up topic 3, +0.64: from the neutral -> dication
+#:   double-ionisation onsets (Tobita+94, Schroeder+01, via the Cagliari "IP2_exp") less IP1, which are upper limits on
+#:   the cation's step (Tobita+94 eq. 5 and p. 1064-1065: the dication's Franck-Condon energy, and direct double
+#:   ionisation's slow Wannier rise at threshold; coronene 18.7 - 7.20 = 11.5 eV against AE2+ 10.95).
+#: - IP3 (z = 2) +0.64, n = 3-5: AE3+ (Wenzel+20 14.1, 13.9, 13.9 eV; Zhen+16 14.75 for the dibenzopyrenes) against the
+#:   DFT ladder extended (``extend_ladder``): ovalene (UID 4) +0.70; C30H14, C36H18 and the C24H14 isomers scatter more.
+#:   The measured third step is larger than the second (UNRESOLVED U14). IP(z >= 3) is unmeasured and takes IP3's.
+#:
+#: The shift is not monotonic in z (0.60, 0.33, 0.64): each step is calibrated on its own data.
+CALIBRATED_SHIFTS = {-1: 0.37, 0: 0.60, 1: 0.33, 2: 0.64}
+#: ``Params.threshold_calibration = "measured_v1"``: the calibration before clean-up topic 3 (IP2 and IP3 +0.64), with
+#: the ladder continued on the calibrated step (``Molecule.ladder_rule`` "measured_v1", LADDER_STEP_FIT_V1); a comparison
+CALIBRATED_SHIFTS_V1 = {-1: 0.37, 0: 0.6, 1: 0.64, 2: 0.64}
 
 
-def shift_thresholds(library, shifts_ev):
+def shift_thresholds(library, shifts_ev, ladder="dft"):
     """Copies of the molecules with each step z -> z+1 raised by ``shifts_ev[z]`` [eV] (fresh caches), the shifts
-    added to their ``threshold_offsets``: the joint chain's ladder laws compare the DFT thresholds
-    (``Population._threshold_shift``), and ``calibrate_thresholds`` leaves shifted molecules alone.
+    added to their ``threshold_offsets`` (and the whole table to ``ladder_shifts``, for the steps ``extend_ladder`` adds):
+    the joint chain's ladder laws compare the DFT thresholds (``Population._threshold_shift``), and
+    ``calibrate_thresholds`` leaves shifted molecules alone. ``ladder``: the molecules' ``ladder_rule``, "dft" or
+    "measured_v1".
 
     For calibrating DFT thresholds (CALIBRATED_SHIFTS, the default; other shifts for scans).
     """
     from dataclasses import replace
 
+    if ladder not in ("dft", "measured_v1"):
+        raise ValueError(f"ladder must be 'dft' or 'measured_v1', not {ladder!r}")
     out = []
     for m in library:
         th = {z: v + shifts_ev.get(z, 0.0) for z, v in m.ionisation_ev.items()}
         off = {z: m.threshold_offsets.get(z, 0.0) + shifts_ev.get(z, 0.0) for z in th}
-        out.append(replace(m, ionisation_ev=th, ip_ev=th[0], ea_ev=th.get(-1), threshold_offsets=off, _cache={}))
+        full = {z: m.ladder_shifts.get(z, 0.0) + shifts_ev.get(z, 0.0) for z in set(m.ladder_shifts) | set(shifts_ev)}
+        out.append(replace(m, ionisation_ev=th, ip_ev=th[0], ea_ev=th.get(-1), threshold_offsets=off, ladder_shifts=full,
+                           ladder_rule=ladder, _cache={}))
     return out
 
 
 def calibrate_thresholds(library, params=Params()):
     """``library`` under ``Params.threshold_calibration``: "measured" gives the PAHdb v4.00 molecules that carry no
-    shift yet (``threshold_offsets`` empty) CALIBRATED_SHIFTS (``shift_thresholds``); "none" leaves them. Molecules the
+    shift yet (``threshold_offsets`` empty) CALIBRATED_SHIFTS (``shift_thresholds``), their ladders continued on the DFT
+    step; "measured_v1" CALIBRATED_SHIFTS_V1, continued on the calibrated step (before clean-up topic 3: bitwise the
+    thresholds of then); "none" leaves them (the DFT ladder, continued on the DFT step). Molecules the
     caller shifted (an explicit calibration, a scan of other shifts; ``shift_thresholds(lib, {})`` too, which keeps
     the DFT thresholds) and other sources (``library_m20``'s PAHdb v3.20, mostly 4-31G; hand-built molecules) are kept
-    as they are. ``Population`` and ``group_tables.build_bin_table`` call it."""
+    as they are. Those keep ``Molecule.ladder_rule`` "dft", so since clean-up topic 3 (B1) their extended ladders
+    continue on the refitted LADDER_STEP_FIT, not bitwise to before (R5). ``Population`` and
+    ``group_tables.build_bin_table`` call it."""
     mode = params.threshold_calibration
-    if mode not in ("measured", "none"):
-        raise ValueError(f"threshold_calibration must be 'measured' or 'none', not {mode!r}")
+    if mode not in ("measured", "measured_v1", "none"):
+        raise ValueError(f"threshold_calibration must be 'measured', 'measured_v1' or 'none', not {mode!r}")
     if mode == "none":
         return list(library)
-    return [shift_thresholds([m], CALIBRATED_SHIFTS)[0] if m.source == "pahdb-v4.00" and not m.threshold_offsets else m
+    shifts, rule = (CALIBRATED_SHIFTS, "dft") if mode == "measured" else (CALIBRATED_SHIFTS_V1, "measured_v1")
+    return [shift_thresholds([m], shifts, rule)[0] if m.source == "pahdb-v4.00" and not m.threshold_offsets else m
             for m in library]
 
 
@@ -2090,13 +2241,15 @@ def deposit_grid(field, sigma, yield_):
     return np.concatenate([E_DEP, E_PH[(E_PH > E_DEP[-1]) & (np.arange(E_PH.size) <= last)]])
 
 
-def deposit_spectrum(field, sigma, yield_, threshold_ev, ionising_heat, electron_ev=None, e_dep=None):
+def deposit_spectrum(field, sigma, yield_, threshold_ev, ionising_heat, electron_ev, e_dep=None):
     """h(e_dep) [s^-1 eV^-1]: the rate at which absorptions leave internal energy E_dep in the molecule.
 
     Non-ionising absorptions, sigma (1 - Y) F, deposit the photon energy. Ionisations, sigma Y F, deposit the ion's
     internal energy if ``ionising_heat``, else nothing (as before 2026-10-22): E - threshold - <E_k>, with the
     electron's <E_k> on E_PH from ``electron_ev`` (``electron_energy``, so that the anion's detached electron and
-    the energy left behind add up to the excess), by default that of ``photo.photoelectron_energy``.
+    the energy left behind add up to the excess), required with ``ionising_heat`` (None otherwise). Until clean-up
+    topic 3 (A5) it defaulted to ``photo.photoelectron_energy`` at the photon reference and partition 0.46, which no
+    caller in pahchem used and which differed from ``Params``' defaults.
     Each photon bin's rate is split between its two neighbouring deposit bins, conserving the rate. ``e_dep``: the
     state's grid (``deposit_grid``; E_DEP by default).
     """
@@ -2110,9 +2263,8 @@ def deposit_spectrum(field, sigma, yield_, threshold_ev, ionising_heat, electron
     if ionising_heat:
         w = np.asarray(sigma) * y * F * _trapezoid_weights(E_PH)          # ionisations per photon bin [s^-1]
         if electron_ev is None:
-            _, e_int = photo.photoelectron_energy(E_PH, threshold_ev)
-        else:
-            e_int = np.clip(E_PH - threshold_ev - np.asarray(electron_ev, dtype=float), 0.0, None)
+            raise ValueError("ionising_heat needs electron_ev (electron_energy)")
+        e_int = np.clip(E_PH - threshold_ev - np.asarray(electron_ev, dtype=float), 0.0, None)
         keep = (w > 0) & (e_int >= e_dep[0]) & (e_int <= e_dep[-1])
         i = np.clip(np.searchsorted(e_dep, e_int[keep], side="right") - 1, 0, e_dep.size - 2)
         f = (e_int[keep] - e_dep[i]) / (e_dep[i + 1] - e_dep[i])
@@ -4062,26 +4214,27 @@ class Population:
         f = np.exp(logf - logf.max(axis=1, keepdims=True))
         return f / f.sum(axis=1, keepdims=True)
 
-    def _pe_stack(self, shape, partition):
+    def _pe_stack(self, shape):
         """(G[s, slot] photoelectron power, A[s, slot] absorbed power on E_PH), both at G0 = 1 [eV s^-1]; 0 where absent.
 
         G is ``photo.photoelectron_power`` with each state's own sigma, yield and threshold (``_yield``,
-        ``mol.ionisation_ev``), so it shares the charge balance's rates; anions detach with partition 1.
+        ``mol.ionisation_ev``) and ``Params.photoelectron_partition``, so it shares the charge balance's rates and the
+        deposits' electrons; anions detach with partition 1.
         """
-        key = ("pe", shape, float(partition))
+        key = ("pe", shape)
         if key not in self._arrays:
             n, m = len(self.library), len(self.zs)
             G, A = np.zeros((n, m)), np.zeros((n, m))
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
-                    G[s, z - self.zmin], A[s, z - self.zmin] = self._pe_state(mol, z, shape, partition)
+                    G[s, z - self.zmin], A[s, z - self.zmin] = self._pe_state(mol, z, shape)
             ks = self._kshell_stack(shape)
             if ks is not None:                      # the C 1s photo- and Auger electrons, and the absorption above E_PH
                 G, A = G + ks["power"], A + ks["absorbed_hi"]
             self._arrays[key] = (G, A)
         return self._arrays[key]
 
-    def _pe_state(self, mol, z, shape, partition, shift=0.0, ref_shift=0.0):
+    def _pe_state(self, mol, z, shape, shift=0.0, ref_shift=0.0):
         """(G, A) [eV s^-1 at G0 = 1] of charge z of ``mol``: ``_pe_stack``'s photoelectron power of the valence electrons
         and absorbed power on E_PH (the C 1s part is ``_kshell_stack``'s), its threshold z raised by ``shift`` [eV] (the
         joint chain's N_H, ``_threshold_shift``). Z >= 0: the yield moved rigidly (``_shifted_yield``), as
@@ -4090,6 +4243,7 @@ class Population:
         ionisation keeps the intact thresholds, as the joint chain keeps its rate. The anion: the molecule with that EA
         (``_with_ea``)."""
         field1 = _unit_field(shape)
+        partition = self.p.photoelectron_partition
         c = _with_ea(mol, shift) if z == -1 and shift != 0.0 else mol
         A = field1.photon_rate(state_sigma(c, z, self.p) * E_PH, E_PH)
         sigma = self._valence_sigma(c, z, shape)                 # the C 1s electrons are added by _pe_stack
@@ -4100,7 +4254,7 @@ class Population:
             ek = photo.photoelectron_energy(E_PH, state_threshold(mol, z) + shift, partition,
                                             reference_ev=None if ref is None else ref + ref_shift)[0]
         else:
-            ek = electron_energy(c, z, self.p, partition)
+            ek = electron_energy(c, z, self.p)
         if self.p.double_ionisation != "none" and 0 <= z < max(mol.charges):
             # a double ionisation's two electrons share the excess over IP(z) + IP(z+1) as one would
             dip = double_threshold(mol, z)
@@ -4110,14 +4264,14 @@ class Population:
         G = photo.photoelectron_power(field1, sigma, y, E_PH, state_threshold(c, z), electron_energy_ev=ek)
         return G, A
 
-    def _joint_pe(self, shape, partition):
+    def _joint_pe(self, shape):
         """{s: (G[slot, m], A[slot, m])} [eV s^-1 at G0 = 1], m = N_H = 0 ... N_H0 + superh_levels: ``_pe_stack`` per
         N_H, each live state's valence threshold shifted as ``_threshold_factors`` shifts its rate (``_pe_state``; the
         neutral's shift at that N_H is the reference's), the C 1s part the intact state's. The joint chain's heating and
         absorbed power (``joint_state_observables``)."""
-        key = ("joint_pe", shape, float(partition))
+        key = ("joint_pe", shape)
         if key not in self._arrays:
-            G0, A0 = self._pe_stack(shape, partition)
+            G0, A0 = self._pe_stack(shape)
             ks = self._kshell_stack(shape)
             K = int(self.p.superh_levels)
             out = {}
@@ -4133,7 +4287,7 @@ class Population:
                         if d[m] == 0.0 and d0[m] == 0.0:
                             continue
                         if (d[m], d0[m]) not in memo:
-                            g, a = self._pe_state(mol, z, shape, partition, d[m], d0[m] if z > 0 else d[m])
+                            g, a = self._pe_state(mol, z, shape, d[m], d0[m] if z > 0 else d[m])
                             if ks is not None:
                                 g, a = g + ks["power"][s, i], a + ks["absorbed_hi"][s, i]
                             memo[(d[m], d0[m])] = (g, a)
@@ -4142,12 +4296,12 @@ class Population:
             self._arrays[key] = out
         return self._arrays[key]
 
-    def photoelectric_heating(self, env, partition=photo.PHOTOELECTRON_PARTITION):
+    def photoelectric_heating(self, env):
         """Gas heating by photoelectrons at ``env``: (Gamma[s] [erg s^-1 per molecule], Gamma_z[s, slot], eps[s]).
 
         Gamma_z = G0 f(z) int sigma Y F gamma (E - IP_z) dE over the charge distribution of ``charge_matrix``,
-        gamma = ``partition`` for Z >= 0 and 1 for detachment below 13.6 eV, and ``photo.photoelectron_energy``
-        above; with ``Params.detachment = "statistical"`` or ``"valence"`` the anion's electrons take the energies of
+        gamma = ``Params.photoelectron_partition`` for Z >= 0 below 13.6 eV and ``photo.photoelectron_energy`` above, and 1
+        for detachment at every energy (``electron_energy``); with ``Params.detachment = "statistical"`` or ``"valence"`` the anion's electrons take the energies of
         ``statistical_detachment`` (prompt E - EA, valence the photoelectron share above
         ``anion_valence_threshold``, delayed ~0.1 eV). The top state's EUV ionisations
         (``chain_overflow``) heat the gas too, although the chain does not follow their charge. eps is the photoelectric efficiency, Gamma over
@@ -4159,12 +4313,12 @@ class Population:
         """
         if self._joint_on():
             gz, absorbed = np.zeros((len(self.library), len(self.zs))), np.zeros(len(self.library))
-            for s, ((lo, F, *_), w) in enumerate(zip(self._joint_distributions(env), self._joint_charge_weights(env, partition))):
+            for s, ((lo, F, *_), w) in enumerate(zip(self._joint_distributions(env), self._joint_charge_weights(env))):
                 gz[s, lo:lo + F.shape[0]] = (w["heating"] * F).sum(axis=1)
                 absorbed[s] = float((w["absorbed"] * F).sum())
             gamma = gz.sum(axis=1)
             return gamma, gz, np.divide(gamma, absorbed, out=np.zeros_like(gamma), where=absorbed > 0)
-        G, A = self._pe_stack(field_shape(env), partition)
+        G, A = self._pe_stack(field_shape(env))
         f = self.charge_matrix(env)
         gz = env.g0 * f * G * chemistry.EV_ERG
         gamma = gz.sum(axis=1)
@@ -5166,13 +5320,13 @@ class Population:
             raise ValueError('joint_networks needs Params.hydrogen_chain = "joint"')
         return [net for _, net, *_ in self._joint_build(env)]
 
-    def joint_state_observables(self, env, partition=photo.PHOTOELECTRON_PARTITION):
+    def joint_state_observables(self, env):
         """[{name: W[Z, N_H]}] of every molecule at ``env`` with ``Params.hydrogen_chain = "joint"``, on ``joint_networks``'
         charges and nh_values: each observable as a weight of the joint chain's states, O = sum(W * F) per molecule. At
         F = ``joint_fractions`` the sum is the steady-state function's (the joint chain computes those from these
         weights); at a state F(t) of a network's ``evolve``, it is that state's.
 
-        - "heating" [erg s^-1]: ``photoelectric_heating(env, partition)``, and "absorbed" [erg s^-1], the absorbed power
+        - "heating" [erg s^-1]: ``photoelectric_heating(env)``, and "absorbed" [erg s^-1], the absorbed power
           its eps is over. Each N_H's valence threshold is shifted as the network shifts its photoionisation (detachment)
           rate (``_joint_pe``), so the electrons are the network's and take the excess over their own threshold.
         - "cooling" [erg s^-1]: ``recombination_cooling(env)``, with the neutral's attachment per N_H of the network.
@@ -5189,7 +5343,7 @@ class Population:
         if not self._joint_on():
             raise ValueError('joint_state_observables needs Params.hydrogen_chain = "joint"')
         out = []
-        for w, c, (_, F, *_) in zip(self._joint_weights(env, bare=True), self._joint_charge_weights(env, partition),
+        for w, c, (_, F, *_) in zip(self._joint_weights(env, bare=True), self._joint_charge_weights(env),
                                     self._joint_distributions(env)):
             out.append({**c, **{k: v for k, v in w.items() if k != "Hp"}})
         return out
@@ -5270,11 +5424,11 @@ class Population:
             out.append(D)
         return out
 
-    def _joint_charge_weights(self, env, partition=photo.PHOTOELECTRON_PARTITION):
+    def _joint_charge_weights(self, env):
         """[{"heating", "absorbed", "cooling": W[slot - lo, N_H]}] [erg s^-1 per molecule in the state] of every molecule at
         ``env`` (``joint_state_observables``): the photoelectron and absorbed powers of ``_joint_pe``, and n_e alpha <E> of
         each capture (``recombination_cooling``), the neutral's attachment scaled per N_H (``_attachment_factors``)."""
-        pe = self._joint_pe(field_shape(env), partition)
+        pe = self._joint_pe(field_shape(env))
         cool = env.n_e * self._capture_rates(env.temperature_k) * self._capture_energy(env.temperature_k) * chemistry.EV_ERG
         r_att = self._attachment_factors(env.temperature_k)
         out = []

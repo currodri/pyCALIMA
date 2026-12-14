@@ -15,7 +15,7 @@ of ``hydrogen_observables`` are averaged over the bin with the weights, per mole
   erg s^-1, shares), the axes, the weights' mean N_C and N_H0, and the build settings.
 
 The field is the Draine (1978) shape scaled by G0, plus ``optical_isrf`` times the solar circle's old-star light
-(unscaled; ``OPTICAL_ISRF`` = 1 by default, ``Environment``'s, docs/physics/pahchem-gas-coupling.md §4d, since
+(unscaled; ``OPTICAL_ISRF`` = 1 by default, ``Environment``'s, docs/physics/pah-photophysics/absorption.md, "The field shapes", since
 2026-11-25; until then 0, as ``check_pah_bins_hydrogen.py`` still has: ``--optical-isrf 0`` gives those tables). n(H) is the atomic H density. The tables hold
 what the chain holds: super-hydrogenation to N_H0 + ``Params.superh_levels``, with ``Params.superh_chemistry``. The npz's
 at_cap share flags the nodes where that cap, not the chemistry, sets the super-hydrogenated share.

@@ -112,7 +112,7 @@ def _carbon_slots(pop, env):
 def state_weights(pop, env, nets=None):
     """[{name: W[Z, N_H]}] of every molecule of ``pop`` (a joint-chain ``population.Population``) at ``env``: the weights
     of ``OBSERVABLES`` on the charges and nh_values of its ``joint_networks`` (``nets``, built if not given)."""
-    from pycalima.pahchem import chemistry, photo
+    from pycalima.pahchem import chemistry
     from pycalima.pahchem import population as P
 
     if not pop._joint_on():
@@ -124,7 +124,7 @@ def state_weights(pop, env, nets=None):
     else:
         shape = P.field_shape(env)
         T = env.temperature_k
-        G, A = pop._pe_stack(shape, photo.PHOTOELECTRON_PARTITION)
+        G, A = pop._pe_stack(shape)
         heat, absorbed = (env.g0 * x * chemistry.EV_ERG for x in (G, A))
         cool = env.n_e * pop._capture_rates(T) * pop._capture_energy(T) * chemistry.EV_ERG
         bare_c, every_c, c2h2, c2h2_dep = _carbon_slots(pop, env)
