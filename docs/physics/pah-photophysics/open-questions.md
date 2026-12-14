@@ -21,7 +21,7 @@ gives the details.
   charge. No yield of a PAH dication or higher ion is measured, and the cations' 0.8 to 0.98 at 18 to 20 eV
   (Zhen et al. 2016, Wenzel et al. 2020) are branching ratios, so upper bounds. Continuing each law to its own end
   is the opt-in `yield_euv="continued"`. It stays an opt-in because Wenzel et al.'s plateau is measured to 20 eV
-  only and, held flat into the X-rays, leaves 1 to 15 % of the keV absorptions of cations of 32 to 49 carbons
+  only and, held flat into the X-rays, leaves 1 to 15 % of the X-ray absorptions of cations of 32 to 49 carbons
   without ionising, and because for some molecules the highest state's ramp then starts below 13.6 eV. The two
   rules differ in the ionisation rate of the highest charges by factors of 0.2 to 0.4 in a hot-star field and 0.6 to
   0.75 in a power law, and in the mean charge by 1 to 2 in the most extreme EUV case. What would settle it is
