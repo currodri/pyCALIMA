@@ -1461,6 +1461,15 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
         y_out[~lo] = np.clip(y[-1] + (1.0 - y[-1]) * (hi - lyman) / (Y_UNITY_EV - lyman), 0.0, 1.0)
         ek_out[~lo] = photo.photoelectron_energy(hi, ipv, params.photoelectron_partition,
                                                  reference_ev=ref if valence else None)[0]   # EA: not the ladder
+        if not valence:
+            # "statistical" (clean-up topic 3, D-2): the yield of 13.6 eV, y(13.6), keeps its mixture's molecule, which
+            # keeps that mixture's mean internal energy E_int(13.6) = 13.6 - EA - <E_k>(13.6), and its electron takes
+            # E - EA - E_int(13.6); only the ramp's increment takes the photoemission energy. Until then every electron
+            # above 13.6 eV took that, a jump in <E_k> (C96H24- 0.16 -> 5.3 eV). Energy is conserved and the molecule's
+            # internal energy stays on the deposit grid ("valence" keeps the rule of before)
+            e_int = max(lyman - ea - ek[-1], 0.0)
+            ek_out[~lo] = np.divide(y[-1] * (hi - ea - e_int) + (y_out[~lo] - y[-1]) * ek_out[~lo], y_out[~lo],
+                                    out=np.zeros_like(hi), where=y_out[~lo] > 0)
         mol._cache[key] = (y_out, ek_out)
     return mol._cache[key]
 

@@ -345,8 +345,8 @@ def test_photoelectron_share_is_bounded_and_continuous(reference, partition):
             assert np.abs(np.diff(ke[k])).max(initial=0.0) <= 0.01, (thr, e)
 
 
-@pytest.mark.xfail(strict=True, reason="statistical detachment's <E_k> switches at 13.6 eV (F6, until D-2)")
 def test_statistical_detachment_energy_is_continuous_at_the_lyman_limit():
+    """D-2: above 13.6 eV the yield of 13.6 eV keeps its molecule's internal energy, so <E_k> is continuous there."""
     for m in _mols():
         e = np.array([13.6 - 1e-6, 13.6, 13.6 + 1e-6])
         ek = P.statistical_detachment(m, Params(detachment="statistical"), energy_ev=e)[1]
