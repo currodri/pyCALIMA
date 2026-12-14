@@ -28,7 +28,6 @@ Cases:
     check_plateau_carriers.py --templates .../orionbar.dat
 """
 import argparse
-import pickle
 from collections import defaultdict
 from pathlib import Path
 
@@ -106,9 +105,10 @@ def main():
     print(f"  single PAHdb v4.00 states: {pct(singles)}")
     print(f"  whole v4.00 library, one of each molecule: {plateau_share(LAM, spec.sum(axis=0)):.2f}")
     cache = _paths.get_results_dir() / "pahchem_population_scan_v400_base.pkl"
-    if cache.exists():
-        with open(cache, "rb") as fh:
-            res = pickle.load(fh)
+    from fit_pdrs4all_population import load_cache
+
+    res = load_cache(cache)            # None if missing or stale (fit_pdrs4all_population.RESULT_VERSION)
+    if res is not None:
         names = [x[0] for x in res["library"]]
         idx = {m.name: i for i, m in enumerate(lib)}
         for t in ("Atomic", "DF3"):

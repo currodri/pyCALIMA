@@ -51,6 +51,24 @@ CONTINUA = ("spline", "local")
 BANDS_CSV = "pahchem/pdrs4all_orionbar_bands.csv"
 #: state bases of population.Population (G0 = 1), kept between runs
 BASIS_CACHE = _paths.get_model_data_dir() / "pahchem_population_basis"
+#: the version stamped in the pickled results of ``run`` and ``scan``; a cache with another (or none) is recomputed. It
+#: mirrors fit_pdrs4all_spectra.RESULT_VERSION (the caches had no key before clean-up topic 4, review R5; 11: the
+#: lab_cold refit of topic 4 C1); bump it when the population physics changes.
+RESULT_VERSION = 11
+
+
+def load_cache(cache):
+    """The pickled results at ``cache`` if they carry RESULT_VERSION, else None (missing, or stale: then recomputed)."""
+    if cache is None or not Path(cache).exists():
+        return None
+    with open(cache, "rb") as fh:
+        res = pickle.load(fh)
+    if not isinstance(res, dict) or res.get("version") != RESULT_VERSION:
+        print(f"[{cache}: version {res.get('version') if isinstance(res, dict) else None}, not {RESULT_VERSION}: recomputing]")
+        return None
+    return res
+
+
 #: Khan+25 (PDRs4All XIV) Table 2: number ratios of edge H from the 11-14 um bands
 KHAN25 = {"solo/duo": (14.0, 17.0), "solo/trio": (1.5, 1.5), "solo/quartet": (22.0, 46.0)}
 
@@ -108,14 +126,14 @@ def library(name="m20", min_nc=0):
 
 def run(min_nc=0, intact_min=0.5, n_boot=200, cache=None, lib_name="m20"):
     """{(template, corner, continuum): result dict}; ``cache`` a pickle path to reuse."""
-    if cache is not None and Path(cache).exists():
-        with open(cache, "rb") as fh:
-            return pickle.load(fh)
+    cached = load_cache(cache)
+    if cached is not None:
+        return cached
     lib = library(lib_name, min_nc)
     pops = {c: population.Population(lib, WINDOWS, local=OOP if c == "local" else (), cache_dir=BASIS_CACHE)
             for c in CONTINUA}
     obs = {c: observed(c) for c in CONTINUA}
-    out = {"library": [(m.name, m.nc, m.nh, m.edges) for m in lib]}
+    out = {"version": RESULT_VERSION, "library": [(m.name, m.nc, m.nh, m.edges) for m in lib]}
     for t in C.TEMPLATES:
         envs = conditions.bracketing_environments("orion_bar", t)
         intact = pops["spline"].intact_fractions(envs["most ionising"])
@@ -162,9 +180,9 @@ def scan(n_g0=4, n_nh=3, n_e=4, intact_min=0.5, cache=None, lib_name="m20", para
     mean_nc_carbon is the carbon-weighted N_C (the analogue of an emission-weighted
     one). Bands in ``drop`` are left out of the fit.
     """
-    if cache is not None and Path(cache).exists():
-        with open(cache, "rb") as fh:
-            return pickle.load(fh)
+    cached = load_cache(cache)
+    if cached is not None:
+        return cached
     from pycalima.pahchem.baseline import Environment
 
     from pycalima.pahchem.baseline import Params
@@ -181,7 +199,7 @@ def scan(n_g0=4, n_nh=3, n_e=4, intact_min=0.5, cache=None, lib_name="m20", para
     nc = np.array([m.nc for m in lib], dtype=float)
     card = conditions.load("orion_bar")
     teff = int(card["region"]["field_teff_k"]["value"])
-    out = {"library": [(m.name, m.nc, m.nh, m.edges) for m in lib]}
+    out = {"version": RESULT_VERSION, "library": [(m.name, m.nc, m.nh, m.edges) for m in lib]}
     for t in C.TEMPLATES:
         e = card[t]
         envs = conditions.bracketing_environments("orion_bar", t)
@@ -272,7 +290,7 @@ def main():
     res = run(args.min_nc, args.intact_min, cache=cache, lib_name=args.library)
     lib = res["library"]
     for key, r in res.items():
-        if key == "library":
+        if key in ("library", "version"):
             continue
         t, corner, c = key
         s, bs = r["stats"], r["boot_stats"]
