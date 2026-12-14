@@ -16,14 +16,23 @@ averaged over the capture flux.
   and the 2 is the electron spin.
 - **Capture.** The default sigma_c is the one behind
   ``chemistry.electron_capture`` for Z = 0: 0.82 pi a^2 [1 + sqrt(2 e^2 / (a eps))],
-  whose flux average is the DS87 J~ = 1 + sqrt(pi / 2 tau). The sticking
-  coefficient therefore multiplies that capture rate consistently.
+  a = 0.9 sqrt(N_C) A, whose flux average is the DS87 J~ = 1 + sqrt(pi / 2 tau).
+  The sticking coefficient therefore multiplies that capture rate consistently.
+  The 0.82 is Verstraete+90's attractive limit (the geometric disc's is 0.5):
+  pahchem's one convention on every charge, which f and its anchors are stated
+  in. Since k_d scales with f sigma_c and s_e is a ratio over the flux shape,
+  the attachment rate depends on f x 0.82 only.
 - **Capture fraction** f (``capture_fraction``): the share of those classical
   captures that form the anion (the rest scatter). sigma_c -> f sigma_c, so by
   detailed balance k_d -> f k_d too; the attachment coefficient is then
-  f x capture x s_e(f). Not measured above N_C = 14: anthracene's flow-tube
-  rate (collisionally saturated) gives ~0.002, Carelli+13's coronene ~0.003
-  (theory, an upper bound), C60 ~0.7 (Viggiano+10). 1 is the classical limit.
+  f x capture x s_e(f). The anchors, in this convention: anthracene, ~0.002
+  (Canosa+94, Moustefaoui+98: flow tubes, collisionally saturated); coronene,
+  f s_e ~0.005 within x10 (Denifl+05's parent-anion cross section near 0 eV;
+  the population's size logistic gives 1.2e-3 at 300 K); Carelli+13's
+  coronene ~0.003 is an upper bound from theory, disputed by Flower & Pineau des
+  Forets 2026; C60, 0.72 and 0.47 at 400 and 625 K (Viggiano+10 Table I), x3 on
+  the absolute scale, and >= 1 with the cage radius 3.54 A. Nothing is measured
+  for N_C 24-60 (Tielens 2021, Sect. 8.7.2). 1 is the classical limit.
 - **Stabilisation.** Harmonic IR down-jumps (``cooling.mode_emission_rates``)
   of the anion modes. P_stab(E) = 1 below EA, and above it::
 
@@ -206,8 +215,9 @@ class Attachment:
 
         P_det = 1 - P_stab: the anion autodetaches before IR emission takes it below EA. The electron energy is
         the detailed-balance autodetachment spectrum averaged over where along the cascade it leaves. These
-        are the thermionic electrons of internally converted UV absorptions (Bull+15); direct detachment is
-        separate. Energies above the grid raise.
+        are the thermionic electrons of internally converted UV absorptions (thermionic emission after internal
+        conversion, the mechanism: Bull, West & Verlet 2015, PCCP 17, 32464, tetracenyl C18H11-, from the abstract;
+        Iida+21 for pentacene-); direct detachment is separate. Energies above the grid raise.
 
         Both are held to energy conservation, which the grid alone does not keep within a few grains of the EA (it
         rounds the EA to a grain, the window averages in the next bins, and P_det and its energy are interpolated

@@ -113,7 +113,8 @@ the molecules' abundances are fitted. In outline:
   vibrations. So state z is also heated at rate k_up(z) with that energy, and
   its cascade adds k_up(z) x (emission after an energy deposit IP_z) to the IR
   power. This too is linear in G0. Not in the bases: the electron's kinetic
-  energy (~kT); the energy the ion keeps after photoionisation (E - IP - KE)
+  energy (~kT; the "rec" flows of ``Population._deposit_flows`` add it, so a
+  capture deposits IP + <E_k>); the energy the ion keeps after photoionisation (E - IP - KE)
   and the H loss the recombination energy drives, which ``Population._deposit_flows``
   adds per event (``Params.ionisation_heating``, ``recombination_dissociation``;
   the k_H table is photon-driven only). Bases are built once (in parallel, ``Population.prepare``) and kept
@@ -667,6 +668,24 @@ def _lands(live, j):
     return out
 
 
+def _redirect_steps(steps, live, top, redirect):
+    """``steps`` (``ups[j-1]``[s, slot], the rate of slot -> slot+j) with the share ``redirect[s]`` of each live slot's
+    +j step (j >= 2) that passes the molecule's top slot ``top[s]`` added to the step landing on the top
+    (``Population._charge_solve``, ``_routed``). A step landing on a non-live slot at or below the top is left alone: the
+    chain drops it (``_chain_fractions``). Its rate is 0, since a slot is live if the one below ionises in the field
+    (``Population._live``) and a +j step from i needs more than IP(i) + ... + IP(i+j-1). Until clean-up topic 4 (A2,
+    UNRESOLVED C11) those steps were redirected too, indexing past the step list (IndexError) where the live top lay
+    j or more below the molecule's top."""
+    out = [k.copy() for k in steps]
+    for j in range(2, len(steps) + 1):
+        gone = live & ~_lands(live, j)
+        for s_ in np.nonzero(redirect > 0.0)[0]:
+            for i in np.nonzero(gone[s_])[0]:
+                if i + j > top[s_] and top[s_] - i >= 1:          # past the top, from below it: it lands on the top
+                    out[top[s_] - i - 1][s_, i] += redirect[s_] * steps[j - 1][s_, i]
+    return out
+
+
 def _chain_fractions(ups, down, live):
     """f[s, slot]: the steady state of charge chains with up steps of +1, +2, ... (``ups[j-1]``[s, slot]: the rate of
     slot -> slot+j) and single down steps (down, slot -> slot-1), each molecule on its live slots (contiguous from its
@@ -680,10 +699,9 @@ def _chain_fractions(ups, down, live):
     logf = np.full((n, m), -np.inf)
     logf[np.arange(n), first] = 0.0
     for i in range(m - 1):
-        terms = [logf[:, i - mm] + lk[j - 1][:, i - mm] for j in range(1, len(ks) + 1) for mm in range(j) if i - mm >= 0]
-        new = np.logaddexp.reduce(np.stack(terms), axis=0) - l_down[:, i + 1]
-        on = live[:, i + 1] & (first < i + 1)
-        logf[on, i + 1] = new[on]
+        on = live[:, i + 1] & (first < i + 1)         # live slots only: a non-live one has down = 0 (log -inf - -inf)
+        terms = [logf[on, i - mm] + lk[j - 1][on, i - mm] for j in range(1, len(ks) + 1) for mm in range(j) if i - mm >= 0]
+        logf[on, i + 1] = np.logaddexp.reduce(np.stack(terms), axis=0) - l_down[on, i + 1]
     f = np.exp(logf - logf.max(axis=1, keepdims=True))
     return f / f.sum(axis=1, keepdims=True)
 
@@ -1420,8 +1438,8 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
     - Delayed: every other absorption converts internally and the anion, at internal energy E, autodetaches with
       the detailed-balance probability P_det(E) before IR emission takes it below EA (``attachment``,
       ``Attachment.delayed_detachment``); the electron leaves with the autodetachment spectrum's mean energy, a
-      few 0.1 eV (thermionic; "Bull+15 for UV-excited PAH anions" was cited here, a reference not identified: unsourced).
-      The rest stays as vibrational energy.
+      few 0.1 eV: thermionic emission after internal conversion (the mechanism: Bull, West & Verlet 2015, PCCP 17,
+      32464, tetracenyl C18H11-, from the abstract; Iida+21 for pentacene-). The rest stays as vibrational energy.
     """
     grid = np.asarray(energy_ev, dtype=float)
     f_att = attachment_fraction(mol, params)
@@ -1565,10 +1583,11 @@ def neutral_sticking(mol, temperature_k, capture_fraction=1.0, params=Params()):
     ``params`` (only its ``ir_scale`` and ``stretch_scale`` matter here).
 
     The baseline instead uses the neutral's radiative P(E) under the Draine
-    field at G0 = 1. That steady state costs ~7 s per molecule, has a mean
-    energy of 5-11 cm^-1, and gives the same s_e as the ground state (checked
-    for C26H16, C72H22 and C216H36 of the library). Between photons an
-    interstellar PAH is cold.
+    field at G0 = 1, a steady state of ~7 s per molecule. For C24H12 that P(E)
+    has a mean of 59 cm^-1 and gives 0.77-0.80 of the ground-state s_e at
+    10-1000 K (clean-up topic 4, c09c), so the ground state taken here is about
+    25 % high for small-EA neutrals (f s_e ~1e-3). An earlier check found no
+    difference for C26H16, C72H22 and C216H36.
     """
     from pycalima.pahchem.attachment import Attachment, grid_excess_cm
 
@@ -1618,7 +1637,10 @@ def attachment_fraction(mol, params=Params()):
 
 def attachment_sticking(mol, temperature_k, params=Params()):
     """What multiplies the classical capture on the neutral: f (``attachment_fraction``) times the statistical s_e at that f
-    (``neutral_sticking``)."""
+    (``neutral_sticking``). ``Params.sticking_neutral`` other than "statistical" is BaselineModel's and raises here."""
+    if not (isinstance(params.sticking_neutral, str) and params.sticking_neutral == "statistical"):
+        raise ValueError(f"sticking_neutral = {params.sticking_neutral!r} is BaselineModel only; the population takes "
+                         "f s_e from attachment_model")
     f = attachment_fraction(mol, params)
     return f * neutral_sticking(mol, temperature_k, f, params)
 
@@ -1669,10 +1691,14 @@ def capture_stop_factors(mol, z, temperature_k, params, p_stop):
     """(rate, energy): the factors on ``capture_coefficient`` and ``capture_energy`` of charge z in hot gas
     (``Params.hot_gas``) when a captured electron must lose its energy in the molecule (Weingartner & Draine 2001,
     Sect. 3.1; ``p_stop`` = ``capture_stopping``). An arrival at E sticks with the effective low-energy sticking s
-    (``attachment_sticking`` x ``_capture_factor``) up to the energy where P_stop peaks, ~20-26 eV (below it the
-    collisions lack the channels that capture slow electrons: vibrations, resonances), and with min(s, P_stop(E)) above it,
-    the bound of energy conservation (the user's choice, 2026-11-04). Arrivals weigh E exp(-E/kT) (1 - U/E), classical
-    focusing; the factors are 1 below ~1e4 K. Returns (rate, energy, energy_low): the factor on the capture rate, on the
+    (``attachment_sticking`` x ``_capture_factor``) up to the energy where P_stop peaks (the argmax on CAPTURE_STOP_EV;
+    ~20-26 eV for z <= 1: below it the collisions lack the channels that capture slow electrons: vibrations, resonances),
+    and with min(s, P_stop(E)) above it, the bound of energy conservation (the user's choice, 2026-11-04). Arrivals
+    weigh E exp(-E/kT) (1 - U/E), classical focusing; for z <= 1 the factors are 1 below ~1e4 K. For z >= 2 they are
+    not: P_stop is largest at the bottom of the grid (C24H12++ 1.33 eV, z = 3 the 1 eV floor), so almost every arrival
+    lies "above the peak" (C24H12 z = 2: rate 0.904, energy_low 0.443 at 1e4 K; 1 - 8e-8 already at 1e3 K). A known
+    defect of this opt-in path, for clean-up topic 7 (UNRESOLVED; strict xfail in test_pahchem_charge_invariants.py).
+    Returns (rate, energy, energy_low): the factor on the capture rate, on the
     mean kinetic energy of the captured electrons, and on the part of it the passages do not hold, the captures at or
     below the peak (those above it lose their energy in passages that ``hot_passages`` counts already). Recombination
     cooling and the "rec" deposit take energy_low (pahchem audit M2)."""
@@ -1763,7 +1789,8 @@ def anion_associative_detachment(params=Params()):
 
 
 def charge_fractions(mol, env, params=Params()):
-    """{Z: f} of the chain -1/0/+1 at ``env`` (a ``baseline.Environment``)."""
+    """{Z: f} at ``env`` (a ``baseline.Environment``): every charge of ``mol``'s plain chain, with no jump steps and no
+    protons (``Population.charge_matrix`` has both). For tests and ``check_dense_cloud_charge`` only."""
     field_ = env_field(env)
     T = env.temperature_k
     zs = mol.charges
@@ -1974,7 +2001,7 @@ CAPTURE_MAX = 1.0 / 0.82
 
 #: ``Params.capture_model``: "bt94" (sticking 1), "lab_trend" (``chemistry.lab_recombination_factor``, a power law over all nine
 #: lab points), "lab_cold" (the default since 2026-11-02) and "lab_pahs" (``chemistry.lab_sticking``, saturating at 1, fitted to
-#: the photo-ion or to every PAH point at N_C 10-16; above that an extrapolation), "wd01" (WD01's capture by a graphite sphere
+#: the photo-ion (FlAPI) or to every PAH point at N_C 10-16; above that an extrapolation), "wd01" (WD01's capture by a graphite sphere
 #: of the same carbon count over BT94's, for comparison only)
 CAPTURE_MODELS = ("bt94", "lab_trend", "lab_cold", "lab_pahs", "wd01")
 
@@ -1990,12 +2017,19 @@ def wd01_capture_ratio(nc, z, temperature_k):
     return float(k) / chemistry.electron_capture(nc, z, temperature_k)
 
 
+#: (capture_model, capture_t_power) of the clips of ``_capture_factor`` already warned of
+_CLIP_WARNED = set()
+
+
 def _capture_factor(mol, z, params, temperature_k=300.0):
     """Factor on BT94 capture by charge z: the cation sticking of ``Params.capture_model`` and ``capture_t_power`` (cations and
     dications only).
 
     The lab trend is capped at ``CAPTURE_MAX`` (and at ``capture_cap`` if
-    lower). A ``capture_scale`` that alone exceeds the classical limit raises.
+    lower). A ``capture_scale`` that alone exceeds the classical limit raises. Every factor is clipped at
+    ``CAPTURE_MAX``, the classical limit 1/0.82, with a warning once per (capture_model, capture_t_power) where the clip
+    binds (clean-up topic 4, A6): with ``capture_t_power`` 0.25 the C54H18 and C96H24 cations' 2.34, 1.57 and 1.32 at
+    10, 50 and 100 K became 1.22 silently, so the T^-0.75 of the label does not hold below ~150 K for N_C >~ 40.
     """
     if params.capture_scale > CAPTURE_MAX * (1 + 1e-12):
         raise ValueError(f"capture_scale {params.capture_scale} exceeds the classical limit {CAPTURE_MAX:.3f}")
@@ -2011,6 +2045,13 @@ def _capture_factor(mol, z, params, temperature_k=300.0):
         f *= wd01_capture_ratio(mol.nc, z, temperature_k)
     if z >= 1 and params.capture_t_power:
         f *= (float(temperature_k) / 300.0) ** (-params.capture_t_power)
+    if f > CAPTURE_MAX and (params.capture_model, params.capture_t_power) not in _CLIP_WARNED:
+        import warnings
+
+        _CLIP_WARNED.add((params.capture_model, params.capture_t_power))
+        warnings.warn(f"capture factor {f:.3g} (capture_model {params.capture_model!r}, capture_t_power "
+                      f"{params.capture_t_power}; {mol.nc} C, charge {z}, {float(temperature_k):g} K) clipped at the "
+                      f"classical limit 1/0.82 (population.CAPTURE_MAX); warned once per model and power", stacklevel=2)
     return min(f, CAPTURE_MAX)
 
 
@@ -4058,9 +4099,13 @@ class Population:
         ``_live``). With ``Params.fission`` the protons hot ions emit are down-steps too (``_proton_down``); their rates
         depend on the hydrogenation, which depends on the charge, so the two are iterated to FISSION_TOL (raises past
         FISSION_ITER_MAX; ``_anderson``). Past an emission-limited top (``_routed``) the H-bearing share 1 - f(N_H = 0) lands
-        on the top, which also couples the two. The last CHAIN_MEMO environments are kept."""
+        on the top, which also couples the two. The last CHAIN_MEMO environments are kept. ``env.n_e`` must be > 0
+        (raises): without electrons the chain has no down-steps (the plain chain gave NaN, the proton iteration a
+        LinAlgError; clean-up topic 4, A4)."""
         if env in self._charges:
             return self._charges[env]
+        if not env.n_e > 0.0:
+            raise ValueError(f"n_e must be > 0: {env.n_e!r} (an environment without electrons has no steady charge)")
         if self._joint_on():                                 # the marginal of the joint (Z, N_H) chain
             f = np.zeros((len(self.library), len(self.zs)))
             for s, (lo, F, *_) in enumerate(self._joint_distributions(env)):
@@ -4116,27 +4161,45 @@ class Population:
         return self._ion_ups[env]
 
     def _ion_heat(self, env):
-        """{(s, slot): [(node, k)]} [s^-1 per molecule in the slot]: the ions' exothermic charge transfer onto its cation
-        (``Params.hot_gas``, ``ion_up_rate``) leaves IP(X) - IP(PAH^z) in the product z + 1 (the user's choice of
-        2026-11-05), split between the two HEAT_NODES_EV about it keeping its mean (its "heat" responses); an endothermic
-        one leaves nothing (its deficit is the gas's, ``transfer_cooling``). The last CHAIN_MEMO environments are kept."""
+        """{(s, slot): [(node, k)]} [s^-1 per molecule in the slot]: the exothermic charge transfers out of the slot leave
+        IP(X) - IP(PAH^z) in the product z + 1, split between the two HEAT_NODES_EV about it keeping its mean (its "heat"
+        responses), the rule of the user's choice of 2026-11-05:
+
+        - onto the neutral (z = 0, at every T; clean-up topic 4 D-1, the user's decision D4 of 2026-12-14; before, none):
+          every ion with IP(X) > IP(0) at its ``chemistry.ion_neutral_rate``, de = IP(X) - IP(0) into PAH+. All of it to
+          PAH+ is an upper bound: the share the atom keeps as excitation and the pair as kinetic energy are unmeasured.
+          The 40 % of C+ + PAH that accretes the C (Canosa+95) deposits the same de, also an upper bound. The [M-PAH]+
+          adducts below the threshold (``Params.metal_adducts``, unmeasured) deposit nothing;
+        - onto cations (z >= 1, ``Params.hot_gas``, ``ion_up_rate``): de = IP(X) - IP(PAH^z); an endothermic one leaves
+          nothing (its deficit is the gas's, ``transfer_cooling``).
+
+        Mutual neutralisation (z = -1) deposits nothing: its exothermicity IP(X) - EA goes mostly into the atom's
+        excitation (the Landau-Zener crossing at large R), unmeasured for PAH-. The last CHAIN_MEMO environments are
+        kept."""
         if env not in self._ion_heats:
             heat = {}
-            if self.p.hot_gas:
-                for s, mol in enumerate(self.library):
-                    for z in mol.charges:
-                        if z < 1:
-                            continue
+
+            def add(s, i, k, de):
+                j = min(int(np.searchsorted(HEAT_NODES_EV, de, side="right")) - 1, HEAT_NODES_EV.size - 2)
+                u = (de - HEAT_NODES_EV[j]) / (HEAT_NODES_EV[j + 1] - HEAT_NODES_EV[j])
+                rows = heat.setdefault((s, i), [])
+                rows += [(j, k * (1.0 - u))] if j > 0 else []   # E* = 0 heats nothing
+                rows.append((j + 1, k * u))
+
+            for s, mol in enumerate(self.library):
+                for z in mol.charges:
+                    if z == 0 and z + 1 in mol.charges:
+                        for ion, n in getattr(env, "ions", ()):
+                            de = chemistry.IONS[ion][1] - state_threshold(mol, 0)
+                            if de > 0.0:
+                                add(s, z - self.zmin, n * chemistry.ion_neutral_rate(mol.nc, mol.nh, ion,
+                                                                                    self.p.ion_neutral_efficiency), de)
+                    elif z >= 1 and self.p.hot_gas:
                         for ion, n in getattr(env, "ions", ()):
                             de = chemistry.IONS[ion][1] - state_threshold(mol, z)
-                            if de <= 0.0:
-                                continue
-                            k = n * chemistry.ion_cation_transfer(mol.nc, mol.nh, z, ion, env.temperature_k)
-                            j = min(int(np.searchsorted(HEAT_NODES_EV, de, side="right")) - 1, HEAT_NODES_EV.size - 2)
-                            u = (de - HEAT_NODES_EV[j]) / (HEAT_NODES_EV[j + 1] - HEAT_NODES_EV[j])
-                            rows = heat.setdefault((s, z - self.zmin), [])
-                            rows += [(j, k * (1.0 - u))] if j > 0 else []   # E* = 0 heats nothing
-                            rows.append((j + 1, k * u))
+                            if de > 0.0:
+                                add(s, z - self.zmin, n * chemistry.ion_cation_transfer(mol.nc, mol.nh, z, ion,
+                                                                                       env.temperature_k), de)
             if len(self._ion_heats) >= CHAIN_MEMO:
                 del self._ion_heats[next(iter(self._ion_heats))]
             self._ion_heats[env] = heat
@@ -4195,14 +4258,8 @@ class Population:
             down = down + extra_down
         steps = self._jump_rates(env, up)
         if steps is not None and redirect is not None and np.any(redirect > 0.0):
-            steps = [k.copy() for k in steps]
             top = np.array([max(m.charges) - self.zmin for m in self.library])
-            for j in range(2, len(steps) + 1):
-                gone = live & ~_lands(live, j)
-                for s_ in np.nonzero(redirect > 0.0)[0]:
-                    for i in np.nonzero(gone[s_])[0]:
-                        if top[s_] - i >= 1:                       # from below the top: it lands on the top
-                            steps[top[s_] - i - 1][s_, i] += redirect[s_] * steps[j - 1][s_, i]
+            steps = _redirect_steps(steps, live, top, redirect)
         if steps is not None:
             return _chain_fractions(steps, down, live)
         both = live[:, :-1] & live[:, 1:]
@@ -4393,7 +4450,15 @@ class Population:
         - ``f``: the charge fractions [s, slot] over ``self.zs``.
 
         H2 formation on PAHs is not here: it needs the hydrogenation network (``network.PAHNetwork``).
+
+        Not with ``Params.hydrogen_chain = "joint"`` (raises): its photo rates and captures would be the intact N_H0
+        state's while f is the joint marginal, which breaks the electron budget (6 % of the capture flux in the V14
+        diffuse cell; with ``Params.fission`` it raised inside ``_proton_down``). The joint per-(Z, N_H) rates are
+        clean-up topic 5's.
         """
+        if self._joint_on():
+            raise NotImplementedError("gas_rates with hydrogen_chain='joint': its rates are the intact chain's, not the "
+                                      "joint (Z, N_H) chain's (clean-up topic 5)")
         x = np.asarray(abundance, dtype=float)
         f = self.charge_matrix(env)
         k_up, _, _ = self._stack(field_shape(env))

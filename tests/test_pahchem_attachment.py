@@ -201,3 +201,23 @@ def test_delayed_detachment_conserves_energy_within_a_grain_of_the_ea(ea_cm):
     above = E > at.ea_cm
     assert np.all(p[~above] == 0.0) and p[above].max() > 0.5                # it does detach above the EA
     assert np.all(eps[above] <= E[above] - at.ea_cm) and np.all(eps[~above] == 0.0)
+
+
+@pytest.mark.parametrize("stand_in", [0, 1], ids=["neutral_modes", "cation_modes"])
+def test_pentacene_detachment_rises_with_energy_as_iida21(stand_in):
+    """Pentacene- (C22H14, EA 1.392 eV), PAHdb v4.00 with no anion: the neutral's or the cation's modes stand in. Iida+21
+    (PRA 104, 043114, Fig. 3a and Sect. III) derive k_d = 0.31 s^-1 at 2 eV and 2.6e4 s^-1 at 3.5 eV (ratio 8.4e4)
+    from the same detailed-balance form. The ratio at f = 1 is 5.6e4 / 5.8e4 here; the test asks for x2. The absolute
+    k_d (x5-7 Iida's) and the survival are reported, not pinned (diagnostics/pahchem/check_iida21_pentacene.py)."""
+    import v400_records
+
+    from pycalima.pahchem import population as P
+    from pycalima.pahchem.baseline import Params, scaled_einstein_a
+    from pycalima.pahchem.chemistry import disc_radius_cm
+
+    mol = next(m for m in P.library_v400(v400_records.records()) if m.name == "C22H14 (307)")
+    stand = mol.species[stand_in]
+    at = Attachment(mol.species[0], stand, 1.392, disc_radius_cm(22), e_excess_cm=(3.6 - 1.392) * dos.CM_PER_EV,
+                    grain_cm=10.0, anion_einstein_a=np.asarray(scaled_einstein_a(stand, Params()), float))
+    k2, k35 = np.interp(np.array([2.0, 3.5]) * dos.CM_PER_EV, at.energy_cm, at.k_detach)
+    assert 0.5 < (k35 / k2) / (2.6e4 / 0.31) < 2.0

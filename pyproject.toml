@@ -183,6 +183,7 @@ testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 markers = [
     "gsd_quick: the fast GSD subset (pytest -m gsd_quick), run before every commit of the GSD work",
+    "slow: a heavy check, run with the full suite (megatron); deselect with -m 'not slow'",
 ]
 norecursedirs = [".claude", ".venv", "diagnostics", "model_data", "results", "notebooks"]
 

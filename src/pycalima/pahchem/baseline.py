@@ -125,19 +125,24 @@ class Params:
     kshell: str = "auger"
     ionising_photons_heat: bool = False
     # charge
-    capture_scale: float = 1.0
+    capture_scale: float = 1.0               # ad hoc sensitivity factor on the capture of every charge, the neutral attachment included (not above 1/0.82)
     detachment: str = "valence"              # population only (BaselineModel detaches with Jochims at the EA); anion photodetachment: "valence" (statistical + valence photodetachment; default since 2026-10-25, the only one passing V2 and V14), "statistical" (population: WD01 prompt + detailed-balance delayed), "jochims" (Jochims at the EA, every electron taking E - EA; the default before) or "unity" above it
     # cation capture (population and BaselineModel): "lab_cold" (chemistry.lab_sticking on the photo-ion data, the
-    # default since 2026-11-02; measured at N_C 10-16 only, its rise to 1 by N_C ~ 40 an extrapolation), "lab_pahs" (every PAH
-    # point), "bt94" (sticking 1, the default before), "lab_trend" (chemistry.lab_recombination_factor) or "wd01" (comparison:
-    # population.wd01_capture_ratio). docs/physics/pah-photophysics/open-questions.md
+    # default since 2026-11-02; FlAPI only since clean-up topic 4 C1, 4 points: N_s 23.5, b 2.73, before 23.9, 2.63 with
+    # the charge-transfer VENDAMS naphthalene; measured at N_C 10-16 only, s <= 0.37, its rise to 1 by N_C ~ 40 the
+    # form's, an extrapolation; Gatchell+24's modelled C60+ is 0.44x it), "lab_pahs" (every PAH
+    # point; comparison), "bt94" (sticking 1, the default before; comparison), "lab_trend" (chemistry.lab_recombination_factor;
+    # comparison) or "wd01" (comparison: population.wd01_capture_ratio). docs/physics/pah-photophysics/charge-balance.md
     capture_model: str = "lab_cold"
-    capture_cap: float | None = None         # upper bound on the lab_trend factor (None: the power law as fitted)
+    capture_cap: float | None = None         # comparison: upper bound on the lab_trend factor (None: the power law as fitted)
     # charge ladder (population only): "cold_limit" (the default since 2026-11-02: up to floor(0.2 N_C),
     # impact.coulomb_limit; states above the highest computed charge are stand-ins, population.extend_ladder) or
     # "library" (the charges the library computed, its top state holding the higher charges; before)
     charge_ladder: str = "cold_limit"
-    capture_t_power: float = 0.0             # cation capture x (T/300 K)^-capture_t_power: 0.25 steepens BT94's ~T^-1/2 to the T^-0.75 of small aromatics in storage rings (Hamberg+11)
+    # ad hoc sensitivity: cation capture x (T/300 K)^-capture_t_power; 0.25 steepens BT94's ~T^-1/2 to ~T^-0.75, the mean of
+    # Hamberg+11's C6D6+ T^-0.69 and C6D7+ T^-0.83 (benzene-type dissociative-recombination ions; no PAH measured).
+    # Clipped at 1/0.82 (with a warning, population._capture_factor) below ~150 K for N_C >= 40
+    capture_t_power: float = 0.0
     stretch_scale: float = 1.0               # Einstein A of the CH stretches (CH_STRETCH_CM), every cascade; MATRIX_STRETCH_SCALE or GAS_STRETCH_SCALE
     recombination_heating: bool = True       # population only: each recombination into a state deposits its threshold
     # population only: those deposits also drive H and H2 loss (dissociative recombination; population.deposit_response),
@@ -185,23 +190,29 @@ class Params:
     # 2026-12-09). Past an emission-limited top a molecule emits an ion and returns to the top, a proton while it holds H
     # and a C+ once bare; past a thermodynamic or fracture top it explodes. disruption.HOLM11: the rule before it
     disruption: disruption.DisruptionLaw = disruption.PAH
-    sticking_neutral: float | str = "statistical"   # or a fixed s_e
+    # BaselineModel only: "statistical" (f x s_e, BaselineModel.sticking_neutral) or a fixed f s_e. The population takes
+    # f s_e from attachment_model and raises on anything but "statistical"
+    sticking_neutral: float | str = "statistical"
     # PAH- + H -> PAH(0, N_H+1) + e (Demarais+12, measured on dehydrogenated anions): "dehydrogenated" (N_H < N_H0
     # only; none in the population's charge chain, which holds N_H0) or "all" (every anion: Andrews+16; before 2026-10-26).
     # In the population's joint chain "all" weighs the intact and super-hydrogenated anions by exp(-max(EA - D, 0) / kT),
     # D the extra H's binding (h_superh_e0, Z <= 0), since 2026-11-25: endothermic for EA > 1.40 eV (C54H18 and up).
     # BaselineModel keeps Andrews+16's rule (their EAs made it exothermic)
     associative_detachment: str = "dehydrogenated"
-    # f with attachment_model "constant": share of classical captures on a neutral that form the anion
+    # comparison: f with attachment_model "constant": share of classical captures on a neutral that form the anion
     # (``attachment.Attachment.capture_fraction``; autodetachment scales with it by detailed balance). 1 is the classical limit
     attachment_fraction: float = 1.0
     # f per molecule (population.attachment_fraction; the population and BaselineModel): "size" (the
     # default since 2026-11-02: attachment_f_low + (1 - attachment_f_low) / (1 + (attachment_nc_half / N_C)^attachment_nc_power)),
     # "constant" (f = attachment_fraction; 1 before) or "ea" (a logistic in the electron affinity: attachment_f_low + (1 -
-    # attachment_f_low) / (1 + exp(-(EA - attachment_ea_half) / attachment_ea_width))). Anchors: ~0.003 for anthracene, perylene
-    # and coronene (lab, Carelli+13 upper bounds), ~0.5-0.7 for C60 (Viggiano+10, 400-625 K, a factor 3). Between C24 and C60
-    # nothing is measured: the logistic's midpoint and steepness there are an extrapolation, constrained only by the
-    # PDRs4All fronts and Wolfire+08 for N_C >~ 50 (docs/physics/pah-photophysics/open-questions.md)
+    # attachment_f_low) / (1 + exp(-(EA - attachment_ea_half) / attachment_ea_width))); "constant" and "ea" are comparisons.
+    # Anchors, in the 0.82 pi (0.9 sqrt(N_C) A)^2 capture convention (chemistry): anthracene ~0.002 (Canosa+94,
+    # Moustefaoui+98, flow tubes, collisionally saturated); coronene f s_e ~0.005 within x10 (Denifl+05; the size logistic
+    # gives 1.2e-3 at 300 K); C60 0.72 / 0.47 at 400 / 625 K (Viggiano+10 Table I), x3 on the absolute scale, >= 1 with the
+    # cage radius 3.54 A. Carelli+13's ~0.003 for perylene and coronene is an upper bound from theory, disputed by Flower &
+    # Pineau des Forets 2026. Between C24 and C60 nothing is measured (Tielens 2021, Sect. 8.7.2): the logistic is set by
+    # its two anchors, and WD01 eq. 28 (centre N_C 20, steepness 1 per C) fits the same data
+    # (docs/physics/pah-photophysics/charge-balance.md)
     attachment_model: str = "size"
     attachment_ea_half: float = 2.0
     attachment_ea_width: float = 0.2
@@ -407,8 +418,9 @@ class BaselineModel:
         "statistical" it is the parent's ``attachment_fraction`` f times the s_e of
         ``attachment.Attachment`` (with that capture fraction) for the parent and its
         anion (PAHdb modes, EA of Andrews+16 Table A.1), the neutral's internal
-        energy being its radiative P(E) under the Draine field at G0 = 1; that
-        P(E) changes s_e by < 10 % up to G0 = 1e4. Every
+        energy being its radiative P(E) under the Draine field at G0 = 1. Against the
+        ground state (the population's) that P(E) changes s_e by < 10 % for C54 and
+        C96 up to G0 = 1e4, but not for C24H12 (0.78x at G0 = 1). Every
         N_H takes the parent's value. Until 2026-11-02 f was ``Params.attachment_fraction`` whatever
         ``attachment_model``.
         """
@@ -578,6 +590,8 @@ class BaselineModel:
         return out
 
     def network(self, photo_rates, env):
+        from pycalima.pahchem.population import ASSOCIATIVE_DETACHMENT
+
         p, T = self.p, env.temperature_k
         net = PAHNetwork(self.charges, self.nh_values)
         Z = np.array(self.charges)[:, None] * np.ones((1, len(self.nh_values)), int)
@@ -600,7 +614,13 @@ class BaselineModel:
         net.add("H addition, cations", np.where((Z > 0) & can_add, p.addition_cation * env.n_h, 0.0), dnh=+1)
         net.add("H addition, neutrals", np.where((Z == 0) & can_add, neutral * env.n_h, 0.0), dnh=+1)
         ad_from = {"dehydrogenated": NH < self.nh0, "all": can_add}[p.associative_detachment]
-        net.add("associative detachment", np.where((Z == -1) & ad_from, 7.8e-10 * env.n_h, 0.0), dz=+1, dnh=+1)
+        net.add("associative detachment", np.where((Z == -1) & ad_from, ASSOCIATIVE_DETACHMENT * env.n_h, 0.0), dz=+1, dnh=+1)
+        # From the N_H cap it lands on the cap (clean-up topic 4, F2; D8). Assumed: the H that detaches the electron
+        # leaves again, so dnh = 0 takes no H from the gas, and no H2 is counted from this path
+        # (check_pah_h2_formation.py counts only the plain "associative detachment" flux).
+        if p.associative_detachment == "all":
+            net.add("associative detachment, at the N_H cap",
+                    np.where((Z == -1) & (NH == top_nh), ASSOCIATIVE_DETACHMENT * env.n_h, 0.0), dz=+1)
         er = chemistry.cross_section_rate(T, p.eley_rideal_a2) * env.n_h
         net.add("Eley-Rideal", np.where(NH > self.nh0, er, 0.0), dnh=-1, h2_released=1)
         return net

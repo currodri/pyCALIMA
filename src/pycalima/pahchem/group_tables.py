@@ -2,7 +2,7 @@
 
 The PAH counterpart of the grain tables of ``models.dust_charge.rt_group_charging`` (WDB06rt): the same groups,
 the same blackbody in-group shapes and the same UV background, with pahchem's physics (stage P,
-docs/physics/pahchem-gas-coupling.md) in place of WDB06's.
+docs/physics/pah-photophysics/charge-balance.md) in place of WDB06's.
 
 A bin is a set of PAHdb molecules with weights (``nc_range_weights``, or any other: the bin scheme of CALIMA is
 open), each with the charges -1, 0, +1, +2 (``CHARGES``). Photoionisation and photodetachment are linear in the
@@ -56,6 +56,7 @@ from __future__ import annotations
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+import warnings
 
 import numpy as np
 
@@ -222,6 +223,7 @@ def build_bin_table(library, weights, params=Params(),
     meta = (f"detachment={params.detachment} yield_model={params.yield_model} yield_cation={params.yield_cation} "
             f"coulomb_escape={params.coulomb_escape} "
             f"capture_model={params.capture_model} capture_t_power={params.capture_t_power} sigma_scale={params.sigma_scale} "
+            f"lab_sticking_fit_cold=({','.join(f'{x:.6g}' for x in chemistry.lab_sticking_fit('cold'))}) "
             f"mn_efficiency={params.mn_efficiency} ion_neutral_efficiency={params.ion_neutral_efficiency} "
             f"metal_adducts={params.metal_adducts} associative_detachment={params.associative_detachment} "
             f"attachment_fraction={params.attachment_fraction} attachment_model={params.attachment_model} "
@@ -278,10 +280,40 @@ def write_bin_table(t, path):
     return path
 
 
+def stale_stamps(meta):
+    """What in a table's parameter line differs from the current code: the cold lab sticking fit
+    (``lab_sticking_fit_cold``, changed by clean-up topic 4 C1) and the ladders' step fits (``ladders=``, per rule).
+    A list of messages, empty when both agree or are absent (tables written before the stamps)."""
+    import ast
+    import re
+
+    out = []
+    m = re.search(r"lab_sticking_fit_cold=\(([^)]*)\)", meta)
+    if m:
+        now = tuple(f"{x:.6g}" for x in chemistry.lab_sticking_fit("cold"))
+        if tuple(m.group(1).split(",")) != now:
+            out.append(f"lab_sticking_fit_cold ({m.group(1)}) differs from the current fit ({','.join(now)})")
+    m = re.search(r"ladders=(\S+)", meta)              # ladder_stamp writes it without spaces
+    if m:
+        fits = {"dft": pop.LADDER_STEP_FIT, "measured_v1": pop.LADDER_STEP_FIT_V1}
+        try:
+            ladders = ast.literal_eval(m.group(1))
+        except (ValueError, SyntaxError):
+            ladders = []
+        for rule, _, fit in ladders:
+            if rule in fits and tuple(fit) != tuple(fits[rule]):
+                out.append(f"the {rule!r} ladder step fit {tuple(fit)} differs from the current {tuple(fits[rule])}")
+    return out
+
+
 def read_bin_table(path):
+    """A table written by ``write_bin_table``. Warns when its stamped fits differ from the current code
+    (``stale_stamps``): the table is then stale, re-export it."""
     with open(path) as fh:
         lines = fh.read().splitlines()
     meta = lines[1][2:] if len(lines) > 1 and lines[1].startswith("#") else ""
+    for msg in stale_stamps(meta):
+        warnings.warn(f"{path}: {msg}; re-export the table", stacklevel=2)
     it = iter(ln for ln in lines if ln.strip() and not ln.startswith("#"))
     version, nz, ng, _, _, ni, n_mol = (int(x) for x in next(it).split())
     if version != FORMAT_VERSION:

@@ -70,8 +70,9 @@ BROAD_START = spectral_fit.BandShape(shift_ch=-28.0, shift_cc=16.0, shift_oop=-3
 #: 9: the UV cross section, with the library's fingerprint, is part of the key; the library default of 2026-11-01.
 #: 10: the charge shares count the deposits, on the state that emits them, and e_deposits is stored; 2026-11-26.
 #: The key also holds population.CALIBRATED_SHIFTS and the yield rule above 20 eV (Params.yield_euv), which it lacked
-#: until clean-up topic 3 (B1, C1))
-RESULT_VERSION = 10
+#: until clean-up topic 3 (B1, C1). 11: the lab_cold cation sticking fitted to the photo-ion (FlAPI) points only, clean-up
+#: topic 4 C1; 2026-12-14)
+RESULT_VERSION = 11
 
 
 def _charge_shares(pop, env, w, W, emitted, zs):

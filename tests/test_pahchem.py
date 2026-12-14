@@ -1012,6 +1012,48 @@ def test_every_state_of_a_baseline_network_is_balanced(pah_states):
     assert 0.0 < f.reshape(net.shape)[:, 0].sum() < 1e-40
 
 
+def test_baseline_associative_detachment_takes_the_population_constant(pah_states):
+    """BaselineModel's network uses ``population.ASSOCIATIVE_DETACHMENT`` (Demarais+12) for PAH- + H, on the
+    dehydrogenated anions by default and on every anion below the N_H cap with "all" (clean-up topic 4, A5)."""
+    from pycalima.pahchem import population
+    from pycalima.pahchem.baseline import BaselineModel, Environment, Params
+
+    env = Environment("t", 0.1, 100.0, 1e-2, 100.0, teff_k=None)
+    for ad in ("dehydrogenated", "all"):
+        model = BaselineModel("C54", PAHSpecies.from_states_file(pah_states / "C54H18_0.dat"),
+                              Params(associative_detachment=ad, sticking_neutral=0.5))
+        net = model.network({(z, n): {} for z in model.charges for n in model.nh_values}, env)
+        k = next(p.rate for p in net.processes if p.name == "associative detachment")
+        assert set(np.unique(k)) == {0.0, population.ASSOCIATIVE_DETACHMENT * env.n_h}
+        assert k[model.charges.index(-1), model.nh_values.index(model.nh0 - 1)] > 0.0
+        assert (k[model.charges.index(-1), model.nh_values.index(model.nh0)] > 0.0) == (ad == "all")
+        assert model.sticking_neutral(100.0) == 0.5                 # BaselineModel keeps the number (topic 4, F1)
+
+
+def test_baseline_associative_detachment_from_the_nh_cap_lands_on_the_cap(pah_states):
+    """With "all", PAH- + H from the network's top N_H cannot add the H, so it detaches onto the neutral at the cap
+    (dz = +1, dnh = 0; clean-up topic 4, F2, decision D8). Before, the anions there had no way out but photodetachment:
+    in the dense cell of c09d C54's f(-1) was 0.905 (99.9 % at N_H0 + 4); now 0.0125, the population's 0.0124.
+    "dehydrogenated" gets no such process (bitwise unchanged)."""
+    from pycalima.pahchem import population
+    from pycalima.pahchem.baseline import BaselineModel, Environment, Params
+
+    env = Environment("dense", 1e-2, 1e3, 1e-2, 50.0, teff_k=None)
+    sp, an = PAHSpecies.from_states_file(pah_states / "C54H18_0.dat"), _anion(pah_states, "C54H18")
+    nets = {}
+    for ad in ("dehydrogenated", "all"):
+        bm = BaselineModel("C54", sp, Params(associative_detachment=ad), an)
+        nets[ad] = (bm, bm.network(bm.photo_rates(env), env))
+    bm, net = nets["all"]
+    cap = next(p for p in net.processes if p.name == "associative detachment, at the N_H cap")
+    top = len(bm.nh_values) - 1
+    assert cap.dz == 1 and cap.dnh == 0
+    assert np.count_nonzero(cap.rate) == 1 and cap.rate[bm.charges.index(-1), top] == population.ASSOCIATIVE_DETACHMENT * env.n_h
+    f = net.steady_state().reshape(len(bm.charges), len(bm.nh_values))
+    assert f[bm.charges.index(-1)].sum() < 0.05
+    assert not any(p.name == cap.name for p in nets["dehydrogenated"][1].processes)
+
+
 def test_baseline_captures_electrons_as_the_population_does(pah_states):
     """On cations BT94 times ``Params.capture_model``'s factor (``population._capture_factor``); on neutrals the
     parent's attachment fraction (``population.attachment_fraction``) times the statistical s_e at it, which is at most

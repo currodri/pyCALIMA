@@ -177,3 +177,30 @@ def test_bin_table_survives_a_round_trip(tmp_path):
     for key in ("A", "K", "H", "egy", "A_bg", "K_bg", "H_bg", "alpha", "L", "k_mn", "k_ct", "lT", "log10_Ts"):
         assert np.allclose(back[key], tab[key], rtol=1e-11, atol=0), key
     assert back["ions"] == tab["ions"] and back["nc"] == pytest.approx(tab["nc"])
+
+
+def test_a_table_with_stale_fits_warns_on_read(tmp_path):
+    """``read_bin_table`` warns (``stale_stamps``) when the stamped cold lab sticking fit or a ladder step fit differs
+    from the current code (clean-up topic 4 review R2: C1 changed the fit, and the tables loaded silently)."""
+    import warnings
+    from types import SimpleNamespace
+
+    from pycalima.pahchem import chemistry
+
+    fit = ",".join(f"{x:.6g}" for x in chemistry.lab_sticking_fit("cold"))
+    meta = (f"capture_model=lab_cold lab_sticking_fit_cold=({fit}) "
+            f"{G.ladder_stamp([SimpleNamespace(ladder_rule='dft', ladder_shifts={0: 0.6})])} partition=x")
+    assert G.stale_stamps(meta) == [] and G.stale_stamps("capture_model=lab_cold") == []
+    old = meta.replace(f"({fit})", "(23.9,2.63,5)").replace(repr(G.pop.LADDER_STEP_FIT).replace(" ", ""), "(0.5,16.0)")
+    assert len(G.stale_stamps(old)) == 2
+    path = tmp_path / "t.dat"
+    path.write_text(f"# header\n# {old}\n{G.FORMAT_VERSION + 1} 4 1 1 1 0 1\n")
+    with pytest.warns(UserWarning) as rec, pytest.raises(ValueError, match="format"):
+        G.read_bin_table(path)
+    msgs = " ".join(str(w.message) for w in rec)
+    assert "lab_sticking_fit_cold" in msgs and "ladder step fit" in msgs
+    path.write_text(f"# header\n# {meta}\n{G.FORMAT_VERSION + 1} 4 1 1 1 0 1\n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="format"):
+            G.read_bin_table(path)
