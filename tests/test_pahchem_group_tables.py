@@ -72,14 +72,29 @@ def test_valence_detachment_adds_a_channel_and_conserves_the_excess():
     assert y_v[mid].min() > 0.15 and y_s[mid].max() < 0.1
 
 
-def test_the_dication_is_the_top_state_of_every_molecule():
-    """Molecules with a +3 state in PAHdb ionise out of +2 in the tables only above Y_UNITY_EV, as the rest do."""
+@pytest.mark.parametrize("yield_euv", ["continued", "unity20"])
+def test_the_dication_is_the_top_state_of_every_molecule(yield_euv):
+    """Molecules with a +3 state in PAHdb ionise out of +2 in the tables as the top states of the rest do: from the
+    extrapolated threshold (``population.top_threshold``; "continued", so in the background field too where it lies
+    below 13.6 eV) or only above Y_UNITY_EV ("unity20")."""
     _, lib = _v400()
+    p = Params(yield_euv=yield_euv)
     mol = next(m for m in lib if G.complete(m) and max(m.charges) > 2)
-    k = G.molecule_kernels((mol, Params(), L0, L1, G.N_E_PER_GROUP, G.LT[::10]))
-    nodes = np.concatenate(G._group_nodes(L0, L1, G.N_E_PER_GROUP)).reshape(len(L0), -1)
-    assert np.all(k["K"][-1][nodes < population.Y_UNITY_EV] == 0.0) and np.all(k["K_bg"][-1] == 0.0)
-    assert np.any(population._yield(mol, 2, Params(), energy_ev=nodes.ravel()) > 0)      # Population follows +3
+    k = G.molecule_kernels((mol, p, L0, L1, G.N_E_PER_GROUP, G.LT[::10]))
+    nodes = np.concatenate(G._group_nodes(L0, L1, G.N_E_PER_GROUP, yield_euv)).reshape(len(L0), -1)
+    edge = population.top_threshold(G._chain(mol)) if yield_euv == "continued" else population.Y_UNITY_EV
+    assert np.all(k["K"][-1][nodes < edge] == 0.0) and (np.all(k["K_bg"][-1] == 0.0) == (edge >= 13.6))
+    assert np.any(k["K"][-1][nodes > edge] > 0.0)
+    assert np.any(population._yield(mol, 2, p, energy_ev=nodes[nodes < edge]) > 0)      # Population follows +3
+
+
+def test_kernels_of_different_yield_rules_do_not_combine():
+    _, lib = _v400()
+    mol = next(m for m in lib if G.complete(m))
+    ks = [G.molecule_kernels((mol, Params(yield_euv=r), L0, L1, G.N_E_PER_GROUP, G.LT[::10]))
+          for r in ("continued", "unity20")]
+    with pytest.raises(ValueError, match="yield_euv"):
+        G.combine(ks, np.ones(2), L0, L1, lT=G.LT[::10])
 
 
 @pytest.mark.parametrize("detachment", ["jochims", "statistical", "valence"])

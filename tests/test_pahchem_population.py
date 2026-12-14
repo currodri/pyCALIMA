@@ -2089,10 +2089,14 @@ def test_compact_state_spectra_hold_every_emitting_state_and_no_unreachable_basi
 
 
 def test_highly_charged_states_ionise_only_above_their_threshold_and_conserve_energy():
-    """A state whose threshold lies above Y_UNITY_EV ionises from it on, not below. In an EUV field its non-ionising
-    deposits run above E_DEP on the photon nodes (``deposit_grid``), and its IR power is its non-ionising absorption
-    plus the energy each recombination into it leaves."""
+    """A state whose threshold lies above Y_UNITY_EV ionises from it on, not below: unit yield there (Jochims+96 from it
+    with ``yield_euv="continued"``). In an EUV field its non-ionising deposits run above E_DEP on the photon
+    nodes (``deposit_grid``), and its IR power is its non-ionising absorption plus the energy each recombination into it
+    leaves."""
+    from dataclasses import replace
+
     from pycalima.pahchem import photo
+    from pycalima.pahchem.baseline import Params
 
     pop = population.Population(_ladder_molecules()[1:], WINDOWS)
     mol = pop.library[0]
@@ -2100,6 +2104,8 @@ def test_highly_charged_states_ionise_only_above_their_threshold_and_conserve_en
     th = mol.ionisation_ev[z]
     y = population._yield(mol, z)
     assert np.all(y[population.E_PH < th] == 0.0) and np.all(y[population.E_PH >= th] == 1.0)
+    yc = population._yield(mol, z, replace(Params(), yield_euv="continued"))
+    np.testing.assert_array_equal(yc, photo.yield_jochims1996(population.E_PH, th))
     shape = population.field_shape(Environment("hii", 1e5, 1.0, 1e2, 1e4, 40000, field_e_max_ev=100.0))
     assert z in pop._live_charges(mol, shape)
     sigma = photo.sigma_uv(mol.nc, z, population.E_PH, pop.p.uv_cross_section)

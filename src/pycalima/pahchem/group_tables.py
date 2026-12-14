@@ -37,8 +37,10 @@ f(z+1)/f(z) = up(z) / down(z+1) with
 F_g = c N_g the group photon flux. The rates are averaged over the bin before the balance is solved: one chain per
 bin, not one per molecule (``check_pah_group_tables.py`` measures what that costs). Photoionisation out of +2 leaves
 the chain (``overflow``): it adds electrons and heat, but the +3 state is not followed. +2 is the top state of every
-molecule (``_chain``), also of the few with a +3 state in PAHdb, so it ionises only above ``population.Y_UNITY_EV``
-as ``Population``'s top states do.
+molecule (``_chain``), also of the few with a +3 state in PAHdb, so it ionises as ``Population``'s top states do:
+only above ``population.Y_UNITY_EV`` (``Params.yield_euv`` "unity20", the default), or Jochims+96 from its extrapolated
+threshold (``population.top_threshold``; "continued", opt-in, so in the background ISRF too: 693 of the 715 complete
+molecules' +2 thresholds lie below 13.6 eV).
 
 What it gives up against ``Population``: the in-group shape (blackbody), the averaging above, the dehydrogenated
 states (only the parents' thresholds), the multiphoton k_H, and the IR emission. And hot gas: the tables are valid to
@@ -83,13 +85,15 @@ def nc_range_weights(library, nc_min, nc_max):
     return np.array([1.0 if (nc_min <= m.nc < nc_max and complete(m)) else 0.0 for m in library])
 
 
-def _group_nodes(L0, L1, n_E):
-    """n_E geometric nodes per group. A group with the top state's step at ``population.Y_UNITY_EV`` inside it
-    gets nodes just below and at the step, so its trapezoid does not smear it (4 % for +2 in 13.6-24.6 eV)."""
+def _group_nodes(L0, L1, n_E, yield_euv="unity20"):
+    """n_E geometric nodes per group. With ``yield_euv`` "unity20" a group with the top state's step at
+    ``population.Y_UNITY_EV`` inside it gets nodes just below and at the step, so its trapezoid does not smear it (4 % for
+    +2 in 13.6-24.6 eV). With "continued" (opt-in, clean-up topic 3 C1) no yield steps above 13.6 eV, and
+    every group takes geometric nodes."""
     out = []
     for l0, l1 in zip(L0, L1):
         e = pop.Y_UNITY_EV
-        if not l0 < e < l1:
+        if yield_euv != "unity20" or not l0 < e < l1:
             out.append(np.geomspace(l0, l1, n_E))
             continue
         k = int(np.clip(round(n_E * np.log(e / l0) / np.log(l1 / l0)), 2, n_E - 2))
@@ -129,7 +133,7 @@ def molecule_kernels(job):
     ``Params.photoelectron_partition``."""
     mol, params, L0, L1, n_E, lT = job
     mol = _chain(mol)
-    nodes = _group_nodes(L0, L1, n_E)
+    nodes = _group_nodes(L0, L1, n_E, params.yield_euv)
     E = np.concatenate(nodes + [BG_GRID])
     nz, ng = len(CHARGES), len(nodes)
     A, K, H = (np.zeros((nz, E.size)) for _ in range(3))
@@ -152,7 +156,7 @@ def molecule_kernels(job):
         k_ct[j] = pop.ion_up_rate(mol, 0, SimpleNamespace(temperature_k=T[0], ions=((ion, 1.0),)), params)
     return dict(A=A[:, :cut].reshape(shape), K=K[:, :cut].reshape(shape), H=H[:, :cut].reshape(shape),
                 A_bg=bg[0], K_bg=bg[1], H_bg=bg[2], alpha=alpha, L=alpha * e_cap, k_mn=k_mn, k_ct=k_ct,
-                k_ad=pop.anion_associative_detachment(params), nc=mol.nc, nh=mol.nh)
+                k_ad=pop.anion_associative_detachment(params), nc=mol.nc, nh=mol.nh, yield_euv=params.yield_euv)
 
 
 def combine(kernels, weights, L0, L1, n_E=N_E_PER_GROUP, Ts=rg.TS_GRID, lT=LT, label="", meta=""):
@@ -164,7 +168,10 @@ def combine(kernels, weights, L0, L1, n_E=N_E_PER_GROUP, Ts=rg.TS_GRID, lT=LT, l
     w = w / w.sum()
     avg = {k: np.tensordot(w, np.array([m[k] for m in kernels]), axes=1)
            for k in ("A", "K", "H", "A_bg", "K_bg", "H_bg", "alpha", "L", "k_mn", "k_ct", "k_ad", "nc", "nh")}
-    nodes = _group_nodes(L0, L1, n_E)
+    rules = {m.get("yield_euv", "unity20") for m in kernels}    # kernels of before clean-up topic 3 C1 carry no rule
+    if len(rules) != 1:
+        raise ValueError(f"kernels built with different Params.yield_euv (different group nodes): {sorted(rules)}")
+    nodes = _group_nodes(L0, L1, n_E, rules.pop())
     nz, ng, nTs = len(CHARGES), len(nodes), np.size(Ts)
     egy = np.zeros((ng, nTs))
     out = {k: np.zeros((nz, ng, nTs)) for k in ("A", "K", "H")}
@@ -212,7 +219,7 @@ def build_bin_table(library, weights, params=Params(),
             f"attachment_nc_half={params.attachment_nc_half} attachment_nc_power={params.attachment_nc_power} attachment_f_low={params.attachment_f_low} uv_cross_section={photo.uv_model_key(params.uv_cross_section)} "
             f"threshold_calibration={params.threshold_calibration} "
             f"calibrated_shifts={sorted({'measured': pop.CALIBRATED_SHIFTS, 'measured_v1': pop.CALIBRATED_SHIFTS_V1}.get(params.threshold_calibration, {}).items())} "
-            f"partition={params.photoelectron_partition}")
+            f"partition={params.photoelectron_partition} yield_euv={params.yield_euv}")
     return combine(kernels, w[w > 0], group_L0, group_L1, n_E, Ts, lT, label, meta)
 
 

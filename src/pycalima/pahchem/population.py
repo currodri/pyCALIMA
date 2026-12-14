@@ -36,7 +36,8 @@ the molecules' abundances are fitted. In outline:
   (``chain_overflow``). With ``charge_ladder = "library"`` (before 2026-11-02)
   the chain stops at the library's highest charge (+1 for PAHdb v3.20, which
   has no dications): that state holds the higher charges, emitting as itself,
-  and absorbs without ionising below Y_UNITY_EV.
+  and absorbs without ionising below Y_UNITY_EV (below its extrapolated threshold, ``top_threshold``, with
+  ``Params.yield_euv`` "continued").
 - **Hydrogenation** (``intact_fractions``). A dehydrogenation chain per
   molecule, N_H = N_H0 ... 0, with H loss (one step), H2 loss (two steps) and
   H addition, solved in steady state at each environment; f(N_H0) is the
@@ -192,10 +193,12 @@ def _run_jobs(build, jobs, workers, keep):
             for job, r in zip(jobs[i:], ex.map(build, jobs[i:])):
                 keep(job, r)
 
-#: above this every state ionises (or detaches) on absorption: the lab yields reach ~1 by 15-20 eV, of neutrals
+#: the end of the two yield ramps above 13.6 eV (Le Page's law, ``Params.yield_model`` "lepage", and the anion's
+#: valence photodetachment, ``statistical_detachment``), and with ``Params.yield_euv`` "unity20" (before clean-up topic 3,
+#: C1) the energy above which every state ionises (or detaches) on absorption. The lab yields reach ~1 by 15-20 eV, of neutrals
 #: (Jochims+96; Verstraete+90's unity near 17.7 eV is a normalisation, sigma_ion = sigma_abs at the maximum, not a
 #: measurement) and of cations (Zhen+16 0.8-0.9 at 18 eV; Wenzel+20 0.87-0.98 at 20 eV: branching ratios, upper bounds
-#: on the yield). Nothing is measured at Z >= +2. Below it the lab laws hold.
+#: on the yield). Nothing is measured at Z >= +2. With ``Params.yield_euv`` "continued" each law runs to its own end instead.
 #: Not WDB06: their eq. 15 (a <= 6 A) restores WD01's y0 only and keeps the Coulomb-escape factor y2, which the cation
 #: yields exceed ~2x. A state whose threshold lies above it (highly charged) ionises from its threshold on, not below
 #: (``_yield``); no yield above +1 -> +2 has been measured.
@@ -226,7 +229,7 @@ E_PH_VIS = np.concatenate([E_PH_FUV[0] + _D_STEP * np.arange(-round(float(E_PH_F
 E_PH = np.concatenate([E_PH_VIS, E_PH_FUV, _euv_grid()])
 # Above E_PH's 500 eV top the non-1s absorption is counted nowhere: 2.5-3.6 % of sigma there, <= 0.5 % of the 1s photons
 # of an alpha = 1.2 power law (clean-up topic 2, F9); the C 1s part goes to 10 keV with ``Params.kshell`` "auger".
-#: energy-deposit grid of the cascades [eV]. Non-ionising absorptions deposit E (always < Y_UNITY_EV); ionisations
+#: energy-deposit grid of the cascades [eV]. Non-ionising absorptions deposit E (above E_DEP's top: ``deposit_grid``); ionisations
 #: deposit the ion's internal energy (``photo.photoelectron_energy``) if ``Params.ionising_photons_heat`` (in the absorbing
 #: state; ``Params.ionisation_heating`` puts it in the product, ``ionisation_deposits``). It holds
 #: every 0.5-13.6 eV photon node (so cut fields integrate exactly as before), steps of the same 0.025 eV from 0.1 to
@@ -533,12 +536,18 @@ def _yield(mol, z, params=Params(), energy_ev=E_PH):
     As the baseline (``Params``): Jochims+96 (or ``yield_model="lepage"``, Le
     Page+01 eq. 14 as printed), and Wenzel+20 for the cation where it applies
     (``yield_cation``; measured on cation -> dication only, as the baseline). Anions detach with the same yield at the EA,
-    or with unit yield above it (``detachment="unity"``).
+    or with unit yield above it (``detachment="unity"``). Above 13.6 eV each law runs to its own end
+    (``yield_euv="continued"``, opt-in since clean-up topic 3 C1) or steps to unity at Y_UNITY_EV ("unity20", the default).
     """
     E = np.asarray(energy_ev, dtype=float)
+    if params.yield_euv not in ("continued", "unity20"):
+        raise ValueError(f"yield_euv must be 'continued' or 'unity20', not {params.yield_euv!r}")
     if z == max(mol.charges):
-        # the top state ionises out of the chain (``chain_overflow``) only above Y_UNITY_EV and its own threshold
-        return _coulomb_escape(mol, z, params, E, (E >= max(Y_UNITY_EV, top_threshold(mol))).astype(float))
+        # the top state ionises out of the chain (``chain_overflow``): unit yield above max(Y_UNITY_EV, threshold)
+        # ("unity20", the default), or Jochims+96 from its own threshold (``top_threshold``; "continued", clean-up topic 3 C1)
+        if params.yield_euv == "unity20":
+            return _coulomb_escape(mol, z, params, E, (E >= max(Y_UNITY_EV, top_threshold(mol))).astype(float))
+        return np.clip(_coulomb_escape(mol, z, params, E, photo.yield_jochims1996(E, top_threshold(mol))), 0.0, 1.0)
     threshold = mol.ionisation_ev[z]
     if z == -1 and params.detachment == "unity":
         return (E >= threshold).astype(float)
@@ -557,8 +566,12 @@ def _yield(mol, z, params=Params(), energy_ev=E_PH):
                      y_ly + (1.0 - y_ly) * np.clip((E - lyman) / (Y_UNITY_EV - lyman), 0.0, 1.0))
     else:
         y = photo.yield_jochims1996(E, threshold)
-    # unity above Y_UNITY_EV only above the threshold too (thresholds above 20 eV: highly charged states), none below it
-    y = _coulomb_escape(mol, z, params, E, np.where(E >= max(Y_UNITY_EV, threshold), 1.0, np.where(E < threshold, 0.0, y)))
+    # none below the threshold. "continued" (opt-in, clean-up topic 3 C1): each law to its own end, Jochims+96 unity at
+    # T + 9.2 eV, Wenzel+20 its beta above 15 eV; "unity20" (the default): unity above max(Y_UNITY_EV, threshold), a step
+    # at 20 eV (and at the threshold of states above 20 eV)
+    if params.yield_euv == "unity20":
+        y = np.where(E >= max(Y_UNITY_EV, threshold), 1.0, y)
+    y = _coulomb_escape(mol, z, params, E, np.where(E < threshold, 0.0, y))
     return np.clip(y, 0.0, 1.0)
 
 

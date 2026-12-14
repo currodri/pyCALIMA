@@ -88,12 +88,87 @@ def test_lepage_jumps_at_threshold():
     assert y[0] == 0.0 and y[1] > 0.02
 
 
-@pytest.mark.xfail(strict=True, reason="unit yield above Y_UNITY_EV: Y steps up at 20 eV (F1, until decision D2)")
-def test_yields_are_continuous_at_twenty_ev():
+CONTINUED = Params(yield_euv="continued")
+
+
+@pytest.mark.parametrize("variant", ["default", "window", "lepage", "jochims_cation"])
+def test_yields_are_continuous_at_twenty_ev(variant):
+    """Each law continued above 20 eV (``yield_euv="continued"``, clean-up topic 3 C1, opt-in)."""
     for m in _mols():
         for z in m.charges:
-            y = P._yield(m, z, Params(), energy_ev=E_FINE)
+            y = P._yield(m, z, replace(VARIANTS[variant], yield_euv="continued"), energy_ev=E_FINE)
             assert _steps(y, 19.95, 20.05).max(initial=0.0) <= 0.02, (m.name, z)
+
+
+def test_default_yield_steps_to_unity_at_twenty_ev():
+    """The default (``yield_euv="unity20"``) keeps the step at 20 eV (F1): held pending the Wenzel+20 cost question."""
+    m = _mols()[1]
+    y = P._yield(m, 2, Params(), energy_ev=E_FINE)
+    assert Params().yield_euv == "unity20" and _steps(y, 19.95, 20.05).max() > 0.02
+
+
+def test_yields_have_no_step_above_the_threshold():
+    """Above its threshold no state's yield steps by more than 0.02 on a 1 meV grid to 40 eV, the top state included.
+    The anion is checked from 0.1 eV above its EA: its statistical detachment rises from 0 to 0.15 within 1 meV of the EA
+    and by up to 0.023 per meV just above (C24H12-), under either ``yield_euv``."""
+    for m in _mols():
+        for z in m.charges:
+            T = float(P.state_threshold(m, z)) + (0.1 if z == -1 else 0.0)
+            y = P._yield(m, z, CONTINUED, energy_ev=E_FINE)
+            assert _steps(y, T + 0.002, 40.0).max(initial=0.0) <= 0.02, (m.name, z)
+
+
+def test_yield_is_zero_at_every_threshold():
+    """Y(T) = 0 at the threshold of every state of the three molecules (the top state at ``top_threshold``)."""
+    for p in (CONTINUED, replace(CONTINUED, coulomb_escape="window"), replace(CONTINUED, yield_cation="jochims")):
+        for m in _mols():
+            for z in m.charges:
+                T = float(P.state_threshold(m, z))
+                assert P._yield(m, z, p, energy_ev=np.array([T]))[0] == 0.0, (m.name, z)
+
+
+def test_top_state_takes_jochims_at_its_threshold():
+    for m in _mols():
+        z = max(m.charges)
+        np.testing.assert_array_equal(P._yield(m, z, CONTINUED), photo.yield_jochims1996(P.E_PH, P.top_threshold(m)))
+
+
+def _yield_unity20(m, z, p):
+    """The yield of before clean-up topic 3 C1, written out: the law below max(Y_UNITY_EV, T), unity above."""
+    E = P.E_PH
+    if z == max(m.charges):
+        return P._coulomb_escape(m, z, p, E, (E >= max(P.Y_UNITY_EV, P.top_threshold(m))).astype(float))
+    T = m.ionisation_ev[z]
+    if z == 1 and p.yield_cation == "wenzel" and m.nc >= 32 and T < 11.3:
+        y = photo.yield_wenzel2020(E, T, m.nc)
+    else:
+        y = photo.yield_jochims1996(E, T)
+    y = np.where(E >= max(P.Y_UNITY_EV, T), 1.0, np.where(E < T, 0.0, y))
+    return np.clip(P._coulomb_escape(m, z, p, E, y), 0.0, 1.0)
+
+
+@pytest.mark.parametrize("escape", ["none", "window"])
+def test_unity20_reproduces_the_old_yield_bitwise(escape):
+    p = Params(yield_euv="unity20", coulomb_escape=escape)
+    for m in _mols():
+        for z in m.charges[1:]:
+            np.testing.assert_array_equal(P._yield(m, z, p), _yield_unity20(m, z, p), err_msg=f"{m.name} {z}")
+
+
+def test_continued_yields_leave_fields_cut_at_the_lyman_limit_bitwise():
+    """k_ion in Draine and in Kurucz 40 kK cut at 13.6 eV is the same under both rules (no photon above 20 eV)."""
+    for m in _mols():
+        for z in m.charges:
+            s = P.state_sigma(m, z, Params())
+            yc, yu = P._yield(m, z, CONTINUED), P._yield(m, z, Params(yield_euv="unity20"))
+            for shape in (("draine",), ("kurucz", 40000)):
+                f1 = P._unit_field(shape)
+                assert photo.ionisation_rate(f1, s, yc, P.E_PH) == photo.ionisation_rate(f1, s, yu, P.E_PH), (m.name, z)
+
+
+def test_unknown_yield_euv_raises():
+    with pytest.raises(ValueError, match="yield_euv"):
+        P._yield(_mols()[0], 0, Params(yield_euv="unity"))
 
 
 def test_shifted_yield_is_zero_below_the_shifted_threshold():
