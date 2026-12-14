@@ -106,7 +106,12 @@ class Params:
     # 20 eV; the top state only there) or "continued" (opt-in, clean-up topic 3 C1: each law to its own end, Jochims+96
     # unity at T + 9.2 eV, Wenzel+20's beta above 15 eV, the top state Jochims at its threshold). With "continued" a
     # Wenzel cation of N_C 32-49 (beta < 1) absorbs without ionising up to the field's top: its cascades then run to
-    # ~530 eV in a field to 500 eV and beyond (C43H17+ in X-rays: 12.7 GB and 320 s for one state, 1 s before)
+    # ~530 eV in a field to 500 eV and beyond (C43H17+ in X-rays: 12.7 GB and 320 s for one state, 1 s before).
+    # "unity20" stays the default (the user's decision on clean-up topic 3, 2026-12-14) and "continued" an opt-in, for two
+    # reasons: Wenzel+20's beta is measured to 20 eV only, and "continued" holds it constant beyond, a non-ionising share
+    # with no data behind it; and in library mode (uncalibrated ladders, 1382 of 1417 v4.00 tops below 13.6 eV) and in the
+    # group tables' +2 the top state's Jochims+96 yield starts below 13.6 eV, so it ionises out of the chain in FUV
+    # fields. The cold-limit default ladders are not affected (lowest top threshold 21.87 eV)
     yield_euv: str = "unity20"
     # population only, Z >= +2 (no yield measured): "none" (the lab laws, unity above max(20 eV, IP)), "window" (opt-in
     # bound: capped by photo.yield_coulomb_window, the Coulomb-bound electrons autoionising against relaxation, u_c from

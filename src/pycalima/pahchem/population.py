@@ -194,8 +194,8 @@ def _run_jobs(build, jobs, workers, keep):
                 keep(job, r)
 
 #: the end of the two yield ramps above 13.6 eV (Le Page's law, ``Params.yield_model`` "lepage", and the anion's
-#: valence photodetachment, ``statistical_detachment``), and with ``Params.yield_euv`` "unity20" (before clean-up topic 3,
-#: C1) the energy above which every state ionises (or detaches) on absorption. The lab yields reach ~1 by 15-20 eV, of neutrals
+#: valence photodetachment, ``statistical_detachment``), and with ``Params.yield_euv`` "unity20" (the default; "continued"
+#: is opt-in, see ``Params.yield_euv`` for why) the energy above which every state ionises (or detaches) on absorption. The lab yields reach ~1 by 15-20 eV, of neutrals
 #: (Jochims+96; Verstraete+90's unity near 17.7 eV is a normalisation, sigma_ion = sigma_abs at the maximum, not a
 #: measurement) and of cations (Zhen+16 0.8-0.9 at 18 eV; Wenzel+20 0.87-0.98 at 20 eV: branching ratios, upper bounds
 #: on the yield). Nothing is measured at Z >= +2. With ``Params.yield_euv`` "continued" each law runs to its own end instead.
@@ -538,7 +538,8 @@ def _yield(mol, z, params=Params(), energy_ev=E_PH):
     threshold lies above 13.6 eV), and Wenzel+20 for the cation where it applies
     (``yield_cation``; measured on cation -> dication only, as the baseline). Anions detach with the same yield at the EA,
     or with unit yield above it (``detachment="unity"``). Above 13.6 eV each law runs to its own end
-    (``yield_euv="continued"``, opt-in since clean-up topic 3 C1) or steps to unity at Y_UNITY_EV ("unity20", the default).
+    (``yield_euv="continued"``, opt-in since clean-up topic 3 C1) or steps to unity at Y_UNITY_EV ("unity20", the default:
+    Wenzel+20's beta is measured to 20 eV only, and in library mode the top state's Jochims+96 yield would start in FUV).
     """
     E = np.asarray(energy_ev, dtype=float)
     if params.yield_euv not in ("continued", "unity20"):
