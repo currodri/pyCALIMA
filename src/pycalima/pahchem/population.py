@@ -4405,7 +4405,15 @@ class Population:
         - ``f``: the charge fractions [s, slot] over ``self.zs``.
 
         H2 formation on PAHs is not here: it needs the hydrogenation network (``network.PAHNetwork``).
+
+        Not with ``Params.hydrogen_chain = "joint"`` (raises): its photo rates and captures would be the intact N_H0
+        state's while f is the joint marginal, which breaks the electron budget (6 % of the capture flux in the V14
+        diffuse cell; with ``Params.fission`` it raised inside ``_proton_down``). The joint per-(Z, N_H) rates are
+        clean-up topic 5's.
         """
+        if self._joint_on():
+            raise NotImplementedError("gas_rates with hydrogen_chain='joint': its rates are the intact chain's, not the "
+                                      "joint (Z, N_H) chain's (clean-up topic 5)")
         x = np.asarray(abundance, dtype=float)
         f = self.charge_matrix(env)
         k_up, _, _ = self._stack(field_shape(env))

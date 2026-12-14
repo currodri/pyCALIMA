@@ -317,3 +317,12 @@ def _dense_agreement_redirected(pop, env, f):
         m = f[s, idx] > 1e-10
         worst = max(worst, float(np.max(np.abs(f[s, idx][m] - v[m]) / f[s, idx][m])))
     return worst, rows
+
+
+# -- clear errors in place of silent failures (A3, A4) ----------------------------------------------------------------
+def test_gas_rates_raise_under_the_joint_chain():
+    """Its rates are the intact chain's while f is the joint marginal (F2): it raises until clean-up topic 5 builds the
+    joint per-(Z, N_H) rates."""
+    pop = P.Population(_raw(), WINDOWS, params=Params(hydrogen_chain="joint"))
+    with pytest.raises(NotImplementedError, match="joint"):
+        pop.gas_rates(DIFFUSE, np.ones(len(pop.library)))
