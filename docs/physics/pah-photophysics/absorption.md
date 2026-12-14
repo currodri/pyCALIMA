@@ -121,7 +121,7 @@ absorbs at least as much as the photodetachment cross section of Weingartner & D
 
 **Structure.** At each size the default (`octopus_library`, "mixed") averages every library molecule with equal
 weight, so it includes the non-compact isomers. The "compact" option (`octopus_library_compact`) uses only the
-circumcoronene family (pyrene, coronene, ovalene, C$_{54}$H$_{18}$, ...). The two differ in the rates by 5 to
+compact molecules (pyrene, coronene, ovalene and the circumcoronene family, C$_{54}$H$_{18}$ and up). The two differ in the rates by 5 to
 47 % at one size.
 
 **EUV and X-rays.** Above the valence region the spectrum follows the atoms: valence ionisation of carbon and
@@ -278,7 +278,7 @@ The default is one of several, selected by `Params.uv_cross_section`:
 | Option | What it is | Use |
 |---|---|---|
 | `octopus_library` | the default: mixed structure, neutrals shifted by 0.4 eV | everything |
-| `octopus_library_compact` | the same with the compact (circumcoronene) family only | comparison |
+| `octopus_library_compact` | the same with the compact molecules only | comparison |
 | `octopus_library_tdlda` | TD-LDA band positions, mixed structure | comparison |
 | `octopus_library_tdlda_compact` | TD-LDA positions, compact family | comparison |
 | `malloci_average` | the average per carbon of a set of Malloci et al. (2007) molecules between 5 and 30 eV, and Li & Draine's cross section outside (the choice of Berné et al. 2022) | deprecated; reproduction |
