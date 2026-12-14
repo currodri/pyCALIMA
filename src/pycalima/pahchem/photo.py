@@ -614,12 +614,23 @@ PHOTOELECTRON_PARTITION = 0.46
 #: matches the nodes to <= 0.015; the 13.6 eV node is set to 0.46 to join PHOTOELECTRON_PARTITION (the data give 0.47)
 PARTITION_NODES = ((13.6, 0.46), (15.0, 0.49), (18.0, 0.56), (20.0, 0.58), (21.9, 0.58))
 
+#: (excess hv - IE [eV], <E_k>/(hv - IE)) below 13.6 eV for the opt-in partition "hrodmarsson25"
+#: (``Params.photoelectron_partition``): the mean over the nine C13-C20 molecules of Hrodmarsson+25,
+#: ``hrodmarsson2025.share_by_excess`` (bins of +-0.12 eV about each node, to 3 decimals; the test checks the table
+#: against the reduction). Held at its end values outside 0.5-6 eV. No size trend at fixed excess over C13-C20; coronene's
+#: 0.46 (PHOTOELECTRON_PARTITION) lies 0.12 below all nine over 7.3-10.5 eV, and is the only measurement in the library's
+#: size range (clean-up topic 3, decision D3: the constant stays the default)
+PARTITION_EXCESS = ((0.5, 0.86), (1.0, 0.777), (1.5, 0.737), (2.0, 0.678), (3.0, 0.65), (4.0, 0.565), (5.0, 0.53),
+                    (6.0, 0.483))
+
 
 def photoelectron_energy(energy_ev, threshold_ev, partition=PHOTOELECTRON_PARTITION, reference_ev=None):
     """(<E_k>, E_int) [eV] of the photoelectron and of the ion after an ionisation at ``energy_ev``.
 
-    - E <= 13.6 eV: <E_k> = ``partition`` (E - threshold).
-    - 13.6-21.9 eV: the measured share (``PARTITION_NODES``, scaled by ``partition`` / 0.46 so that the two join).
+    - E <= 13.6 eV: <E_k> = ``partition`` (E - threshold); with ``partition = "hrodmarsson25"`` (opt-in) the share at
+      that excess, ``PARTITION_EXCESS``.
+    - 13.6-21.9 eV: the measured share (``PARTITION_NODES``, scaled by s / 0.46 so that the two join, s the share just
+      below 13.6 eV: ``partition``, or ``PARTITION_EXCESS`` at the excess 13.6 - reference).
     - Above 21.9 eV: the ion keeps the internal energy it has at 21.9 eV (the hole energy, ~6 eV for these
       PAHs), and the electron takes the rest, E - threshold - E_int. No photoelectron spectra of PAHs exist
       above 22 eV; this is the molecular limit (KE = hv - binding energy), not the solid-state WDB06 parabola.
@@ -638,8 +649,15 @@ def photoelectron_energy(energy_ev, threshold_ev, partition=PHOTOELECTRON_PARTIT
     ref = threshold_ev if reference_ev is None else reference_ev
     E = E - (threshold_ev - ref)                       # the photon energy at which the neutral sees this excess
     e_n, f_n = np.array(PARTITION_NODES).T
-    scale = partition / PHOTOELECTRON_PARTITION
-    share = np.minimum(np.where(E <= e_n[0], partition, scale * np.interp(E, e_n, f_n)), 1.0)
+    if isinstance(partition, str):
+        if partition != "hrodmarsson25":
+            raise ValueError(f"partition must be a float or 'hrodmarsson25', not {partition!r}")
+        x_n, s_n = np.array(PARTITION_EXCESS).T
+        below = np.interp(excess, x_n, s_n)
+        scale = float(np.interp(max(e_n[0] - ref, 0.0), x_n, s_n)) / PHOTOELECTRON_PARTITION
+    else:
+        below, scale = partition, partition / PHOTOELECTRON_PARTITION
+    share = np.minimum(np.where(E <= e_n[0], below, scale * np.interp(E, e_n, f_n)), 1.0)
     e_int_top = (1.0 - min(scale * f_n[-1], 1.0)) * max(e_n[-1] - ref, 0.0)
     e_int = np.where(E <= e_n[-1], (1.0 - share) * excess, np.minimum(e_int_top, excess))
     return excess - e_int, e_int

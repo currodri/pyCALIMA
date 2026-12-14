@@ -7,6 +7,8 @@ total ion yields, both corrected for the photon flux.
 
 - ``molecule``: the matrix and the total ion yield of one molecule, on bin centres.
 - ``mean_share``: <KE>/(hv - IE) per photon-energy bin (``photo.PARTITION_NODES`` come from these above 13.6 eV).
+- ``share_by_excess``: the mean over the nine molecules of <KE>/(hv - IE) at given excess energies
+  (``photo.PARTITION_EXCESS``, the opt-in ``Params.photoelectron_partition`` "hrodmarsson25").
 - ``ionisation_cross_section``: the total ion yield scaled to ``peak`` Mb per C on the 17 eV maximum, as the paper
   does (their Fig. 4, 22 Mb/C after Malloci's TD-DFT). The scale is an assumption, the shape is measured.
 
@@ -98,6 +100,32 @@ def mean_share(name, root=None):
     ie = IE[name][0]
     k = m["hv_pes"] > ie + 0.5
     return m["hv_pes"][k], mean[k] / (m["hv_pes"][k] - ie)
+
+
+#: the excess energies hv - IE [eV] of ``share_by_excess`` (``photo.PARTITION_EXCESS``), and the half-width of the
+#: photon-energy bins averaged about each [eV]
+EXCESS_NODES_EV, EXCESS_HALF_WIDTH_EV = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0), 0.12
+
+
+def share_by_excess(nodes=EXCESS_NODES_EV, half_width=EXCESS_HALF_WIDTH_EV, names=tuple(IE), root=None):
+    """(excess [eV], <KE>/(hv - IE)) at each of ``nodes``: per molecule the mean share over its photon-energy bins with
+    |hv - IE - node| <= ``half_width``, then the unweighted mean over ``names`` (all nine by default: the photoelectron
+    matrices are complete at these energies, Phenanthrene's depletion is at high photon energy). At fixed excess the
+    nine show no size trend (C13-C20); the share falls with excess in every one."""
+    rows = []
+    for name in names:
+        m = molecule(name, root)
+        P = np.clip(m["matrix"], 0.0, None)
+        mean = (P @ m["ke"]) / np.maximum(P.sum(axis=1), 1e-300)
+        ex = m["hv_pes"] - IE[name][0]
+        row = []
+        for x in nodes:
+            k = np.abs(ex - x) <= half_width
+            if not k.any():
+                raise ValueError(f"{name}: no photon-energy bin within {half_width} eV of an excess of {x} eV")
+            row.append(float(np.mean(mean[k] / ex[k])))
+        rows.append(row)
+    return np.asarray(nodes, dtype=float), np.mean(rows, axis=0)
 
 
 def ionisation_cross_section(name, peak_mb_per_c=22.0, root=None):

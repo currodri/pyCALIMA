@@ -141,7 +141,7 @@ def test_valence_energy_budget_closes(shape, knockout):
             assert r is None or abs(r) <= 1e-12, (m.name, z, r)
 
 
-@pytest.mark.parametrize("partition", [0.46, 0.5, 0.55])
+@pytest.mark.parametrize("partition", [0.46, 0.5, 0.55, "hrodmarsson25"])
 def test_valence_energy_budget_closes_at_every_partition(partition):
     """``Params.photoelectron_partition`` reaches the deposits and the photoelectrons alike (clean-up topic 3, A3; before,
     ``photoelectric_heating``'s argument reached the electrons only, 1.3-2.7 % off at 0.5)."""
@@ -194,11 +194,12 @@ def test_every_v400_ladder_rises_and_its_anion_and_auger_thresholds_are_consiste
 
 
 # -- photoelectrons ----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("partition", [photo.PHOTOELECTRON_PARTITION, 0.55, "hrodmarsson25"])
 @pytest.mark.parametrize("reference", [None, 6.5])
-def test_photoelectron_share_is_bounded_and_continuous(reference):
+def test_photoelectron_share_is_bounded_and_continuous(reference, partition):
     E = np.round(np.arange(5.0, 60.0, 0.001), 6)
     for thr in (6.5, 9.0, 12.0, 18.0, 25.0):
-        ke, ei = photo.photoelectron_energy(E, thr, reference_ev=reference)
+        ke, ei = photo.photoelectron_energy(E, thr, partition, reference_ev=reference)
         excess = np.clip(E - thr, 0.0, None)
         assert np.all(ke <= excess + 1e-12) and np.all(ei >= -1e-12) and np.allclose(ke + ei, excess, atol=1e-12)
         ref = thr if reference is None else reference
@@ -252,3 +253,19 @@ def test_photoelectron_power_default_is_photoelectron_energy():
 def test_deposit_spectrum_needs_the_electron_energy_when_ionisations_heat():
     with pytest.raises(ValueError, match="electron_ev"):
         P.deposit_spectrum(P._unit_field(("draine",)), np.ones(P.E_PH.size) * 1e-16, np.zeros(P.E_PH.size), 6.5, True, None)
+
+
+def test_hrodmarsson25_share_follows_the_excess_table_and_joins_the_nodes():
+    """Opt-in partition "hrodmarsson25" (clean-up topic 3, E1): below 13.6 eV the share is ``photo.PARTITION_EXCESS`` at
+    the excess; just above, the nodes scaled to join it, for any neutral IP."""
+    x, s = np.array(photo.PARTITION_EXCESS).T
+    assert np.all(s <= 1.0) and np.all(np.diff(s) < 0.0)            # falls with excess in every molecule
+    ip = 6.9
+    ke = photo.photoelectron_energy(ip + x, ip, "hrodmarsson25")[0]
+    assert np.allclose(ke / x, s, rtol=0, atol=1e-12)
+    for ref in (6.0, 7.0, 8.0):
+        e = np.array([13.6 - 1e-9, 13.6 + 1e-9])
+        ke = photo.photoelectron_energy(e, ref, "hrodmarsson25", reference_ev=ref)[0]
+        assert abs(ke[1] - ke[0]) < 1e-6
+    with pytest.raises(ValueError, match="hrodmarsson25"):
+        photo.photoelectron_energy(np.array([10.0]), 7.0, "nope")

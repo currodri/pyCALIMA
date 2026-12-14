@@ -145,8 +145,9 @@ class Params:
     # with 1 unless detachment is "statistical" or "valence"), Berne+22's coronene 0.46 (photo.PHOTOELECTRON_PARTITION);
     # above 13.6 eV photo.PARTITION_NODES scaled to join it. One value for the charge chain's deposits, the
     # photoelectric heating and the group tables (clean-up topic 3, A3: before, photoelectric_heating's argument did not
-    # reach the deposits)
-    photoelectron_partition: float = photo.PHOTOELECTRON_PARTITION
+    # reach the deposits). Opt-in: "hrodmarsson25", the share by excess energy of nine C13-C20 molecules
+    # (photo.PARTITION_EXCESS, 0.86 at 0.5 eV to 0.48 at 6 eV), or Hrodmarsson+25's own linear law, 0.55 (a float)
+    photoelectron_partition: float | str = photo.PHOTOELECTRON_PARTITION
     # population only: cosmic-ray passages (impact.passage_spectrum of cosmic_rays.standard_spectra, per unit
     # Environment.zeta_cr) in the charge chain (+dz steps) and as deposits (E* on population.HEAT_NODES_EV, the state's own
     # with dz = 0). Every charge state is then live, so it costs bases the photons alone would not need; False: an
