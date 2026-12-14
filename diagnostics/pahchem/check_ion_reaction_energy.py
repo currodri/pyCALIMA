@@ -12,6 +12,11 @@ defaults) and cell, against the photon power the molecule absorbs and the recomb
 - ``ir``: the molecule's IR power (G0 x the bases' over the emission weights, plus ``deposit_powers``), ``pe`` and
   ``cool``: photoelectric heating and recombination cooling, all per molecule [eV s^-1].
 
+``ir`` is weighted by ``emission_weights`` (the hydrogenation states that emit), while ``absorbed``, ``ct`` and
+``ct_dep`` are per molecule at its intact N_H. So the IR change agrees with ``ct`` only where the emission weights put
+the molecule at N_H0: the translucent cell, where G-heat was checked (0.9998-1.000). In the diffuse and PDR cells C24H12
+is dehydrogenated, its weights at N_H0 ~0, and its IR change ~0 though ct is not.
+
 Cells: the V14 diffuse cloud (C+, H+), a translucent cell (G0 0.1, n_H 500, n_e 0.07, 50 K; C+ and Mg+) and the NGC 7023
 PDR (C+). ``--npz`` also writes these over a psi = G0 sqrt(T) / n_e sweep through n_e (ions scaled with it) in each cell.
 
