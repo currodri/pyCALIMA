@@ -667,6 +667,24 @@ def _lands(live, j):
     return out
 
 
+def _redirect_steps(steps, live, top, redirect):
+    """``steps`` (``ups[j-1]``[s, slot], the rate of slot -> slot+j) with the share ``redirect[s]`` of each live slot's
+    +j step (j >= 2) that passes the molecule's top slot ``top[s]`` added to the step landing on the top
+    (``Population._charge_solve``, ``_routed``). A step landing on a non-live slot at or below the top is left alone: the
+    chain drops it (``_chain_fractions``). Its rate is 0, since a slot is live if the one below ionises in the field
+    (``Population._live``) and a +j step from i needs more than IP(i) + ... + IP(i+j-1). Until clean-up topic 4 (A2,
+    UNRESOLVED C11) those steps were redirected too, indexing past the step list (IndexError) where the live top lay
+    j or more below the molecule's top."""
+    out = [k.copy() for k in steps]
+    for j in range(2, len(steps) + 1):
+        gone = live & ~_lands(live, j)
+        for s_ in np.nonzero(redirect > 0.0)[0]:
+            for i in np.nonzero(gone[s_])[0]:
+                if i + j > top[s_] and top[s_] - i >= 1:          # past the top, from below it: it lands on the top
+                    out[top[s_] - i - 1][s_, i] += redirect[s_] * steps[j - 1][s_, i]
+    return out
+
+
 def _chain_fractions(ups, down, live):
     """f[s, slot]: the steady state of charge chains with up steps of +1, +2, ... (``ups[j-1]``[s, slot]: the rate of
     slot -> slot+j) and single down steps (down, slot -> slot-1), each molecule on its live slots (contiguous from its
@@ -4195,14 +4213,8 @@ class Population:
             down = down + extra_down
         steps = self._jump_rates(env, up)
         if steps is not None and redirect is not None and np.any(redirect > 0.0):
-            steps = [k.copy() for k in steps]
             top = np.array([max(m.charges) - self.zmin for m in self.library])
-            for j in range(2, len(steps) + 1):
-                gone = live & ~_lands(live, j)
-                for s_ in np.nonzero(redirect > 0.0)[0]:
-                    for i in np.nonzero(gone[s_])[0]:
-                        if top[s_] - i >= 1:                       # from below the top: it lands on the top
-                            steps[top[s_] - i - 1][s_, i] += redirect[s_] * steps[j - 1][s_, i]
+            steps = _redirect_steps(steps, live, top, redirect)
         if steps is not None:
             return _chain_fractions(steps, down, live)
         both = live[:, :-1] & live[:, 1:]

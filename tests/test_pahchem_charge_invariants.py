@@ -20,13 +20,12 @@ DENSE = Environment("dense", 1e-3, 1e4, 1e-3, 10.0, None, ions=(("Mg+", 1e-4), (
 _CACHE = {}
 
 
-def _raw():
-    if "raw" not in _CACHE:
+def _raw(names=NAMES):
+    if "lib" not in _CACHE:
         import v400_records
 
-        lib = P.library_v400(v400_records.records())
-        _CACHE["raw"] = [m for m in lib if m.name in NAMES]
-    return _CACHE["raw"]
+        _CACHE["lib"] = P.library_v400(v400_records.records())
+    return [m for m in _CACHE["lib"] if m.name in names]
 
 
 def _pop(params=Params()):
@@ -217,3 +216,104 @@ def test_hot_gas_capture_stop_factors_are_one_in_cold_gas(temperature_k):
     for z in ((0, 1, 2) if temperature_k <= 300.0 else (0, 1)):
         r = P.capture_stop_factors(mol, z, temperature_k, p, P.capture_stopping(mol, z, p))
         assert np.allclose(r, 1.0, rtol=0.0, atol=1e-12), (z, r)
+
+
+# -- the redirect past an emission-limited top (A2, UNRESOLVED C11) ---------------------------------------------------
+def test_redirect_moves_only_the_steps_past_the_top():
+    """``_redirect_steps`` on toy arrays, +1 to +3 steps, molecule top 11. Live slots 0-3 only (the live top below the
+    molecule's): every step lands at or below the top, so nothing moves (an IndexError before A2: C11). Every slot live:
+    the steps from slots 9 and 10 that pass the top land on it by the share ``redirect``, the rest are untouched; a
+    molecule with redirect 0 is untouched."""
+    top = np.array([11, 11])
+    rng = np.random.default_rng(2)
+    steps = [rng.uniform(0.1, 1.0, (2, 12)) for _ in range(3)]
+    live = np.zeros((2, 12), dtype=bool)
+    live[0, :4] = True
+    live[1, :] = True
+    out = P._redirect_steps(steps, live, top, np.array([0.7, 0.0]))
+    assert all(np.array_equal(o, k) for o, k in zip(out, steps))
+    live[0, :] = True
+    out = P._redirect_steps(steps, live, top, np.array([0.7, 0.0]))
+    want = [k.copy() for k in steps]
+    want[0][0, 10] += 0.7 * steps[1][0, 10] + 0.7 * steps[2][0, 10]        # 10 -> 12, 13: onto the top (+1)
+    want[1][0, 9] += 0.7 * steps[2][0, 9]                                   # 9 -> 12: onto the top (+2)
+    for o, w in zip(out, want):
+        assert np.allclose(o, w, rtol=1e-15, atol=0.0)
+    assert all(np.array_equal(o[1], k[1]) for o, k in zip(out, steps))
+
+
+def test_jump_steps_to_non_live_slots_below_the_top_carry_no_rate():
+    """The ``_live`` rule: a slot is live if the one below ionises in the field, and a +j step needs more than the j
+    thresholds, so every jump step landing on a non-live slot at or below the molecule's top has rate exactly 0
+    (``_redirect_steps`` leaves them alone). Knockout double ionisation of C54H18, C96H24, C150H30 and C216H36 (the
+    larger two with IP0 + IP1 < 13.6 eV) in a Kurucz 40 kK field cut at 13.6 eV (the live tops below the molecules'
+    tops) and to 100 eV; ``Params.fission`` off, so that no basis is needed."""
+    names = ("C54H18 (37)", "C96H24 (108)", "C150H30 (612)", "C216H36 (615)")
+    pop = P.Population(_raw(names), WINDOWS, params=Params(double_ionisation="knockout", fission=False))
+    checked = 0
+    for e_max in (13.6, 100.0):
+        env = Environment("euv", 1e4, 0.1, 100.0, 1e4, 40000, field_e_max_ev=e_max)
+        live = pop._live(P.field_shape(env))
+        steps = pop._jump_rates(env, pop._single_up(env))
+        assert steps is not None
+        top = np.array([max(m.charges) - pop.zmin for m in pop.library])
+        for j, k in enumerate(steps, start=1):
+            for s in range(len(pop.library)):
+                for i in np.nonzero(live[s])[0]:
+                    if i + j <= top[s] and not live[s, i + j]:
+                        assert k[s, i] == 0.0, (pop.library[s].name, i, j, e_max)
+                        checked += j > 1
+    assert checked > 0
+
+
+@pytest.mark.slow
+def test_knockout_ladders_of_check_charge_ladder_euv_solve_at_every_psi():
+    """C11 (c02c): ``Params(double_ionisation="knockout")``, the five molecules of ``check_charge_ladder_euv`` (C150H30 and
+    C216H36 routed), Kurucz 40 kK cut at 13.6 eV and at 100 eV, psi 1e2-1e6: every psi solves (an IndexError before
+    clean-up topic 4 A2), and the solve agrees with the dense null-space solve to 1e-6."""
+    names = ("C24H12 (18)", "C54H18 (37)", "C96H24 (108)", "C150H30 (612)", "C216H36 (615)")
+    pop = P.Population(P.shift_thresholds(_raw(names), P.CALIBRATED_SHIFTS), WINDOWS,
+                       params=Params(double_ionisation="knockout"))
+    assert pop._routed().any()
+    for e_max in (13.6, 100.0):
+        for psi in np.logspace(2, 6, 9):
+            ne = 1e4 * 100 / psi
+            env = Environment("euv", 1e4, 1e-3 * ne, ne, 1e4, 40000, field_e_max_ev=e_max, ions=(("H+", ne),))
+            f = pop.charge_matrix(env)
+            assert np.all(np.isfinite(f)) and np.all(f >= 0.0)
+            worst, rows = _dense_agreement_redirected(pop, env, f)
+            assert worst <= 1e-6 and rows <= 1e-12, (e_max, psi, worst)
+
+
+def _dense_agreement_redirected(pop, env, f):
+    """``_dense_agreement`` with the protons of ``Params.fission`` and the redirect of the steps past a routed top
+    (``_routed``: the H-bearing share 1 - f(N_H = 0) of them lands on the top), at the converged f."""
+    live = pop._live(P.field_shape(env))
+    up = pop._single_up(env)
+    down, p0 = pop._proton_down(env, f, with_p0=True)
+    down = down + pop._capture_rates(env.temperature_k) * env.n_e
+    routed = pop._routed()
+    steps = pop._jump_rates(env, up)
+    if steps is not None and routed.any():
+        top = np.array([max(m.charges) - pop.zmin for m in pop.library])
+        steps = P._redirect_steps(steps, live, top, np.where(routed, 1.0 - p0, 0.0))
+    steps = [up] if steps is None else steps
+    worst, rows = 0.0, 0.0
+    for s in range(len(pop.library)):
+        idx = np.nonzero(live[s])[0]
+        n = idx.size
+        Q = np.zeros((n, n))
+        for a, i in enumerate(idx):
+            for j, k in enumerate(steps, start=1):
+                if k[s, i] > 0.0 and a + j < n:
+                    Q[a, a] -= k[s, i]
+                    Q[a, a + j] += k[s, i]
+            if a > 0:
+                Q[a, a] -= down[s, i]
+                Q[a, a - 1] += down[s, i]
+        rows = max(rows, float(np.abs(Q.sum(axis=1)).max() / np.abs(Q).max()))
+        v = null_space(Q.T)[:, 0]
+        v = v / v.sum()
+        m = f[s, idx] > 1e-10
+        worst = max(worst, float(np.max(np.abs(f[s, idx][m] - v[m]) / f[s, idx][m])))
+    return worst, rows
