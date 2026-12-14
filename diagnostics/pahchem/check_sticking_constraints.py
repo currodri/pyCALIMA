@@ -21,7 +21,8 @@ Nothing is fitted or tuned here.
 
 Result (2026-11-02):
 - Cation sticking: N_s 23.9, b 2.63 (cold, 5 points) and 23.1, 3.11 (every PAH, 8 points); s = 0.29, 0.63-0.68 and 1.00
-  at N_C 16, 24 and 54. WD01's ratio is flat, 0.14-0.19 over N_C 6-300: it meets C10-C14 and misses pyrene's 0.37.
+  at N_C 16, 24 and 54. Since clean-up topic 4 C1 (2026-12-14) cold is the 4 FlAPI points (VENDAMS made its ions by
+  charge transfer): N_s 23.5, b 2.73, s(24) 0.65. WD01's ratio is flat, 0.14-0.19 over N_C 6-300: it meets C10-C14 and misses pyrene's 0.37.
 - Attachment anchors: f = 0.0014-0.0044 (Carelli+13, C14-C24), 0.0016-0.0049 (anthracene flow tubes), 0.72 and 0.47
   (C60, 400 and 625 K). The size logistic (N_half 50) gives 0.0030, 0.0036 and 0.86 at N_C 14, 24 and 60; the EA
   logistic (2.5 eV) a median 0.03 (16-84 %: 0.006-0.40) over the 514 library anions of N_C 40-120.
@@ -132,11 +133,12 @@ def lab_figure(lib, path):
     for lab, (over, c, ls) in CAPTURE_CURVES.items():
         p = Params(**over)
         ax.loglog(nc, [P._capture_factor(SimpleNamespace(nc=x), 1, p, 300.0) for x in nc], color=c, ls=ls, lw=2, label=lab)
-    marks = {"FlAPI": ("o", "k", 1.0), "VENDAMS": ("s", "k", 1.04), "FALP-MS": ("o", "none", 0.96)}
+    marks = {"FlAPI": ("o", "k", 1.0), "VENDAMS": ("s", "none", 1.04), "FALP-MS": ("o", "none", 0.96)}
     for method, (m, fc, dx) in marks.items():
         q = t[(t.method == method) & (t.n_c >= 10)]
+        src = "photo-ions, fitted (cold)" if (q.ion_source == "photo").all() else "charge transfer"
         ax.errorbar(q.n_c * dx, q.s, yerr=[q.s - q.s / (1 + q.err_frac), q.s * q.err_frac], fmt=m, mfc=fc, mec="k", ecolor="k",
-                    ms=7, capsize=2, lw=1, label=f"{method} (photo-ions)" if method != "FALP-MS" else "FALP-MS (charge transfer)")
+                    ms=7, capsize=2, lw=1, label=f"{method} ({src})")
     q = t[t.n_c < 10]
     ax.errorbar(q.n_c, q.s, yerr=[q.s - q.s / (1 + q.err_frac), q.s * q.err_frac], fmt="x", color="0.5", ms=7, capsize=2, lw=1,
                 label="benzene (dissociative; not fitted)")

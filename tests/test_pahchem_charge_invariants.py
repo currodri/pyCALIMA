@@ -382,3 +382,47 @@ def test_capture_clip_warns_where_it_binds():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert P._capture_factor(mol, 1, p, 50.0) == P.CAPTURE_MAX            # warned once already
+
+
+# -- the cation sticking fit (C1) -------------------------------------------------------------------------------------
+def _relabelled_csv(tmp_path, monkeypatch, edit):
+    """chemistry's fits read a copy of pah_electron_recombination.csv changed by ``edit`` (a DataFrame -> DataFrame)."""
+    import pandas as pd
+
+    from pycalima import _paths
+
+    src = _paths.get_external_data_path("pahchem/pah_electron_recombination.csv")
+    t = edit(pd.read_csv(src, comment="#"))
+    f = tmp_path / "pah_electron_recombination.csv"
+    t.to_csv(f, index=False)
+    monkeypatch.setattr(_paths, "get_external_data_path", lambda *a: f)
+    chemistry._LAB_STICKING.clear()
+    chemistry._LAB_FIT.clear()
+
+
+def test_lab_cold_fits_the_photo_ions_and_the_old_fit_took_the_vendams_point(tmp_path, monkeypatch):
+    """"cold" is the 4 FlAPI points (``ion_source`` photo: N_C 10-16), N_s 23.5 and b 2.73; with the VENDAMS naphthalene
+    relabelled as a photo-ion it is the 5-point fit before clean-up topic 4 (N_s 23.94, b 2.63), which moved s by <= 0.03
+    at N_C 16-40 and by < 1e-3 from N_C 54 (G-lab)."""
+    chemistry._LAB_STICKING.clear()
+    n_s, b, n = chemistry.lab_sticking_fit("cold")
+    assert n == 4 and abs(n_s - 23.5) <= 0.5 and abs(b - 2.73) <= 0.05
+    new = chemistry.lab_sticking(np.arange(10, 1001), "cold")
+    _relabelled_csv(tmp_path, monkeypatch, lambda t: t.assign(ion_source=np.where(t.method == "VENDAMS", "photo", t.ion_source)))
+    old_fit = chemistry.lab_sticking_fit("cold")
+    old = chemistry.lab_sticking(np.arange(10, 1001), "cold")
+    chemistry._LAB_STICKING.clear()
+    assert old_fit[2] == 5 and old_fit[0] == pytest.approx(23.937, abs=2e-3) and old_fit[1] == pytest.approx(2.631, abs=2e-3)
+    nc = np.arange(10, 1001)
+    assert np.abs(new - old)[(nc >= 16) & (nc <= 40)].max() <= 0.03 and np.abs(new - old)[nc >= 54].max() < 1e-3
+
+
+def test_lab_pahs_and_lab_trend_ignore_the_ion_source(tmp_path, monkeypatch):
+    """The "pahs" fit and the power law of every point do not read ``ion_source``: bitwise the same without the column."""
+    chemistry._LAB_STICKING.clear()
+    chemistry._LAB_FIT.clear()
+    pahs, trend = chemistry.lab_sticking_fit("pahs"), chemistry.lab_recombination_fit()
+    _relabelled_csv(tmp_path, monkeypatch, lambda t: t.drop(columns="ion_source"))
+    assert chemistry.lab_sticking_fit("pahs") == pahs and chemistry.lab_recombination_fit() == trend
+    chemistry._LAB_STICKING.clear()
+    chemistry._LAB_FIT.clear()

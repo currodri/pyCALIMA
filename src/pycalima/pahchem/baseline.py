@@ -128,7 +128,9 @@ class Params:
     capture_scale: float = 1.0               # ad hoc sensitivity factor on the capture of every charge, the neutral attachment included (not above 1/0.82)
     detachment: str = "valence"              # population only (BaselineModel detaches with Jochims at the EA); anion photodetachment: "valence" (statistical + valence photodetachment; default since 2026-10-25, the only one passing V2 and V14), "statistical" (population: WD01 prompt + detailed-balance delayed), "jochims" (Jochims at the EA, every electron taking E - EA; the default before) or "unity" above it
     # cation capture (population and BaselineModel): "lab_cold" (chemistry.lab_sticking on the photo-ion data, the
-    # default since 2026-11-02; measured at N_C 10-16 only, its rise to 1 by N_C ~ 40 an extrapolation), "lab_pahs" (every PAH
+    # default since 2026-11-02; FlAPI only since clean-up topic 4 C1, 4 points: N_s 23.5, b 2.73, before 23.9, 2.63 with
+    # the charge-transfer VENDAMS naphthalene; measured at N_C 10-16 only, s <= 0.37, its rise to 1 by N_C ~ 40 the
+    # form's, an extrapolation; Gatchell+24's modelled C60+ is 0.44x it), "lab_pahs" (every PAH
     # point; comparison), "bt94" (sticking 1, the default before; comparison), "lab_trend" (chemistry.lab_recombination_factor;
     # comparison) or "wd01" (comparison: population.wd01_capture_ratio). docs/physics/pah-photophysics/charge-balance.md
     capture_model: str = "lab_cold"

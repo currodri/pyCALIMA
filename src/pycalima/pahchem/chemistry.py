@@ -122,18 +122,23 @@ def lab_recombination_factor(nc, cap=None):
     return np.minimum(f, cap) if cap is not None else f
 
 
-#: subsets of pah_electron_recombination.csv for ``lab_sticking``. "cold": the photo-ion measurements (FlAPI, VENDAMS), whose
-#: ions are near their ground state, as interstellar PAH cations are (IR-cooled long before an electron arrives); the
-#: charge-transfer ions of FALP-MS can be internally hot (Biennier+06). "pahs": every PAH (N_C >= 10). Benzene is in neither:
-#: its recombination is dissociative, the PAHs' is not.
+#: subsets of pah_electron_recombination.csv for ``lab_sticking``. "cold": the photo-ion measurements (``ion_source`` photo:
+#: FlAPI, 0.11-0.5 eV above threshold), whose ions are near their ground state, as interstellar PAH cations are (IR-cooled
+#: long before an electron arrives); the charge-transfer ions (FALP-MS, and VENDAMS: Wiens+15 made naphthalene+ with Ar+ and
+#: Xe+, 7.7 and 4.0 eV excess) can be internally hot (Biennier+06). VENDAMS counted as cold until clean-up topic 4 (C1; the
+#: user's decision D1 of 2026-12-14). "pahs": every PAH (N_C >= 10). Benzene is in neither: its recombination is
+#: dissociative, the PAHs' is not.
 LAB_STICKING_SUBSETS = ("cold", "pahs")
 _LAB_STICKING = {}
 
 
 def lab_sticking_fit(subset="cold"):
     """(N_s, b, n) of s(N_C) = 1 - exp[-(N_C/N_s)^b], fitted to k_measured / k_BT94 at 300 K over ``subset`` in log10, each
-    point weighted by its quoted error. s rises as (N_C/N_s)^b where the data are and saturates at sticking 1 (the molecular
-    limit: a captured electron is not re-emitted); the saturation lies beyond the data (N_C <= 16), an extrapolation."""
+    point weighted by its quoted error. "cold": 4 points (azulene, acenaphthene, anthracene, pyrene; N_C 10-16) for 2
+    parameters, N_s 23.5, b 2.73 (with the VENDAMS naphthalene before clean-up topic 4: 5 points, 23.9, 2.63). s rises as
+    (N_C/N_s)^b where the data are; the saturation at sticking 1 (the molecular limit: a captured electron is not
+    re-emitted) is the functional form's, not the data's, which end at s = 0.37 (pyrene): beyond N_C 16 an extrapolation.
+    Gatchell+24's model of e- + C60+ (9.6e-6 cm^3 s^-1 at 300 K) is 0.44x this capture at C60, shown, not fitted."""
     if subset not in LAB_STICKING_SUBSETS:
         raise ValueError(f"subset must be one of {LAB_STICKING_SUBSETS}, not {subset!r}")
     if subset not in _LAB_STICKING:
@@ -145,7 +150,7 @@ def lab_sticking_fit(subset="cold"):
         t = pd.read_csv(get_external_data_path("pahchem/pah_electron_recombination.csv"), comment="#")
         t = t[t.n_c >= 10]
         if subset == "cold":
-            t = t[t.method != "FALP-MS"]
+            t = t[t.ion_source == "photo"]
         n = t.n_c.to_numpy(float)
         y = np.log10(t.k_cm3_s.to_numpy() / np.array([electron_capture(x, 1, 300.0) for x in n]))
         sig = np.log10(1.0 + t.err_frac.to_numpy())

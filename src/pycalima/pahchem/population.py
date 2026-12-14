@@ -1994,7 +1994,7 @@ CAPTURE_MAX = 1.0 / 0.82
 
 #: ``Params.capture_model``: "bt94" (sticking 1), "lab_trend" (``chemistry.lab_recombination_factor``, a power law over all nine
 #: lab points), "lab_cold" (the default since 2026-11-02) and "lab_pahs" (``chemistry.lab_sticking``, saturating at 1, fitted to
-#: the photo-ion or to every PAH point at N_C 10-16; above that an extrapolation), "wd01" (WD01's capture by a graphite sphere
+#: the photo-ion (FlAPI) or to every PAH point at N_C 10-16; above that an extrapolation), "wd01" (WD01's capture by a graphite sphere
 #: of the same carbon count over BT94's, for comparison only)
 CAPTURE_MODELS = ("bt94", "lab_trend", "lab_cold", "lab_pahs", "wd01")
 

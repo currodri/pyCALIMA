@@ -1721,7 +1721,8 @@ def test_lab_capture_slows_small_and_speeds_large_cation_recombination():
 @pytest.mark.parametrize("subset", ("cold", "pahs"))
 def test_lab_sticking_rises_with_size_saturates_at_one_and_follows_its_data(subset):
     """The saturating fit to the lab recombination data: monotone, in (0, 1], 1 for large PAHs, and within x3 of every point it
-    is fitted to (the systematic scatter of the data: the two naphthalene measurements differ by 3x)."""
+    is fitted to (the systematic scatter of the data: the two naphthalene measurements differ by 3x). "cold" takes the
+    photo-ion rows (``ion_source``, clean-up topic 4 C1), "pahs" every PAH."""
     import pandas as pd
 
     from pycalima._paths import get_external_data_path
@@ -1731,7 +1732,7 @@ def test_lab_sticking_rises_with_size_saturates_at_one_and_follows_its_data(subs
     s = chemistry.lab_sticking(n, subset)
     assert np.all((s > 0) & (s <= 1)) and np.all(np.diff(s) >= 0) and s[-1] == pytest.approx(1.0)
     t = pd.read_csv(get_external_data_path("pahchem/pah_electron_recombination.csv"), comment="#")
-    t = t[(t.n_c >= 10) & ((t.method != "FALP-MS") if subset == "cold" else True)]
+    t = t[(t.n_c >= 10) & ((t.ion_source == "photo") if subset == "cold" else True)]
     ratio = t.k_cm3_s.to_numpy() / np.array([chemistry.electron_capture(x, 1, 300.0) for x in t.n_c])
     model = chemistry.lab_sticking(t.n_c.to_numpy(float), subset)
     assert np.all(np.abs(np.log10(model / ratio)) < np.log10(3.0))
