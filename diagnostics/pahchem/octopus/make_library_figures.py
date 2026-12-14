@@ -10,7 +10,7 @@
 - ``processing_stages.png``: the steps from Octopus's spectrum to the library, for one state;
 - ``size_rule.png``: the size and charge rule of ``pycalima.pahchem.uvlib`` (from the bundled anchor table).
 
-    make_library_figures.py --lib <octopus_library>/pah_sigma_library.npz --out docs/_static/pahchem_uv
+    make_library_figures.py --lib <octopus_library>/pah_sigma_library.npz --out ~/Documents/GitHub/pyCALIMA/results/plots/pahchem/uvlib
                             [--benzene <bz_feng.dat>] [--ck-edge <gordon03_pyrene.dat>] [--lin-fig <lin23_compare.png>]
 """
 import argparse
@@ -319,7 +319,7 @@ def fig_rule(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--lib", type=Path, required=True, help="pah_sigma_library.npz from build_library.py")
-    ap.add_argument("--out", type=Path, required=True, help="figure directory, e.g. docs/_static/pahchem_uv")
+    ap.add_argument("--out", type=Path, required=True, help="figure directory (not docs/_static: the docs figures come from diagnostics/pahchem/docs_figures/02_fields_absorption.py)")
     ap.add_argument("--root", type=Path, default=B.ROOT, help="local mirror of DIaL3's pahspec/library (for the processing stages)")
     ap.add_argument("--benzene", type=Path, default=None, help="measured benzene: wavelength [nm], sigma [cm^2]")
     ap.add_argument("--ck-edge", type=Path, default=None, help="the pyrene C 1s curve used by build_library.py (for the stages)")
