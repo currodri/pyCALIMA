@@ -311,11 +311,26 @@ def test_a_shoulder_becomes_its_own_level(centre):
     assert len(photo.rf_levels_from_cross_section(E_RF, s)) == 1                 # one level per band without it
 
 
-@pytest.mark.parametrize("seed", range(5))
-def test_shoulders_leave_a_single_noisy_band_alone(seed):
+@pytest.mark.parametrize("noise", [1e-3, 1e-2])
+@pytest.mark.parametrize("seed", range(20))
+@pytest.mark.parametrize("shoulders", [False, True])
+def test_a_single_noisy_band_stays_one_level(seed, noise, shoulders):
+    """Up to 1 % noise neither a minimum nor a lobe cuts the band's top in two (RF_SHOULDER_MIN_SEP_EV)."""
     rng = np.random.default_rng(seed)
-    s = _gauss(2.0) * (1.0 + 1e-3 * rng.standard_normal(E_RF.size))
-    assert len(photo.rf_levels_from_cross_section(E_RF, s, shoulders=True)) == 1
+    s = _gauss(1.5) * (1.0 + noise * rng.standard_normal(E_RF.size))
+    (e, f), = photo.rf_levels_from_cross_section(E_RF, s, shoulders=shoulders)
+    assert e == pytest.approx(1.5, abs=0.03) and f == pytest.approx(F_GAUSS, rel=0.02)
+
+
+@pytest.mark.parametrize("left,right", [(0.2, 0.2), (0.2, 0.1), (0.1, 0.2)])
+def test_shoulders_on_both_sides_of_one_band_each_keep_their_strength(left, right):
+    """A band with a shoulder on each side: each mirror would hold the other shoulder and the two would cancel (until
+    clean-up topic 2 R2: f ~ 0 for both, one centre at 0.51 eV); each gets its own f and position."""
+    s = _gauss(1.5) + _gauss(1.05, peak=left * 1e-17) + _gauss(1.95, peak=right * 1e-17)
+    (e1, f1), (e2, f2), (e3, f3) = photo.rf_levels_from_cross_section(E_RF, s, shoulders=True)
+    assert e1 == pytest.approx(1.05, abs=0.03) and e2 == pytest.approx(1.5, abs=0.01) and e3 == pytest.approx(1.95, abs=0.03)
+    assert f1 == pytest.approx(left * F_GAUSS, rel=0.15) and f3 == pytest.approx(right * F_GAUSS, rel=0.15)
+    assert f1 + f2 + f3 == pytest.approx((1.0 + left + right) * F_GAUSS, rel=0.01)
 
 
 @pytest.mark.parametrize("nc,structure", [(24, "compact"), (24, "mixed"), (54, "mixed"), (96, "compact")])

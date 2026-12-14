@@ -145,6 +145,10 @@ def _significant_minima(s, depth=RF_MIN_DEPTH):
 #: ``rf_levels_from_cross_section(shoulders=True)``: the curvature is smoothed over this width [eV] before its lobes are
 #: looked for, and a concave lobe counts if its depth is at least RF_SHOULDER_MIN of the band's deepest
 RF_CURVATURE_SMOOTH_EV, RF_SHOULDER_MIN = 0.04, 0.02
+#: levels (bands, and shoulders in ``_shoulder_split``) closer than this [eV] are merged into one, the library's line
+#: width s0 (1 % noise can cut one band's top in two at a minimum or a lobe); a host with shoulders on both sides is a Gaussian fitted to ln sigma
+#: above RF_HOST_TOP of its peak
+RF_SHOULDER_MIN_SEP_EV, RF_HOST_TOP = 0.15, 0.8
 
 
 def _shoulder_split(E, s, a, b):
@@ -156,7 +160,11 @@ def _shoulder_split(E, s, a, b):
     - A component with sigma's maximum inside it is a peak: E_i is that maximum, its strength its segment's integral.
     - A shoulder (sigma rising into the next component) is the excess of sigma, on its side of that component's peak,
       over the component mirrored about its peak (parabola-refined): E_i the excess's centroid, its strength the
-      excess's integral; the component it leans on keeps the rest of the two segments. The strengths sum to the band's integral."""
+      excess's integral; the component it leans on keeps the rest of the two segments. With shoulders on both sides of
+      one component, each side's mirror would hold the other shoulder: there the host is the Gaussian fitted to
+      ln sigma over its top (above RF_HOST_TOP of its peak) instead.
+    - Components closer than RF_SHOULDER_MIN_SEP_EV are merged (at the stronger one's position).
+    The strengths sum to the band's integral."""
     e, y = E[a:b + 1], s[a:b + 1]
     whole = [(float(e[np.argmax(y)]), float(np.trapezoid(y, e)))]
     if y.size < 7:
@@ -186,6 +194,7 @@ def _shoulder_split(E, s, a, b):
     inside = [lo < m < hi for (lo, hi), m in zip(segs, peak)]
     strength = [float(np.trapezoid(y[lo:hi + 1], e[lo:hi + 1])) for lo, hi in segs]
     centre = [float(e[m]) for m in peak]
+    leaning = {}                                         # host component -> the shoulders leaning on it (one per side)
     for k_, ((lo, hi), m) in enumerate(zip(segs, peak)):
         if inside[k_]:
             continue
@@ -193,21 +202,55 @@ def _shoulder_split(E, s, a, b):
         if not 0 <= host < len(segs) or not inside[host]:
             centre[k_] = float(e[keep[k_]])
             continue
+        leaning.setdefault(host, []).append(k_)
+    for host, ks in leaning.items():
         ph = peak[host]
-        side = slice(segs[min(k_, host)][0], ph + 1) if host > k_ else slice(ph, segs[max(k_, host)][1] + 1)
-        es = e[side]
-        y0, y1, y2 = y[ph - 1], y[ph], y[ph + 1]       # the mirror axis: the host's peak, refined by a parabola
-        curv = y0 - 2.0 * y1 + y2                        # through 3 nodes (on the grid node it is off by up to dE/2)
-        ep = e[ph] + 0.25 * (e[ph + 1] - e[ph - 1]) * (y0 - y2) / curv if curv < 0.0 else e[ph]
-        excess = np.clip(y[side] - np.interp(2.0 * ep - es, e, y, left=0.0, right=0.0), 0.0, None)
-        tot = min(float(np.trapezoid(excess, es)), strength[k_] + strength[host])
-        if tot <= 0.0:
-            centre[k_] = float(e[keep[k_]])
-            continue
-        centre[k_] = float(np.trapezoid(excess * es, es) / np.trapezoid(excess, es))
-        strength[host] += strength[k_] - tot
-        strength[k_] = tot
-    return list(zip(centre, strength))
+        if len(ks) == 1:
+            # the host mirrored about its peak, refined by a parabola through 3 nodes (on the node: off by up to dE/2)
+            y0, y1, y2 = y[ph - 1], y[ph], y[ph + 1]
+            curv = y0 - 2.0 * y1 + y2
+            ep = e[ph] + 0.25 * (e[ph + 1] - e[ph - 1]) * (y0 - y2) / curv if curv < 0.0 else e[ph]
+            profile = lambda x, ep=ep: np.interp(2.0 * ep - x, e, y, left=0.0, right=0.0)
+        else:
+            # shoulders on both sides: each side's mirror holds the other shoulder, so the two excesses would cancel.
+            # The host is the Gaussian of ln sigma's parabola over its top (sigma >= RF_HOST_TOP of its peak)
+            lo, hi = ph, ph
+            while lo > 0 and y[lo - 1] >= RF_HOST_TOP * y[ph]:
+                lo -= 1
+            while hi < y.size - 1 and y[hi + 1] >= RF_HOST_TOP * y[ph]:
+                hi += 1
+            c2, c1, c0 = np.polyfit(e[lo:hi + 1] - e[ph], np.log(y[lo:hi + 1]), 2) if hi - lo >= 2 else (0.0, 0.0, 0.0)
+            if c2 >= 0.0:
+                for k_ in ks:
+                    centre[k_] = float(e[keep[k_]])
+                continue
+            x0 = -c1 / (2.0 * c2)
+            profile = lambda x, a=c0 - c1 ** 2 / (4.0 * c2), x0=e[ph] + x0, c2=c2: np.exp(a + c2 * (x - x0) ** 2)
+        for k_ in ks:
+            side = slice(segs[k_][0], ph + 1) if host > k_ else slice(ph, segs[k_][1] + 1)
+            es = e[side]
+            excess = np.clip(y[side] - profile(es), 0.0, None)
+            tot = min(float(np.trapezoid(excess, es)), strength[k_] + strength[host])
+            if tot <= 0.0:
+                centre[k_] = float(e[keep[k_]])
+                continue
+            centre[k_] = float(np.trapezoid(excess * es, es) / np.trapezoid(excess, es))
+            strength[host] += strength[k_] - tot
+            strength[k_] = tot
+    return _merge_close(zip(centre, strength))
+
+
+def _merge_close(parts):
+    """[(E, strength)] sorted, with parts closer than RF_SHOULDER_MIN_SEP_EV merged at the stronger one's E."""
+    merged = []
+    for c, f in sorted(parts):
+        if merged and c - merged[-1][0] < RF_SHOULDER_MIN_SEP_EV:
+            if f > merged[-1][1]:
+                merged[-1][0] = c
+            merged[-1][1] += f
+        else:
+            merged.append([c, f])
+    return [(c, f) for c, f in merged]
 
 
 def rf_levels_from_cross_section(energy_ev, sigma_cm2, e_max_ev=3.1, e_min_ev=0.5, f_min=1e-4, shoulders=False):
@@ -249,6 +292,7 @@ def rf_levels_from_cross_section(energy_ev, sigma_cm2, e_max_ev=3.1, e_min_ev=0.
         parts = [c for a, b in bands for c in _shoulder_split(E, s, a, b)]
     else:
         parts = [(float(E[a:b + 1][np.argmax(s[a:b + 1])]), np.trapezoid(s[a:b + 1], E[a:b + 1])) for a, b in bands]
+    parts = _merge_close(parts)                        # noise can cut one band's top in two (clean-up topic 2, R3)
     levels = []
     for peak, integral in parts:
         f = F_PER_CM2_EV * integral

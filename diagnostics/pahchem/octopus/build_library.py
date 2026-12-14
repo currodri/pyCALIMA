@@ -272,35 +272,31 @@ def anchors(rows, rows0):
     return out, proxy
 
 
-#: the RF level table (``--rf-levels``): the cations' and dications' levels, read off each molecule's spectrum below this energy
-RF_E_TOP = 4.0
-
-
 def rf_level_table(path, label, nc, z, energy_ev, sigma_cm2):
     """Write the recurrent-fluorescence levels of every library cation and dication (Z = +1, +2), one set per molecule, for
     ``pycalima.pahchem.uvlib.rf_levels`` (clean-up topic 2, C2): ``photo.rf_levels_from_cross_section`` with ``shoulders``
-    on each molecule's own spectrum (ions are never shifted, so shipped = TD-LDA). Levels read off a molecule, not off the
+    on each molecule's whole spectrum (ions are never shifted, so shipped = TD-LDA; the function crops it itself, to
+    e_max + RF_LOOK_AHEAD_EV: until clean-up topic 2 R1 it was cut at 4.0 eV first, which hid a minimum on the last node
+    and dropped the band after it, e.g. C54H30_3835+ (3.10 eV, f = 2.2)). Levels read off a molecule, not off the
     per-carbon anchors: averaging the spectra of a size's isomers first smears bands into one another, and moves them
     (diagnostics/pahchem/check_rf_levels.py). Arrays: per molecule ``label``, ``nc``, ``compact`` (the circumcoronene family);
     per level ``level_mol`` (index into the molecules), ``level_z``, ``level_e_ev``, ``level_f``."""
     from pycalima.pahchem import photo
 
     label, nc, z = np.asarray(label), np.asarray(nc), np.asarray(z)
-    keep = energy_ev <= RF_E_TOP
     mols = sorted(set(label.tolist()), key=lambda m: (int(nc[label == m][0]), m))
     rows = []
     for im, m in enumerate(mols):
         for q in (1, 2):
             i = np.nonzero((label == m) & (z == q))[0]
             if i.size:
-                rows += [(im, q, e, f) for e, f in photo.rf_levels_from_cross_section(energy_ev[keep], sigma_cm2[i[0]][keep],
-                                                                                      shoulders=True)]
+                rows += [(im, q, e, f) for e, f in photo.rf_levels_from_cross_section(energy_ev, sigma_cm2[i[0]], shoulders=True)]
     np.savez_compressed(path, label=np.array(mols), nc=np.array([int(nc[label == m][0]) for m in mols]),
                         compact=np.array([m in COMPACT for m in mols]), level_mol=np.array([r[0] for r in rows]),
                         level_z=np.array([r[1] for r in rows]), level_e_ev=np.array([r[2] for r in rows]),
                         level_f=np.array([r[3] for r in rows]),
-                        params=np.array("rf_levels_from_cross_section(shoulders=True) of each molecule's sigma_cm2 below "
-                                        f"{RF_E_TOP} eV (build_library.py --rf-levels)"))
+                        params=np.array("rf_levels_from_cross_section(shoulders=True) of each molecule's sigma_cm2 "
+                                        "(build_library.py --rf-levels)"))
 
 
 def main():

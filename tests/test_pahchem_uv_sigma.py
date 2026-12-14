@@ -73,19 +73,29 @@ def test_malloci_molecule_takes_the_nearest_computed_charge_and_scales():
                        96 / 54 * np.interp(E, e, s, left=0.0, right=0.0))
 
 
+#: the basis keys of a synthetic C24H12 at Z = 0, +1 in a 40 000 K Kurucz field, computed at the clean-up base 9ab7788
+#: (pahchem/cleanup, before topic 2), for Params() and Params(uv_cross_section="li_draine")
+BASE_KEYS = {("default", 0): "16641d0dfa47b7698b62", ("default", 1): "0f735ac83499f5e26a5b",
+             ("li_draine", 0): "63b6ea86a81902cf9d18", ("li_draine", 1): "d00d1ba0b6fbef9603f8"}
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_li_draine_bases_keep_their_cache_keys():
     """The inputs always carry the cross section (clean-up topic 2), but the keys leave Li & Draine's out
-    (``population._key_inputs``), so the bases from before 2026-10-26 stay valid: the key of a Li & Draine input equals
-    the key of the same input without it."""
-    mol = population.Molecule("x", 24, 12, {"solo": 0, "duo": 12, "trio": 0, "quartet": 0},
-                              {0: _species()}, {0: 0}, 7.2)
-    shape = ("kurucz", 40000)
-    ld = population._basis_inputs(mol, 0, shape, 100.0, 21.5 * 8065.54, Params(uv_cross_section="li_draine"))
-    new = population._basis_inputs(mol, 0, shape, 100.0, 21.5 * 8065.54, Params())
-    assert ld["uv_cross_section"] == "li_draine" and new["uv_cross_section"].startswith("octopus_library@")
-    bare = {k: v for k, v in ld.items() if k != "uv_cross_section"}
-    assert population._basis_key(ld) == population._basis_key(bare)
-    assert population._basis_key(ld) != population._basis_key(new)
+    (``population._key_inputs``), so the bases from before 2026-10-26 stay valid; the default's keys are those of the
+    base too. Pinned against the hex keys computed at 9ab7788."""
+    sp = {z: _species(z) for z in (0, 1)}
+    mol = population.Molecule("x", 24, 12, {"solo": 0, "duo": 12, "trio": 0, "quartet": 0}, sp, {0: 0, 1: 0}, 7.2,
+                              ionisation_ev={0: 7.2, 1: 11.0})
+    for name, p in (("default", Params()), ("li_draine", Params(uv_cross_section="li_draine"))):
+        for z in (0, 1):
+            inp = population._basis_inputs(mol, z, ("kurucz", 40000), 100.0, 21.5 * 8065.54, p)
+            assert population._basis_key(inp) == BASE_KEYS[(name, z)], (name, z)
+
+
+def test_li_draine_params_warn():
+    with pytest.warns(DeprecationWarning):
+        Params(uv_cross_section="li_draine")
 
 
 def test_the_builders_require_the_cross_section():
@@ -100,9 +110,9 @@ def test_the_builders_require_the_cross_section():
         population.build_state_basis(**inp)
 
 
-def _species():
+def _species(z=0):
     from pycalima.pahchem.molecule import PAHSpecies
 
     # a synthetic C24H12 mode set (3N - 6 = 102): 12 CH stretches, 12 CH in-plane, 12 out-of-plane, 66 skeletal
     f = np.concatenate([np.full(12, 3050.0), np.full(12, 1150.0), np.full(12, 850.0), np.geomspace(60.0, 1600.0, 66)])
-    return PAHSpecies(24, 12, 0, f, np.full(f.size, 1.0), "test")
+    return PAHSpecies(24, 12, z, f, np.full(f.size, 1.0), "test")
