@@ -270,7 +270,10 @@ def test_jump_steps_to_non_live_slots_below_the_top_carry_no_rate():
 def test_knockout_ladders_of_check_charge_ladder_euv_solve_at_every_psi():
     """C11 (c02c): ``Params(double_ionisation="knockout")``, the five molecules of ``check_charge_ladder_euv`` (C150H30 and
     C216H36 routed), Kurucz 40 kK cut at 13.6 eV and at 100 eV, psi 1e2-1e6: every psi solves (an IndexError before
-    clean-up topic 4 A2), and the solve agrees with the dense null-space solve to 1e-6."""
+    clean-up topic 4 A2), every live state of the solve balances its in- and out-flux to 1e-12, and the solve agrees
+    with the dense null-space solve to 1e-6 where f > 1e-6. Below that the dense solve's round-off leads: at 100 eV its
+    null vector balances the states only to ~1e-7 (G-C11 run: up to 8.7e-6 apart at f ~ 1e-10, where the chain balances
+    them to 5e-15)."""
     names = ("C24H12 (18)", "C54H18 (37)", "C96H24 (108)", "C150H30 (612)", "C216H36 (615)")
     pop = P.Population(P.shift_thresholds(_raw(names), P.CALIBRATED_SHIFTS), WINDOWS,
                        params=Params(double_ionisation="knockout"))
@@ -281,13 +284,14 @@ def test_knockout_ladders_of_check_charge_ladder_euv_solve_at_every_psi():
             env = Environment("euv", 1e4, 1e-3 * ne, ne, 1e4, 40000, field_e_max_ev=e_max, ions=(("H+", ne),))
             f = pop.charge_matrix(env)
             assert np.all(np.isfinite(f)) and np.all(f >= 0.0)
-            worst, rows = _dense_agreement_redirected(pop, env, f)
-            assert worst <= 1e-6 and rows <= 1e-12, (e_max, psi, worst)
+            worst, rows, balance = _dense_agreement_redirected(pop, env, f)
+            assert worst <= 1e-6 and rows <= 1e-12 and balance <= 1e-12, (e_max, psi, worst, balance)
 
 
-def _dense_agreement_redirected(pop, env, f):
+def _dense_agreement_redirected(pop, env, f, f_min=1e-6):
     """``_dense_agreement`` with the protons of ``Params.fission`` and the redirect of the steps past a routed top
-    (``_routed``: the H-bearing share 1 - f(N_H = 0) of them lands on the top), at the converged f."""
+    (``_routed``: the H-bearing share 1 - f(N_H = 0) of them lands on the top), at the converged f, over f > ``f_min``;
+    and the solve's worst state balance |(f Q)_a| / (in + out flux of a) over f > 1e-10."""
     live = pop._live(P.field_shape(env))
     up = pop._single_up(env)
     down, p0 = pop._proton_down(env, f, with_p0=True)
@@ -298,7 +302,7 @@ def _dense_agreement_redirected(pop, env, f):
         top = np.array([max(m.charges) - pop.zmin for m in pop.library])
         steps = P._redirect_steps(steps, live, top, np.where(routed, 1.0 - p0, 0.0))
     steps = [up] if steps is None else steps
-    worst, rows = 0.0, 0.0
+    worst, rows, balance = 0.0, 0.0, 0.0
     for s in range(len(pop.library)):
         idx = np.nonzero(live[s])[0]
         n = idx.size
@@ -314,9 +318,13 @@ def _dense_agreement_redirected(pop, env, f):
         rows = max(rows, float(np.abs(Q.sum(axis=1)).max() / np.abs(Q).max()))
         v = null_space(Q.T)[:, 0]
         v = v / v.sum()
-        m = f[s, idx] > 1e-10
-        worst = max(worst, float(np.max(np.abs(f[s, idx][m] - v[m]) / f[s, idx][m])))
-    return worst, rows
+        fs = f[s, idx]
+        m = fs > f_min
+        worst = max(worst, float(np.max(np.abs(fs[m] - v[m]) / fs[m])))
+        flux = np.abs(Q) * fs[:, None]
+        on = fs > 1e-10
+        balance = max(balance, float(np.max((np.abs(fs @ Q) / (flux.sum(axis=0) + flux.sum(axis=1)))[on])))
+    return worst, rows, balance
 
 
 # -- clear errors in place of silent failures (A3, A4) ----------------------------------------------------------------
