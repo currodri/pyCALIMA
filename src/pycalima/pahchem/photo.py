@@ -16,7 +16,10 @@ Cross sections [cm^2] on an energy grid in eV:
 - ``sigma_li_draine``: Li & Draine (2001), neutral tables for Z <= 0 and
   ionised tables for Z > 0, at the LD01 radius a = 10 A (N_C/468)^(1/3). The
   legacy PAH_photophysics code used the disc radius 0.9 sqrt(N_C) A, which
-  overestimates sigma by 1.7-3.3x for C24-C96.
+  overestimates sigma by 1.7-3.3x for C24-C96. The anion takes the neutral
+  table here, while LD01 (section 2.3) take the anion to resemble the cation
+  and their phi_ion is the probability of any non-zero charge, and
+  ``sigma_amespahdb`` treats every Z != 0 as an ion (open, clean-up topic 2).
 - ``sigma_malloci_coronene``: Malloci et al. (2007) TD-DFT for C24H12 at
   Z = 0, +1, from the fetched ``malloci2007-spectra`` (the served anion file is a C54H18- spectrum,
   ``malloci2007.INCONSISTENT``).
@@ -31,6 +34,8 @@ Cross sections [cm^2] on an energy grid in eV:
     (results/pahchem/uv_sigma_2026-10-26).
   - At 5-13.6 eV the average absorbs 0.69-0.87x Li & Draine's photons; at 17 eV it is 0.66x.
   - Z = +3, which Malloci did not compute, takes the dication average.
+  - The hard switches at 5 and 30 eV (+37-54 % at 5 eV, -31 % at 30 eV for C54) are part of the strategy as extended
+    here: a legacy option (clean-up topic 2, F6).
 
 - ``octopus_library``: our own Octopus TD-DFT library, 0.02 eV to 10 keV (``uvlib``, from its bundled anchor file),
   pahchem's default since 2026-11-01 (``octopus_library@<hash>`` in cache keys, ``uv_model_key``).
@@ -110,31 +115,188 @@ def sigma_li_draine(nc, charge, energy_ev) -> np.ndarray:
     return _SIGMA_CACHE[key].copy()
 
 
-def rf_levels_from_cross_section(energy_ev, sigma_cm2, e_max_ev=3.1, e_min_ev=0.5, f_min=1e-4):
+#: f per unit integrated cross section, m_e c / (pi e^2) per (cm^2 eV) [1 / (cm^2 eV)]
+F_PER_CM2_EV = 9.1093837e-28 * 2.99792458e10 / (np.pi * 4.80320471e-10**2) / 4.135667696e-15
+#: ``rf_levels_from_cross_section``: a minimum splits two bands only if it lies this far (relative) below the lower of
+#: their peaks, so that noise and ripples on a band do not cut it into pieces
+RF_MIN_DEPTH = 3e-3
+#: a band with no minimum after it ends where sigma has fallen to this fraction of its peak
+RF_TAIL = 1e-3
+#: how far above ``e_max_ev`` the minima (and band ends) are looked for [eV]
+RF_LOOK_AHEAD_EV = 1.0
+
+
+def _significant_minima(s, depth=RF_MIN_DEPTH):
+    """Indices of the local minima of ``s`` that split it into bands: interior minima whose value lies at least ``depth``
+    (relative) below the lower of the two peaks they separate; the shallowest is removed first, until all remain."""
+    m = [i for i in range(1, s.size - 1) if s[i] <= s[i - 1] and s[i] < s[i + 1]]
+    while m:
+        edges = [0] + m + [s.size - 1]
+        peaks = [float(np.max(s[edges[k]:edges[k + 1] + 1])) for k in range(len(edges) - 1)]
+        rel = [1.0 - s[i] / min(peaks[k], peaks[k + 1]) if min(peaks[k], peaks[k + 1]) > 0 else 1.0
+               for k, i in enumerate(m)]
+        k = int(np.argmin(rel))
+        if rel[k] >= depth:
+            break
+        del m[k]
+    return m
+
+
+#: ``rf_levels_from_cross_section(shoulders=True)``: the curvature is smoothed over this width [eV] before its lobes are
+#: looked for, and a concave lobe counts if its depth is at least RF_SHOULDER_MIN of the band's deepest
+RF_CURVATURE_SMOOTH_EV, RF_SHOULDER_MIN = 0.04, 0.02
+#: levels (bands, and shoulders in ``_shoulder_split``) closer than this [eV] are merged into one, the library's line
+#: width s0 (1 % noise can cut one band's top in two at a minimum or a lobe); a host with shoulders on both sides is a Gaussian fitted to ln sigma
+#: above RF_HOST_TOP of its peak
+RF_SHOULDER_MIN_SEP_EV, RF_HOST_TOP = 0.15, 0.8
+
+
+def _shoulder_split(E, s, a, b):
+    """[(E_i, int sigma_i dE)]: the band s[a:b+1] split into its components. Each concave lobe of sigma (a local minimum
+    of the smoothed d2 sigma / dE2 below zero, at least RF_SHOULDER_MIN as deep as the band's deepest) is one component;
+    consecutive components are separated at the most convex point between them, where the curvature must turn positive
+    (a shoulder, not a flat top).
+
+    - A component with sigma's maximum inside it is a peak: E_i is that maximum, its strength its segment's integral.
+    - A shoulder (sigma rising into the next component) is the excess of sigma, on its side of that component's peak,
+      over the component mirrored about its peak (parabola-refined): E_i the excess's centroid, its strength the
+      excess's integral; the component it leans on keeps the rest of the two segments. With shoulders on both sides of
+      one component, each side's mirror would hold the other shoulder: there the host is the Gaussian fitted to
+      ln sigma over its top (above RF_HOST_TOP of its peak) instead.
+    - Components closer than RF_SHOULDER_MIN_SEP_EV are merged (at the stronger one's position).
+    The strengths sum to the band's integral."""
+    e, y = E[a:b + 1], s[a:b + 1]
+    whole = [(float(e[np.argmax(y)]), float(np.trapezoid(y, e)))]
+    if y.size < 7:
+        return whole
+    d2 = np.gradient(np.gradient(y, e), e)
+    w = RF_CURVATURE_SMOOTH_EV / float(np.median(np.diff(e)))
+    if w > 0.5:
+        k = np.arange(-int(np.ceil(3 * w)), int(np.ceil(3 * w)) + 1)
+        g = np.exp(-0.5 * (k / w) ** 2)
+        d2 = np.convolve(np.pad(d2, k[-1], mode="edge"), g / g.sum(), mode="valid")
+    lobes = [i for i in range(1, y.size - 1) if d2[i] < d2[i - 1] and d2[i] <= d2[i + 1] and d2[i] < 0.0]
+    deepest = -min((d2[i] for i in lobes), default=0.0)
+    lobes = [i for i in lobes if -d2[i] >= RF_SHOULDER_MIN * deepest]
+    keep, cuts = lobes[:1], []
+    for i in lobes[1:]:
+        j = keep[-1] + int(np.argmax(d2[keep[-1]:i + 1]))
+        if d2[j] > 0.0:
+            keep.append(i)
+            cuts.append(j)
+        elif d2[i] < d2[keep[-1]]:                    # the same component: keep its deeper centre
+            keep[-1] = i
+    if len(keep) <= 1:
+        return whole
+    edges = [0] + cuts + [y.size - 1]
+    segs = list(zip(edges[:-1], edges[1:]))
+    peak = [lo + int(np.argmax(y[lo:hi + 1])) for lo, hi in segs]
+    inside = [lo < m < hi for (lo, hi), m in zip(segs, peak)]
+    strength = [float(np.trapezoid(y[lo:hi + 1], e[lo:hi + 1])) for lo, hi in segs]
+    centre = [float(e[m]) for m in peak]
+    leaning = {}                                         # host component -> the shoulders leaning on it (one per side)
+    for k_, ((lo, hi), m) in enumerate(zip(segs, peak)):
+        if inside[k_]:
+            continue
+        host = k_ + 1 if m == hi else k_ - 1             # the component sigma rises into
+        if not 0 <= host < len(segs) or not inside[host]:
+            centre[k_] = float(e[keep[k_]])
+            continue
+        leaning.setdefault(host, []).append(k_)
+    for host, ks in leaning.items():
+        ph = peak[host]
+        if len(ks) == 1:
+            # the host mirrored about its peak, refined by a parabola through 3 nodes (on the node: off by up to dE/2)
+            y0, y1, y2 = y[ph - 1], y[ph], y[ph + 1]
+            curv = y0 - 2.0 * y1 + y2
+            ep = e[ph] + 0.25 * (e[ph + 1] - e[ph - 1]) * (y0 - y2) / curv if curv < 0.0 else e[ph]
+            profile = lambda x, ep=ep: np.interp(2.0 * ep - x, e, y, left=0.0, right=0.0)
+        else:
+            # shoulders on both sides: each side's mirror holds the other shoulder, so the two excesses would cancel.
+            # The host is the Gaussian of ln sigma's parabola over its top (sigma >= RF_HOST_TOP of its peak)
+            lo, hi = ph, ph
+            while lo > 0 and y[lo - 1] >= RF_HOST_TOP * y[ph]:
+                lo -= 1
+            while hi < y.size - 1 and y[hi + 1] >= RF_HOST_TOP * y[ph]:
+                hi += 1
+            c2, c1, c0 = np.polyfit(e[lo:hi + 1] - e[ph], np.log(y[lo:hi + 1]), 2) if hi - lo >= 2 else (0.0, 0.0, 0.0)
+            if c2 >= 0.0:
+                for k_ in ks:
+                    centre[k_] = float(e[keep[k_]])
+                continue
+            x0 = -c1 / (2.0 * c2)
+            profile = lambda x, a=c0 - c1 ** 2 / (4.0 * c2), x0=e[ph] + x0, c2=c2: np.exp(a + c2 * (x - x0) ** 2)
+        for k_ in ks:
+            side = slice(segs[k_][0], ph + 1) if host > k_ else slice(ph, segs[k_][1] + 1)
+            es = e[side]
+            excess = np.clip(y[side] - profile(es), 0.0, None)
+            tot = min(float(np.trapezoid(excess, es)), strength[k_] + strength[host])
+            if tot <= 0.0:
+                centre[k_] = float(e[keep[k_]])
+                continue
+            centre[k_] = float(np.trapezoid(excess * es, es) / np.trapezoid(excess, es))
+            strength[host] += strength[k_] - tot
+            strength[k_] = tot
+    return _merge_close(zip(centre, strength))
+
+
+def _merge_close(parts):
+    """[(E, strength)] sorted, with parts closer than RF_SHOULDER_MIN_SEP_EV merged at the stronger one's E."""
+    merged = []
+    for c, f in sorted(parts):
+        if merged and c - merged[-1][0] < RF_SHOULDER_MIN_SEP_EV:
+            if f > merged[-1][1]:
+                merged[-1][0] = c
+            merged[-1][1] += f
+        else:
+            merged.append([c, f])
+    return [(c, f) for c, f in merged]
+
+
+def rf_levels_from_cross_section(energy_ev, sigma_cm2, e_max_ev=3.1, e_min_ev=0.5, f_min=1e-4, shoulders=False):
     """Recurrent-fluorescence levels [(E_peak [eV], f)] read off an absorption cross section.
 
-    Each band between two successive minima of sigma below ``e_max_ev`` becomes
-    one level, at its peak, with f = (m_e c / pi e^2) int sigma dnu. A band cut
-    by ``e_max_ev`` is dropped, and so are bands with f < ``f_min`` or a peak
-    below ``e_min_ev``. Below 0.5 eV (4000 cm^-1) an electronic state sits among
-    the fundamental vibrations, where a broadened TD-DFT spectrum is not
-    reliable. Taking one level per band keeps the line broadening from moving
-    strength to low E_n, where rho(E - E_n)/rho(E) makes RF most sensitive.
-    A weak low-lying band still matters: in coronene+ the 0.6 eV band
+    Each band of sigma becomes one level, at its peak, with f = (m_e c / pi e^2) int sigma dnu. Bands run between
+    successive minima of sigma, looked for up to ``e_max_ev`` + RF_LOOK_AHEAD_EV; a minimum counts only if it lies
+    RF_MIN_DEPTH below the lower of the two peaks it separates (noise and ripples do not split a band). A band with no
+    minimum after it ends where sigma has fallen below RF_TAIL of its peak (and is dropped if it does not within the
+    range). Bands whose peak lies outside [``e_min_ev``, ``e_max_ev``] are dropped, and so are those with f < ``f_min``.
+    Below 0.5 eV (4000 cm^-1) an electronic state sits among the fundamental vibrations, where a broadened TD-DFT
+    spectrum is not reliable. Taking one level per band keeps the line broadening from moving strength to low E_n,
+    where rho(E - E_n)/rho(E) makes RF most sensitive. A weak low-lying band still matters: in coronene+ the 0.6 eV band
     (f = 5e-4) carries most of the RF power at low internal energy.
+
+    Until clean-up topic 2 (2026-12-13, F1) the minima were looked for below ``e_max_ev`` only and the last band was
+    always dropped as "cut", even when it had decayed: a single clean band gave no level, the same band with 1e-3 noise
+    gave one, and levels came and went with N_C (compact C24+ lost its 2.86 eV band, f = 0.047, whose minimum lies at
+    3.12 eV). Malloci's C24H12+ and C54H18+ levels (BaselineModel) are unchanged by the fix.
+
+    ``shoulders`` (clean-up topic 2, C1b): split each band further into its components, one per concave lobe of sigma
+    (``_shoulder_split``), so that a shoulder on a stronger band is its own level (the measured coronene+ D1, 1.31 eV,
+    sits as a shoulder on the 1.7 eV band in Malloci's spectrum and in the library's); splitting at minima alone books
+    its strength at the stronger band's peak.
     """
     E = np.asarray(energy_ev, dtype=float)
     s = np.clip(np.asarray(sigma_cm2, dtype=float), 0.0, None)
-    keep = E <= e_max_ev
+    keep = E <= e_max_ev + RF_LOOK_AHEAD_EV
     E, s = E[keep], s[keep]
-    minima = [0] + [i for i in range(1, E.size - 1) if s[i] <= s[i - 1] and s[i] < s[i + 1]]
-    f_per = 9.1093837e-28 * 2.99792458e10 / (np.pi * 4.80320471e-10**2) / 4.135667696e-15   # per cm^2 eV
+    minima = [0] + _significant_minima(s)
+    bands = list(zip(minima[:-1], minima[1:]))
+    last = minima[-1]
+    if last < E.size - 1:                              # the band after the last minimum: to where it has decayed
+        pk = last + int(np.argmax(s[last:]))
+        tail = np.nonzero(s[pk:] < RF_TAIL * s[pk])[0]
+        if tail.size:
+            bands.append((last, pk + int(tail[0])))
+    if shoulders:
+        parts = [c for a, b in bands for c in _shoulder_split(E, s, a, b)]
+    else:
+        parts = [(float(E[a:b + 1][np.argmax(s[a:b + 1])]), np.trapezoid(s[a:b + 1], E[a:b + 1])) for a, b in bands]
+    parts = _merge_close(parts)                        # noise can cut one band's top in two (clean-up topic 2, R3)
     levels = []
-    for a, b in zip(minima[:-1], minima[1:]):
-        seg = slice(a, b + 1)
-        f = f_per * np.trapezoid(s[seg], E[seg])
-        peak = float(E[seg][np.argmax(s[seg])])
-        if f >= f_min and peak >= e_min_ev:
+    for peak, integral in parts:
+        f = F_PER_CM2_EV * integral
+        if f >= f_min and e_min_ev <= peak <= e_max_ev:
             levels.append((peak, float(f)))
     return levels
 
@@ -157,14 +319,19 @@ def rf_levels(nc, charge, source="malloci07", name=None, structure="mixed"):
 
     - "malloci07": the Malloci+07 spectrum ``name`` (``malloci_rf_levels``; ``baseline.RF_SPECTRA`` names them for
       BaselineModel's parents), none without a name: no population molecule has one;
-    - "uvlib": the Octopus TD-DFT library's cross section N_C ``uvlib.per_carbon`` of that size and charge
-      (``structure`` "mixed" or "compact", as ``Params.uv_cross_section``), cations only (Z >= +1; Z >= +3 takes the
-      dication's spectrum). Its levels are not those of Malloci+07 within x2 (diagnostics/pahchem/check_rf_levels.py,
-      2026-12-13: k_RF of C24H12+ x2.5-5 "mixed" and x0.003-0.3 "compact", of C54H18+ x17-210 "mixed", x0.95-1.05
-      "compact", at 4-10 eV), so it is opt-in;
+    - "uvlib": the levels of the Octopus TD-DFT library's molecules of that size (``uvlib.rf_levels``; ``structure``
+      "mixed" or "compact", as ``Params.uv_cross_section``), cations only (Z >= +1; Z >= +3 takes the dication's). Until
+      clean-up topic 2 (C2) they were read off the per-carbon anchor spectrum ``uvlib.per_carbon``. It is opt-in: the
+      gate for making it the default (G-RF, 2026-12-13, results/pahchem/cleanup_2026-12/02-fields-absorption) failed.
+      On the PAHdb v4.00 modes at 4-10 eV, compact C54H18+ k_RF is x0.95-1.05 Malloci's, but compact C24H12+ is
+      x0.008-0.76 (no level near Malloci's 0.6 eV band; x2.2-32 with the levels >= 1 eV only). The lowest levels sit
+      where coronene+ and ovalene+ are measured (1.30, 1.26 eV), and tetracene+ / anthracene+ ("mixed") are x0.50-0.93
+      and x0.15-0.25 the measured rates. But k_RF steps by up to x7 between neighbouring N_C where RF is >= 1 % of the
+      IR rate: a size's weakest-bound level, below 1 eV in some isomers, dominates while its weight is small;
     - "none": no levels.
 
-    Each level is one band of the spectrum at 0.5-3.1 eV (``rf_levels_from_cross_section``).
+    "malloci07" takes one level per band of the spectrum at 0.5-3.1 eV (``rf_levels_from_cross_section``); the
+    library's molecules also split the shoulders of their broadened bands into levels (``shoulders=True``).
     """
     if source not in RF_LEVEL_SOURCES:
         raise ValueError(f"rf_levels must be one of {RF_LEVEL_SOURCES}, not {source!r}")
@@ -175,9 +342,7 @@ def rf_levels(nc, charge, source="malloci07", name=None, structure="mixed"):
     else:
         from pycalima.pahchem import uvlib
 
-        e = uvlib.library()["energy_ev"]
-        e = e[e <= 4.0]
-        levels = rf_levels_from_cross_section(e, nc * uvlib.per_carbon(nc, int(charge), e, structure=structure))
+        levels = uvlib.rf_levels(nc, int(charge), structure)
     return tuple((float(e) * _CM_PER_EV, float(f)) for e, f in levels)
 
 
@@ -196,6 +361,13 @@ def sigma_amespahdb(nc, charge, energy_ev) -> np.ndarray:
     bands of Mattioda et al. (2005). It is the cross section Maragkoudakis+20
     state ("Draine & Li 2007 and Mattioda 2005"). As in the suite, it is not
     multiplied by N_C: N_C enters only through the cutoff.
+
+    - The ion continuum is Mattioda+05 eq. 6, 1.5e-19 10^-lambda (stated for
+      0.78-2.4 um), times Draine & Li (2007)'s exp(-0.1 x^2) taper, which is not
+      in Mattioda.
+    - The ions' sigma goes below zero at 0.642-0.651 eV (-8e-23 cm^2, the
+      negative 1.90 um Gaussian), as in the suite and in Maragkoudakis+20;
+      not clipped, being a reproduction (clean-up topic 2, F10).
     """
     wave = HC_EV_UM / np.asarray(energy_ev, dtype=float)               # um
     A = np.array([7.97e-17, 1.23e-17, 20e-21, 14e-21, 80e-24, 84e-24, 46e-24, -322e-24])
@@ -229,7 +401,8 @@ MALLOCI_AVERAGE_MOLECULES = ("ovalene", "tetrabenzocoronene", "circumbiphenyl", 
                              "hexabenzocoronene", "dicoronylene", "circumcoronene", "circumovalene")
 #: where the Malloci average is used [eV]; Li & Draine outside (module docstring)
 MALLOCI_AVERAGE_RANGE_EV = (5.0, 30.0)
-#: ``octopus_library`` is ``pycalima.pahchem.uvlib``'s rule (docs/physics/pahchem-uv-absorption.md section 4e) with the neutrals' 0.4 eV shift and
+#: ``octopus_library`` is ``pycalima.pahchem.uvlib``'s rule (docs/physics/pah-photophysics/absorption.md) with the neutrals' 0.4 eV shift
+#: (calibrated to measured band positions: mean -0.03 eV, RMS 0.18 eV on 7 bands in pyrene, ovalene and HBC; TD-LDA -0.43 / 0.46 eV) and
 #: the mean over isomers; the suffixes ``_tdlda`` (TD-LDA's positions) and ``_compact`` (the circumcoronene family alone) select the others
 UV_CROSS_SECTIONS = ("malloci_average", "li_draine", "octopus_library", "octopus_library_tdlda", "octopus_library_compact",
                      "octopus_library_tdlda_compact")

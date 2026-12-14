@@ -82,10 +82,10 @@ the molecules' abundances are fitted. In outline:
   skeleton) carries them, and the power they radiate is
   ``StateBasis.rf_power``. The default, "malloci07", names BaselineModel's
   parents only: population molecules get no Malloci levels, so population
-  RF is off at the default, pending clean-up topic 2 (photoabsorption), which
-  settles the low-lying levels. "uvlib" (the Octopus library's cations) is
-  opt-in: its levels failed the comparison with Malloci+07
-  (diagnostics/pahchem/check_rf_levels.py, 2026-12-13). With
+  RF is off at the default. "uvlib" (the Octopus library molecules' own
+  cation levels, ``uvlib.rf_levels``, since clean-up topic 2 C2) is opt-in:
+  it failed the gate for the default (G-RF, 2026-12-13; ``photo.rf_levels``
+  has the numbers). With
   ``dehydrogenated_emission`` (the default since 2026-10-25) N_H0-1 ...
   N_H0-3 emit too, on their stripped
   modes, in the chain's proportions (``emission_weights``); the share below
@@ -210,18 +210,23 @@ def _euv_grid(e_max_ev=500.0, n=161):
 
 
 _D_STEP = (E_PH_FUV[-1] - E_PH_FUV[0]) / (E_PH_FUV.size - 1)
-#: lowest photon energy of the population [eV]: the RTZ 1-5.6 eV group's edge; below 5 eV photons detach anions
-#: (EA ~0.5-2.5 eV) and heat the cations, which absorb in the visible
-E_PH_MIN_EV = 1.0
-#: photon-energy grid of the population [eV]: 1-5 eV in the baseline's 0.025 eV steps with a node 1e-6 eV below
+#: lowest photon energy of the population [eV]: below 5 eV photons detach anions (EA ~0.5-2.5 eV) and heat the cations,
+#: which absorb in the near IR. 0.5 eV since clean-up topic 2 (E2, the user's decision, 2026-12-13): with 1 eV (the RTZ
+#: 1-5.6 eV group's edge, before) Draine + old stars put up to 9.5 % of a mixed C54 ion's absorbed energy and ~19 % of
+#: coronene-'s prompt detachment below the grid (diagnostics/pahchem/check_sub1ev.py). The ions' bands there are
+#: TD-LDA's, which no measurement checks below ~0.5 eV, and the RF levels stop at 0.5 eV too
+E_PH_MIN_EV = 0.5
+#: photon-energy grid of the population [eV]: 0.5-5 eV in the baseline's 0.025 eV steps with a node 1e-6 eV below
 #: 5 eV (fields cut at 5 eV then fall to zero at once), the baseline's 5-13.6 eV grid, then log-spaced to 500 eV
 E_PH_VIS = np.concatenate([E_PH_FUV[0] + _D_STEP * np.arange(-round(float(E_PH_FUV[0] - E_PH_MIN_EV) / _D_STEP), 0),
                            [E_PH_FUV[0] - 1e-6]])
 E_PH = np.concatenate([E_PH_VIS, E_PH_FUV, _euv_grid()])
+# Above E_PH's 500 eV top the non-1s absorption is counted nowhere: 2.5-3.6 % of sigma there, <= 0.5 % of the 1s photons
+# of an alpha = 1.2 power law (clean-up topic 2, F9); the C 1s part goes to 10 keV with ``Params.kshell`` "auger".
 #: energy-deposit grid of the cascades [eV]. Non-ionising absorptions deposit E (always < Y_UNITY_EV); ionisations
 #: deposit the ion's internal energy (``photo.photoelectron_energy``) if ``Params.ionising_photons_heat`` (in the absorbing
 #: state; ``Params.ionisation_heating`` puts it in the product, ``ionisation_deposits``). It holds
-#: every 1-13.6 eV photon node (so cut fields integrate exactly as before), steps of the same 0.025 eV from 0.1 to
+#: every 0.5-13.6 eV photon node (so cut fields integrate exactly as before), steps of the same 0.025 eV from 0.1 to
 #: 21 eV, and nodes 1e-6 eV outside 5 and 13.6 eV for sharp edges; the lowest 0.1 eV (a fraction of a cascade
 #: bin) is left out.
 E_DEP = np.unique(np.concatenate([E_PH_FUV[0] + _D_STEP * np.arange(-int(round((E_PH_FUV[0] - 0.1) / _D_STEP)),
@@ -1163,12 +1168,18 @@ def kshell_applies(params, shape):
     return params.kshell == "auger" and _unit_field(shape).energy_ev.max() >= K_GRID[0]
 
 
-def absorption_sigma(nc, z, energy_ev, uv_cross_section="li_draine", sigma_scale=1.0, detach_ea=None):
+def absorption_sigma(nc, z, energy_ev, uv_cross_section, sigma_scale=1.0, detach_ea=None):
     """The absorption cross section [cm^2] of charge z on ``energy_ev``: ``photo.sigma_uv`` times ``sigma_scale``, and for an
     anion whose EA ``detach_ea`` is given (``_detach_ea``) at least the WD01 photodetachment cross section (eq. 20) that
     ``statistical_detachment`` takes as its prompt share, which is part of the absorption. Before 2026-11-06 the share was
     clipped at 1 where it lay above (pahchem audit m8: C24H12- up to 2.9x at 1.5-2.4 eV with the Octopus library, 61x with
-    Li & Draine; none from N_C 96)."""
+    Li & Draine; none from N_C 96).
+
+    ``uv_cross_section`` is required (``Params.uv_cross_section``), here and in the basis and table builders that call
+    this: until clean-up topic 2 (2026-12-13) they defaulted to "li_draine", not ``Params``' default, and a caller that
+    left it out (diagnostics/pahchem/check_plateau_carriers.py) ran on Li & Draine silently."""
+    if uv_cross_section is None:
+        raise TypeError("uv_cross_section is required (Params.uv_cross_section)")
     sigma = photo.sigma_uv(nc, z, energy_ev, uv_cross_section) * sigma_scale
     if detach_ea is None:
         return sigma
@@ -1580,7 +1591,7 @@ def transfer_cooling(mol, z, env, params=Params()):
 
 def env_field(env):
     """The radiation field of a ``baseline.Environment`` as the population sees it: G0 times ``_unit_field`` of its
-    ``field_shape`` (with the 1 eV start and the unscaled old stars of a Draine cell)."""
+    ``field_shape`` (with the E_PH_MIN_EV start and the unscaled old stars of a Draine cell)."""
     f1 = _unit_field(field_shape(env))
     return fields.RadiationField(f1.energy_ev, env.g0 * f1.photon_flux, f1.name,
                                  tuple((f, env.g0 * w) for f, w in f1.parts))
@@ -1648,7 +1659,8 @@ def _unit_field(shape):
     - ("kurucz", T_eff[, e_max_ev[, e_min_ev]]): the star's whole spectrum from ``E_PH_MIN_EV`` (or e_min_ev);
     - ("draine",): Draine's (1978) far-UV fit from 5 eV, nothing below;
     - ("draine", r[, e_min_ev]): the same plus r x the solar-circle old-star light below 5 eV (``fields.old_stars_flux``),
-      r = ``Environment.optical_isrf`` / G0, so that G0 times this field leaves the old stars unscaled;
+      r = ``Environment.optical_isrf`` / G0, so that G0 times this field leaves the old stars unscaled; r = 0 with
+      e_min_ev > 5 eV is the fit cut at e_min_ev (``field_shape``);
     - ("cr_uv", source, x_h2, signature): the cosmic-ray-induced field at zeta(H2) = ``cr_uv.ZETA_REF`` (``cr_uv.field``
       on E_PH), so that "G0" is zeta(H2) / 1e-16, RTZ's scale factor; ``cr_uv.signature`` keys the cached bases;
     - ("sum", ((shape, w), ...)): sum_i w_i x the unit field of shape i (``Environment.field_sum``), zero between the
@@ -1686,12 +1698,30 @@ def _unit_field(shape):
     return fields.draine1978(g0=1.0, e_min=e_min, old_stars=shape[1])
 
 
+_DARK_OLD_STARS_WARNED = []
+
+
+def _warn_dark_old_stars():
+    """Warn once per process that a G0 = 0 Draine cell drops its old-star light (``field_shape``)."""
+    if not _DARK_OLD_STARS_WARNED:
+        import warnings
+
+        _DARK_OLD_STARS_WARNED.append(True)
+        warnings.warn("a G0 = 0 Draine cell: its old-star light (Environment.optical_isrf) is not represented "
+                      "(rates are G0 x the basis); the cell has cosmic rays only", stacklevel=3)
+
+
 def field_shape(env):
     """The field-shape key of a ``baseline.Environment``; the keys carry their cuts only where they differ from
     13.6 eV and ``E_PH_MIN_EV``.
 
     The Draine shape carries the old-star light per unit G0, ``optical_isrf / g0`` (none if the field starts at
     5 eV or above): one shape per G0 for such cells, within which every rate is again G0 times its basis value.
+
+    - ``field_e_min_ev`` above 5 eV cuts the Draine fit there, ("draine", 0.0, e_min); until clean-up topic 2
+      (2026-12-13) it was ignored and the 5-6 eV photons stayed (+26-28 % of C54's absorptions for a 6 eV cut).
+    - A G0 = 0 Draine cell is ("draine",) and drops its old-star light, with a warning (once per process): G0 x the
+      basis cannot hold a field that does not scale with G0. Until clean-up topic 2 it raised ZeroDivisionError.
     """
     if getattr(env, "field_cr_uv", None) is not None:
         from pycalima.pahchem import cr_uv
@@ -1704,7 +1734,15 @@ def field_shape(env):
         return ("powerlaw", float(env.field_powerlaw), float(env.field_e_max_ev), e_min)
     if env.teff_k is None:
         optical = float(getattr(env, "optical_isrf", 0.0))
-        if optical <= 0.0 or e_min >= fields.DRAINE_E_MIN_EV:
+        if e_min > fields.DRAINE_E_MIN_EV:            # a cut inside the far UV: the fit from e_min, no old stars
+            return ("draine", 0.0, e_min)
+        if optical <= 0.0 or e_min == fields.DRAINE_E_MIN_EV:
+            return ("draine",)
+        if env.g0 == 0.0:
+            # a dark cell (cosmic rays only, ``_interp_g0``): rates are G0 x the basis, so the old-star light of a
+            # G0 = 0 cell cannot be represented and is dropped (clean-up topic 2, decision D5; an old-star-only field
+            # is topic 9's)
+            _warn_dark_old_stars()
             return ("draine",)
         r = optical / env.g0
         return ("draine", r) if e_min == E_PH_MIN_EV else ("draine", r, e_min)
@@ -1854,8 +1892,8 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
                 sigma_scale=params.sigma_scale, recomb_ev=recomb, ladder=tuple(ladder),
                 h_odd=tuple(params.h_odd), h2=tuple(params.h2), threshold_ev=float(state_threshold(mol, z)), extras=tuple(extras),
                 ionising_heat=bool(params.ionising_photons_heat),
-                # the UV cross section enters the inputs (and the key) unless it is Li & Draine's, the bases before 2026-10-26
-                **({"uv_cross_section": photo.uv_model_key(params.uv_cross_section)} if params.uv_cross_section != "li_draine" else {}),
+                # the UV cross section, always (the key leaves Li & Draine's out: ``_key_inputs``)
+                uv_cross_section=photo.uv_model_key(params.uv_cross_section),
                 # the anion's absorption raised to its photodetachment (``absorption_sigma``; enters the key only then)
                 **({"detach_ea": _detach_ea(mol, z, params)} if _detach_ea(mol, z, params) is not None else {}),
                 # only then does the electron's share enter the basis (and its key)
@@ -1875,8 +1913,10 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 #: 11 (2026-11-29) band-cut fields counted once at their edges (``fields.RadiationField.flux_on``) and Kurucz fields to
 #: their e_max cut; 12 (2026-11-30) the portable keys of ``_feed``, which changed every key (the bases are unchanged);
 #: 13 (2026-12-13) recurrent-fluorescence levels in every cascade (``rf_levels``) and ``StateBasis.rf_power`` (no
-#: change without levels, and the default has none).
-BASIS_VERSION = 13
+#: change without levels, and the default has none); 14 (2026-12-13, clean-up topic 2 E2) the photon grid from 0.5 eV
+#: (E_PH_MIN_EV; E_PH feeds the basis, bare and super-H keys too, so all of them change; fields that start at or above
+#: 1 eV keep their rates).
+BASIS_VERSION = 14
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key)
 TSHARES_VERSION = 1
 #: bump when the summed fields (``_unit_field`` "sum") change, so that their stored bases, shares and bare and super-H
@@ -1886,9 +1926,22 @@ TSHARES_VERSION = 1
 SUM_FIELD_VERSION = 2
 
 
+#: bump when the old-star light (``fields.old_stars_flux``) changes, so that the bases and tables of the Draine shapes
+#: that carry it, ("draine", r[, e_min]) with r > 0, are rebuilt and no other shape's (``_shape_salt``). 1 (clean-up
+#: topic 2, 2026-12-13): MMP83's own dilution factors (``fields.MMP83_OLD_STARS``, W(4000 K) 1.00e-13, was 1.65e-13)
+OLD_STARS_VERSION = 1
+
+
+def _has_old_stars(shape):
+    return shape[0] == "draine" and len(shape) > 1 and float(shape[1]) > 0.0
+
+
 def _shape_salt(shape):
-    """What the stored bases and tables of ``shape`` key on besides its name: SUM_FIELD_VERSION for a summed field."""
-    return f"sum{SUM_FIELD_VERSION}".encode() if shape[0] == "sum" else b""
+    """What the stored bases and tables of ``shape`` key on besides its name: SUM_FIELD_VERSION for a summed field
+    (with the salts of its parts, where they have one), OLD_STARS_VERSION for a Draine shape with old-star light."""
+    if shape[0] == "sum":
+        return f"sum{SUM_FIELD_VERSION}".encode() + b"".join(_shape_salt(tuple(sh)) for sh, _ in shape[1])
+    return f"old{OLD_STARS_VERSION}".encode() if _has_old_stars(shape) else b""
 
 
 #: the resolution of the floats the cache keys hash (``_feed``): each to 2^-KEY_BITS of itself (~2e-10, ~10 significant
@@ -1930,8 +1983,19 @@ def _feed(h, v):
         h.update(repr(v.item() if isinstance(v, np.generic) else v).encode())
 
 
+def _key_inputs(inp):
+    """``inp`` as the cache keys hash it: without ``uv_cross_section`` when it is "li_draine", so that the bases and
+    tables stored before 2026-10-26 (Li & Draine, when the inputs did not carry the cross section) keep their keys.
+    Until clean-up topic 2 (2026-12-13) ``_basis_inputs`` left it out of the inputs instead and the builders defaulted
+    to "li_draine"; now the inputs always carry it and the builders require it."""
+    if inp.get("uv_cross_section") == "li_draine":
+        return {k: v for k, v in inp.items() if k != "uv_cross_section"}
+    return inp
+
+
 def _basis_key(inp):
     """Cache key of a basis: its inputs and every grid of build_state_basis (``_feed``)."""
+    inp = _key_inputs(inp)
     h = hashlib.sha1()
     h.update(f"v{BASIS_VERSION}".encode() + _shape_salt(inp["shape"]))
     for v in (E_PH, g0_nodes(inp["shape"]), E_DEP, LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
@@ -2192,7 +2256,7 @@ def _bare_rates(freqs, E, counts, pick, beta, channels):
 
 
 def bare_loss_table(freqs, einstein_a, channels, nc, z, yield_, shape, sigma_scale, threshold_ev, ionising_heat=False,
-                    electron_ev=None, uv_cross_section="li_draine", detach_ea=None):
+                    electron_ev=None, uv_cross_section=None, detach_ea=None):
     """{channel: rate [s^-1] on K_H_G0_GRID} of the bare skeleton (``freqs``, ``einstein_a``) at charge z under ``shape``:
     its ``bare_channels`` competing in its multiphoton cascade, heated as the state (its sigma, yield and deposits); the
     ceiling rises as ``_loss_tables``' does. Top-level, so it runs in worker processes."""
@@ -2230,6 +2294,7 @@ def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 
 def _bare_key(inp):
+    inp = _key_inputs(inp)
     h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + _shape_salt(inp["shape"]))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
@@ -2380,7 +2445,7 @@ def _superh_outcomes(cm, kh, kc, e0_ev, chain):
 
 
 def superh_loss_table(freqs, einstein_a, nc, z, yield_, shape, sigma_scale, threshold_ev, levels, e0_ev, ds,
-                      ionising_heat=False, electron_ev=None, uv_cross_section="li_draine", detach_ea=None, chain=False,
+                      ionising_heat=False, electron_ev=None, uv_cross_section=None, detach_ea=None, chain=False,
                       c2h2_e0=None, rf_levels=()):
     """{"H": k[j - 1, n - 1, K_H_G0_GRID], "C2H2": k[j - 1, K_H_G0_GRID]} [s^-1]: the photon-driven losses of the
     super-hydrogenated states N_H0 + j, j = 1 ... ``levels``, of charge z under ``shape``: the events that remove n of its
@@ -2443,6 +2508,7 @@ def _superh_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 
 def _superh_key(inp):
+    inp = _key_inputs(inp)
     h = hashlib.sha1(f"superh{SUPERH_VERSION}".encode() + _shape_salt(inp["shape"]))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
@@ -2476,7 +2542,7 @@ def superh_event_yields(freqs, einstein_a, levels, e0_ev, ds, e_max_ev, chain=Fa
 
 
 def _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sigma_scale, recomb_ev, threshold_ev,
-                   ionising_heat, electron_ev, uv_cross_section="li_draine", detach_ea=None, rf_levels=()):
+                   ionising_heat, electron_ev, uv_cross_section, detach_ea=None, rf_levels=()):
     """(h(e_dep), k_up, recombination power, CascadeModel, start, e_dep) of one state at G0 = 1, e_dep its
     ``deposit_grid``; the model and start are None when nothing is left to emit (every absorption ionises or
     detaches, and no recombination heats). The cascade reaches ``e_max_cm``, or 0.5 eV above the state's hardest
@@ -2510,7 +2576,7 @@ def _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sig
 
 
 def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sigma_scale, recomb_ev=0.0,
-                                threshold_ev=0.0, ionising_heat=False, electron_ev=None, uv_cross_section="li_draine",
+                                threshold_ev=0.0, ionising_heat=False, electron_ev=None, uv_cross_section=None,
                                 detach_ea=None, rf_levels=(), **_):
     """W[class, T bin]: how each mode class's IR power is spread over emission temperature (``band_conventions``)
     for the state of these ``_basis_inputs`` (N_H0; the dehydrogenated states take the same shares). The cascade
@@ -2528,7 +2594,7 @@ def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, 
 
 def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_cm, h_even, sigma_scale, recomb_ev=0.0,
                       ladder=(), h_odd=(3.16, 10.0), h2=(4.58, 40.0), threshold_ev=0.0, ionising_heat=False,
-                      electron_ev=None, uv_cross_section="li_draine", extras=(), detach_ea=None, parent_odd=False,
+                      electron_ev=None, uv_cross_section=None, extras=(), detach_ea=None, parent_odd=False,
                       rf_levels=()):
     """``StateBasis`` of one charge state (module docstring); top-level, so it runs in worker processes.
 
@@ -4085,7 +4151,7 @@ class Population:
         ``statistical_detachment`` (prompt E - EA, valence the photoelectron share above
         ``anion_valence_threshold``, delayed ~0.1 eV). The top state's EUV ionisations
         (``chain_overflow``) heat the gas too, although the chain does not follow their charge. eps is the photoelectric efficiency, Gamma over
-        the power the molecule absorbs on E_PH: all of it, 1-500 eV (1-13.6 eV for fields cut at the Lyman limit), as
+        the power the molecule absorbs on E_PH: all of it, 0.5-500 eV (0.5-13.6 eV for fields cut at the Lyman limit; from 1 eV before clean-up topic 2 E2), as
         Berné+22 and WD01 define it and as the observed I_gas / (I_PAH + I_gas) measures it (5-13.6 eV before
         2026-10-24; BT94's 6-13.6 eV convention differs).
         Recombination cooling is not subtracted here. With ``Params.hydrogen_chain = "joint"`` the sums of

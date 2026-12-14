@@ -43,10 +43,10 @@ MEASURED = {"C18H12": ("tetracene", [(7.0, 139.0), (7.4, 217.0), (8.0, 391.0), (
 
 
 def uvlib_levels(nc, z, structure="mixed"):
-    """((E_n [eV], f), ...) of the uvlib cross section of (N_C, Z)."""
-    e = uvlib.library()["energy_ev"]
-    e = e[e <= 3.3]
-    return tuple(photo.rf_levels_from_cross_section(e, nc * uvlib.per_carbon(nc, z, e, structure=structure)))
+    """((E_n [eV], f), ...) of the uvlib levels of (N_C, Z): ``photo.rf_levels`` "uvlib" (the molecules' own levels,
+    ``uvlib.rf_levels``, since clean-up topic 2 C2; before, the levels of the per-carbon anchor spectrum, read below
+    3.3 eV), none for Z < +1."""
+    return tuple((e / photo._CM_PER_EV, f) for e, f in photo.rf_levels(nc, z, "uvlib", None, structure))
 
 
 def malloci_levels(name, z):
@@ -165,7 +165,7 @@ def part_effect(out):
         mol = lib[mname] if mname in lib else next(m for k, m in lib.items() if k.startswith(mname.split()[0] + " "))
         inp = population._basis_inputs(mol, z, shape, 100.0, 21.5 * dos.CM_PER_EV, params)
         field1 = population._unit_field(shape)
-        sigma = population.absorption_sigma(mol.nc, z, population.E_PH, inp.get("uv_cross_section", "li_draine"), 1.0,
+        sigma = population.absorption_sigma(mol.nc, z, population.E_PH, inp["uv_cross_section"], 1.0,
                                             inp.get("detach_ea"))
         e_dep = population.deposit_grid(field1, sigma, inp["yield_"])
         h = population.deposit_spectrum(field1, sigma, inp["yield_"], inp["threshold_ev"], False, None, e_dep)

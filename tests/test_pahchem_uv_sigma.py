@@ -73,20 +73,51 @@ def test_malloci_molecule_takes_the_nearest_computed_charge_and_scales():
                        96 / 54 * np.interp(E, e, s, left=0.0, right=0.0))
 
 
+#: the basis keys of a synthetic C24H12 at Z = 0, +1 in a 40 000 K Kurucz field, for Params() and
+#: Params(uv_cross_section="li_draine"). Until clean-up topic 2 E2 they were those computed at the clean-up base 9ab7788
+#: (16641d0dfa47b7698b62, 0f735ac83499f5e26a5b, 63b6ea86a81902cf9d18, d00d1ba0b6fbef9603f8: topic 2's other changes
+#: kept every key); E2's photon grid from 0.5 eV (BASIS_VERSION 14, E_PH) changes all of them, these are its
+BASE_KEYS = {("default", 0): "ba32caf20931023c3231", ("default", 1): "3327a3722511029c3073",
+             ("li_draine", 0): "497bc072399256035f90", ("li_draine", 1): "6f581200ad941d8a08b6"}
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_li_draine_bases_keep_their_cache_keys():
-    """The cross section enters the basis inputs only when it is not Li & Draine's, so the earlier bases stay valid."""
+    """The inputs always carry the cross section (clean-up topic 2), but the keys leave Li & Draine's out
+    (``population._key_inputs``): a Li & Draine input keys as the same input without it, as before 2026-10-26. The keys
+    are pinned (BASE_KEYS): topic 2 changed none until E2, which changed all."""
+    sp = {z: _species(z) for z in (0, 1)}
+    mol = population.Molecule("x", 24, 12, {"solo": 0, "duo": 12, "trio": 0, "quartet": 0}, sp, {0: 0, 1: 0}, 7.2,
+                              ionisation_ev={0: 7.2, 1: 11.0})
+    for name, p in (("default", Params()), ("li_draine", Params(uv_cross_section="li_draine"))):
+        for z in (0, 1):
+            inp = population._basis_inputs(mol, z, ("kurucz", 40000), 100.0, 21.5 * 8065.54, p)
+            assert population._basis_key(inp) == BASE_KEYS[(name, z)], (name, z)
+            if name == "li_draine":
+                bare = {k: v for k, v in inp.items() if k != "uv_cross_section"}
+                assert population._basis_key(bare) == BASE_KEYS[(name, z)]
+
+
+def test_li_draine_params_warn():
+    with pytest.warns(DeprecationWarning):
+        Params(uv_cross_section="li_draine")
+
+
+def test_the_builders_require_the_cross_section():
+    """No builder defaults to Li & Draine any more (clean-up topic 2, A3): leaving the cross section out raises."""
+    with pytest.raises(TypeError):
+        population.absorption_sigma(24, 0, population.E_PH)
     mol = population.Molecule("x", 24, 12, {"solo": 0, "duo": 12, "trio": 0, "quartet": 0},
                               {0: _species()}, {0: 0}, 7.2)
-    shape = ("kurucz", 40000)
-    ld = population._basis_inputs(mol, 0, shape, 100.0, 21.5 * 8065.54, Params(uv_cross_section="li_draine"))
-    new = population._basis_inputs(mol, 0, shape, 100.0, 21.5 * 8065.54, Params())
-    assert "uv_cross_section" not in ld and new["uv_cross_section"].startswith("octopus_library@")
-    assert population._basis_key(ld) != population._basis_key(new)
+    inp = population._basis_inputs(mol, 0, ("draine",), 200.0, 16.0 * 8065.54, Params())
+    del inp["uv_cross_section"]
+    with pytest.raises(TypeError):
+        population.build_state_basis(**inp)
 
 
-def _species():
+def _species(z=0):
     from pycalima.pahchem.molecule import PAHSpecies
 
     # a synthetic C24H12 mode set (3N - 6 = 102): 12 CH stretches, 12 CH in-plane, 12 out-of-plane, 66 skeletal
     f = np.concatenate([np.full(12, 3050.0), np.full(12, 1150.0), np.full(12, 850.0), np.geomspace(60.0, 1600.0, 66)])
-    return PAHSpecies(24, 12, 0, f, np.full(f.size, 1.0), "test")
+    return PAHSpecies(24, 12, z, f, np.full(f.size, 1.0), "test")

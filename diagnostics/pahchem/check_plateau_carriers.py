@@ -39,6 +39,7 @@ from scipy.ndimage import grey_opening
 import compare_pdrs4all as C
 from pycalima import _paths
 from pycalima.pahchem import ames_suite, conditions, emission, population
+from pycalima.pahchem.baseline import Params
 from pycalima.pahchem.baseline import E_PH
 
 SHAPE = ("kurucz", 40000)
@@ -63,7 +64,8 @@ def model_fnu(freqs, strength, shift_cm=-15.0):
 
 def neutral_emitted(sp):
     return population.build_state_basis(sp.freqs_cm, sp.einstein_a, sp.nc, sp.nh, 0, np.zeros_like(E_PH), SHAPE,
-                                        100.0, 16.0 * 8065.544, (4.41, 12.0), 1.0).emitted
+                                        100.0, 16.0 * 8065.544, (4.41, 12.0), 1.0,
+                                        uv_cross_section=Params().uv_cross_section).emitted
 
 
 def pct(v):

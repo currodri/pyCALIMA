@@ -147,6 +147,7 @@ def test_cache_keys_name_the_model_and_the_anchor_file(lib):
     assert key == f"octopus_library@{uvlib.fingerprint()}" and photo.uv_model_key("octopus_library_tdlda") != key
 
 
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")      # Params(uv_cross_section="malloci_average"), deprecated
 def test_a_population_basis_runs_on_the_library(lib):
     """The model reaches the pipeline end to end: the photoionisation rate of a C54H18-sized state in a 40 000 K field with EUV comes out
     finite, positive, and different from Li & Draine's."""

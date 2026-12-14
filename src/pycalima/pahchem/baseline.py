@@ -95,9 +95,9 @@ class Params:
     # photophysics
     sigma_scale: float = 1.0
     # UV absorption (``photo.sigma_uv``): our Octopus TD-DFT library (``uvlib``; the default since 2026-11-01, with the neutrals' bands
-    # shifted up 0.4 eV, ad hoc and labelled in docs/physics/pah-photophysics/open-questions.md; "octopus_library_tdlda" keeps TD-LDA's
-    # positions), Berne+22's Malloci+07 average per C at 5-30 eV with Li & Draine outside ("malloci_average", the default from 2026-10-26),
-    # or "li_draine" everywhere (before)
+    # shifted up 0.4 eV, a calibration to measured band positions: mean -0.03 eV, RMS 0.18 eV on 7 bands in pyrene, ovalene and
+    # HBC, TD-LDA -0.43 / 0.46 eV (clean-up topic 2, D1); "octopus_library_tdlda" keeps TD-LDA's positions), Berne+22's Malloci+07 average per C at 5-30 eV with Li & Draine outside ("malloci_average", the default from 2026-10-26),
+    # or "li_draine" everywhere (before); these two are deprecated (DEPRECATED_UV_CROSS_SECTIONS)
     uv_cross_section: str = "octopus_library"
     ir_scale: float = 1.0                    # ad hoc sensitivity factor on every IR Einstein A (scaled_einstein_a); not an RF proxy
     yield_model: str = "jochims"             # or "lepage"
@@ -261,6 +261,19 @@ class Params:
     de_cm: float = 200.0
     e_max_ev: float = 45.0
 
+    def __post_init__(self):
+        if str(self.uv_cross_section).split("@")[0] in DEPRECATED_UV_CROSS_SECTIONS:
+            import warnings
+
+            warnings.warn(f"Params.uv_cross_section={self.uv_cross_section!r} is deprecated (clean-up topic 2, decision D6): "
+                          "a legacy comparison option, to be removed; the reproductions call photo.sigma_li_draine and "
+                          "photo.sigma_malloci_* directly", DeprecationWarning, stacklevel=3)
+
+
+#: ``Params.uv_cross_section`` values kept only as history comparisons (decision D6, 2026-12-13): they warn
+#: (DeprecationWarning) and go at a milestone the user picks. The functions stay for the reproductions.
+DEPRECATED_UV_CROSS_SECTIONS = ("li_draine", "malloci_average")
+
 
 @dataclass(frozen=True)
 class Environment:
@@ -272,7 +285,8 @@ class Environment:
     teff_k: int | None = 15000   # Kurucz template; None for the Draine (1978) ISRF shape
     field_e_max_ev: float = fields.LYMAN_EV   # Kurucz cut: 13.6 eV for neutral gas; higher to let EUV in (population)
     ions: tuple = ()                          # ((name, n [cm^-3]), ...) of chemistry.IONS, inputs like n_e (population)
-    field_e_min_ev: float = 1.0               # lowest photon energy the field reaches (population; 5.0: as before 2026-10-24)
+    field_e_min_ev: float = 0.5               # lowest photon energy the field reaches (population only; BaselineModel
+    #                                           integrates 5-13.6 eV; 5.0: as before 2026-10-24)
     optical_isrf: float = 1.0                 # old-star light below 5 eV, x the solar circle's, not scaled by g0 (Draine shape, population)
     field_powerlaw: float | None = None       # F_nu ~ nu^-alpha from field_e_min_ev to field_e_max_ev instead of a star (population);
     #                                           field_e_min_ev > 13.6: X-rays only, and g0 is their energy flux in Habing units
