@@ -118,7 +118,7 @@ The opt-in `yield_euv="continued"` instead lets each law run to its own end: Joc
 $T + 9.2$ eV, Wenzel et al.'s $\beta$ above 15 eV, and for the highest state Jochims et al. from its threshold. It
 is not the default for two reasons:
 
-- Wenzel et al.'s $\beta$ is measured only to 20 eV. Held constant into the X-rays it leaves 1 to 15 % of the keV
+- Wenzel et al.'s $\beta$ is measured only to 20 eV. Held constant into the X-rays it leaves 1 to 15 % of the X-ray
   absorptions of a cation of 32 to 49 carbons without ionising, so that each such absorption deposits 300 to 500 eV
   as heat: a non-ionising share with no data behind it.
 - For some library molecules the highest state's Jochims ramp starts below 13.6 eV, so that far-UV photons would
