@@ -326,3 +326,29 @@ def test_gas_rates_raise_under_the_joint_chain():
     pop = P.Population(_raw(), WINDOWS, params=Params(hydrogen_chain="joint"))
     with pytest.raises(NotImplementedError, match="joint"):
         pop.gas_rates(DIFFUSE, np.ones(len(pop.library)))
+
+
+@pytest.mark.parametrize("fission", [True, False])
+def test_charge_matrix_raises_without_electrons(fission):
+    """n_e = 0 gave NaN (plain chain) or a LinAlgError (the proton iteration; F4): it raises a ValueError."""
+    pop = _pop(Params(fission=fission))
+    with pytest.raises(ValueError, match="n_e must be > 0"):
+        pop.charge_matrix(Environment("no electrons", 1.0, 30.0, 0.0, 100.0, None))
+
+
+def test_jump_chain_solves_without_runtime_warnings():
+    """``_chain_fractions`` takes the logs of live slots only, so a jump-chain solve with non-live slots (knockout in
+    a Kurucz field cut at 13.6 eV) or every slot live (a power law to 1 keV) warns of nothing: the "invalid value in
+    subtract" of every jump-chain solve hid real NaNs (F4)."""
+    import warnings
+
+    names = ("C150H30 (612)", "C216H36 (615)")
+    knock = P.Population(_raw(names), WINDOWS, params=Params(double_ionisation="knockout", fission=False))
+    cut = Environment("euv", 1e4, 0.1, 100.0, 1e4, 40000, field_e_max_ev=13.6)
+    power = Environment("x", 10.0, 30.0, 0.1, 100.0, None, field_powerlaw=1.2, field_e_max_ev=1e3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        f = knock.charge_matrix(cut)
+        assert knock._jump_rates(cut, knock._single_up(cut)) is not None and not knock._live(P.field_shape(cut)).all()
+        g = _pop(Params(fission=False)).charge_matrix(power)
+    assert np.all(np.isfinite(f)) and np.all(np.isfinite(g))

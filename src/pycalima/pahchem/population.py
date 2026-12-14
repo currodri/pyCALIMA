@@ -698,10 +698,9 @@ def _chain_fractions(ups, down, live):
     logf = np.full((n, m), -np.inf)
     logf[np.arange(n), first] = 0.0
     for i in range(m - 1):
-        terms = [logf[:, i - mm] + lk[j - 1][:, i - mm] for j in range(1, len(ks) + 1) for mm in range(j) if i - mm >= 0]
-        new = np.logaddexp.reduce(np.stack(terms), axis=0) - l_down[:, i + 1]
-        on = live[:, i + 1] & (first < i + 1)
-        logf[on, i + 1] = new[on]
+        on = live[:, i + 1] & (first < i + 1)         # live slots only: a non-live one has down = 0 (log -inf - -inf)
+        terms = [logf[on, i - mm] + lk[j - 1][on, i - mm] for j in range(1, len(ks) + 1) for mm in range(j) if i - mm >= 0]
+        logf[on, i + 1] = np.logaddexp.reduce(np.stack(terms), axis=0) - l_down[on, i + 1]
     f = np.exp(logf - logf.max(axis=1, keepdims=True))
     return f / f.sum(axis=1, keepdims=True)
 
@@ -4076,9 +4075,13 @@ class Population:
         ``_live``). With ``Params.fission`` the protons hot ions emit are down-steps too (``_proton_down``); their rates
         depend on the hydrogenation, which depends on the charge, so the two are iterated to FISSION_TOL (raises past
         FISSION_ITER_MAX; ``_anderson``). Past an emission-limited top (``_routed``) the H-bearing share 1 - f(N_H = 0) lands
-        on the top, which also couples the two. The last CHAIN_MEMO environments are kept."""
+        on the top, which also couples the two. The last CHAIN_MEMO environments are kept. ``env.n_e`` must be > 0
+        (raises): without electrons the chain has no down-steps (the plain chain gave NaN, the proton iteration a
+        LinAlgError; clean-up topic 4, A4)."""
         if env in self._charges:
             return self._charges[env]
+        if not env.n_e > 0.0:
+            raise ValueError(f"n_e must be > 0: {env.n_e!r} (an environment without electrons has no steady charge)")
         if self._joint_on():                                 # the marginal of the joint (Z, N_H) chain
             f = np.zeros((len(self.library), len(self.zs)))
             for s, (lo, F, *_) in enumerate(self._joint_distributions(env)):
