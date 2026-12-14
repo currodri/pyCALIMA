@@ -548,12 +548,37 @@ def yield_coulomb_window(energy_ev, ip_ev, depth_ev, u_c=ESCAPE_DEPTH) -> np.nda
 
 
 #: ``double_fraction``: P2 = DOUBLE_MAX x^2 / (x^2 + DOUBLE_HALF_EV^2), x = E - IP(Z) - IP(Z+1) [eV], the knock-out rise
-#: near threshold (exponent ~2, Hartman+13 Table I). One curve through coronene (Hartman+13 Fig. 8, parent ions: a lower
-#: limit, the dications fragment before detection), pentacene (their Fig. 9), C60 (Kafle+08 Fig. 2, every charge-2
-#: product) and C60+ (Baral+16 Tables I-III) within ~40 %: 0.06, 0.10, 0.15, 0.22 at x = 12, 18, 27, 60 eV. Against
-#: Baral+16 Tables I-III (x from their 30.2 eV threshold) the curve is 1.7-1.9x high at x = 20-35 eV and agrees from
-#: 60 eV. Nothing is measured above +1, and the same curve is taken at every charge. docs/physics/pah-photophysics/photoionisation.md
+#: near threshold (exponent ~2, Hartman+13 Table I). The measured shares (DOUBLE_SHARE_POINTS) disagree with each other
+#: (clean-up topic 3, F-1): Hartman+13's coronene and pentacene parent-ion ratios, lower limits (their dications fragment
+#: before detection), lie above Baral+16's C60+ and below Kafle+08's C60 from x ~ 26 eV. The curve meets the coronene
+#: limits (within 0.01 at x = 5-30 eV), is 1.04-1.6x Baral's at x = 35-110 eV, and below pentacene's limits (2.3x at
+#: x = 10 eV) and Kafle's above x ~ 26 eV (0.5x at 60-100 eV). A fit to Baral alone, (0.255, 37 eV), within 13 % of
+#: it, falls 0.03-0.05 below the coronene limits at x = 10-30 eV, so it was not adopted (decision D5). Nothing is
+#: measured above +1, and the same curve is taken at every charge. docs/physics/pah-photophysics/photoionisation.md
 DOUBLE_MAX, DOUBLE_HALF_EV = 0.25, 22.0
+#: (source, x [eV], double / (single + double), kind): the measured shares behind DOUBLE_MAX and DOUBLE_HALF_EV.
+#: "lower" are lower limits (parent ions only). Read off the figures at 300-400 dpi (+-0.005 for Hartman, +-3 Mb on
+#: Kafle's cross sections); Baral's from the tables, +-24 %. x: Hartman above their E2+ (Table I: coronene 18.8,
+#: pentacene 18.62 eV); Kafle above IP(C60) + IP(C60+) = 7.58 + 11.35 eV; Baral above their 30.2 eV threshold (Fig. 5).
+DOUBLE_SHARE_POINTS = (
+    # Hartman+13 PRA 87 063403, Fig. 8 (p. 063403-4): coronene, doubly to all charged parent ions R_t
+    *(("hartman13 coronene Fig. 8", x, v, "lower") for x, v in ((5.0, 0.012), (10.0, 0.045), (15.0, 0.076),
+                                                                (20.0, 0.108), (25.0, 0.134), (30.0, 0.155))),
+    # Hartman+13 Fig. 9 curve (4) (p. 063403-5): pentacene R_s, as R_s / (1 + R_s)
+    *(("hartman13 pentacene Fig. 9", x, rs / (1.0 + rs), "lower") for x, rs in ((10.0, 0.11), (20.0, 0.19), (30.0, 0.24),
+                                                                               (50.0, 0.31), (100.0, 0.315), (150.0, 0.34),
+                                                                               (200.0, 0.39))),
+    # Kafle+08 JPSJ 77 014302, Fig. 2 (p. 014302-3): C60, sigma(2+) / (sigma(+) + sigma(2+)), every charge-2 product;
+    # sigma(2+) 24.8 Mb at 50 eV from the text (p. 014302-3)
+    *(("kafle08 C60 Fig. 2", e - 18.93, s2 / (s1 + s2), "all") for e, s1, s2 in (
+        (30.0, 215.0, 9.0), (35.0, 168.0, 13.0), (40.0, 129.0, 17.0), (45.0, 108.0, 21.0), (50.0, 86.0, 24.8),
+        (60.0, 42.0, 21.0), (80.0, 20.0, 13.5), (100.0, 11.0, 9.5), (120.0, 8.0, 8.0))),
+    # Baral+16 ("Photoionization and photofragmentation of the C60+ molecular ion"), Appendix Tables I-III: C60+, double (C60 3+ and its C2-loss products)
+    # over single (C60 2+ of Table I plus Table II) and double
+    *(("baral16 C60+ Tables I-III", e - 30.2, d / (s + d), "all") for e, s, d in (
+        (35.0, 301.21, 2.63), (65.0, 101.6, 12.9), (75.0, 75.4, 13.28), (90.0, 46.69, 11.12), (105.0, 36.34, 10.35),
+        (120.0, 27.9, 7.71), (140.0, 21.25, 5.41))),
+)
 
 
 def double_fraction(energy_ev, dip_ev, p_max=DOUBLE_MAX, x_half_ev=DOUBLE_HALF_EV) -> np.ndarray:

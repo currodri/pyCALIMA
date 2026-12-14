@@ -499,3 +499,20 @@ def test_lepage_meets_verstraete_coronene_yields():
     cell = P.shift_thresholds([m], {0: 7.02 - m.ionisation_ev[0]})[0]
     y = P._yield(cell, 0, Params(yield_model="lepage"), energy_ev=np.array([11.0, 13.6]))
     np.testing.assert_allclose(y, [0.625, 0.78], atol=0.05)
+
+
+# -- double ionisation (clean-up topic 3, F-1) ------------------------------------------------------------------------
+def test_double_fraction_against_the_measured_shares():
+    """``photo.double_fraction`` against ``DOUBLE_SHARE_POINTS``: at or above Hartman+13's coronene lower limits (within
+    their 0.01 reading error) and 1.0-1.7x Baral+16's C60+ shares at x >= 30 eV. The fit to Baral alone, (0.255, 37 eV),
+    falls more than 0.02 below the coronene limits at x = 10-30 eV: the conflict that kept (0.25, 22 eV) (decision D5)."""
+    pts = photo.DOUBLE_SHARE_POINTS
+    cor = [(x, v) for s, x, v, _ in pts if s.startswith("hartman13 coronene")]
+    bar = [(x, v) for s, x, v, _ in pts if s.startswith("baral16") and x >= 30.0]
+    assert len(cor) == 6 and len(bar) == 6
+    for x, v in cor:
+        assert float(photo.double_fraction(x, 0.0)) >= v - 0.01, x
+        if 10.0 <= x <= 30.0:
+            assert float(photo.double_fraction(x, 0.0, 0.255, 37.0)) < v - 0.02, x
+    for x, v in bar:
+        assert 1.0 <= float(photo.double_fraction(x, 0.0)) / v <= 1.7, x
