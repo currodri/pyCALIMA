@@ -506,8 +506,9 @@ def yield_wenzel2020(energy_ev, ip_ev, nc, alpha=0.3) -> np.ndarray:
 #: the ion relaxes. The window yield reproduces the lowest measured cation yield, C30H14+ 0.83 at 15 eV (Wenzel+20,
 #: AE2+ 10.2 eV, B from population.LADDER_STEP_FIT), less its 21 % calibration error, 0.66: every shortfall at Z = +1
 #: (fragmentation too) taken as the window's, so the largest u_c the cation data allow, and the bound. One calibration
-#: point; the window has no published validation (opt-in, a bound)
-ESCAPE_DEPTH = 0.354
+#: point; the window has no published validation (opt-in, a bound). 0.357 since clean-up topic 3 (B1, LADDER_STEP_FIT
+#: refitted on DFT steps: 3.510 eV at N_C 30 instead of 3.551); 0.354 before
+ESCAPE_DEPTH = 0.357
 
 
 def _window_moments(u_c, n=64):
@@ -532,7 +533,7 @@ def yield_coulomb_window(energy_ev, ip_ev, depth_ev, u_c=ESCAPE_DEPTH) -> np.nda
     the molecule at a rate ~ u^1.5 that does not fall with Z at fixed u; each autoionises with p(u) = 1 / (1 + (u_c/u)^1.5)
     against its relaxation into vibrations, adding (6 D^2 / (E_h + D)^3)(E_h I1 + D I2) (``_window_moments``). u_c = inf
     is WD01's y2 (no bound electron escapes), u_c = 0 unit yield. The yield is a function of E_h / D alone: 6 I2(u_c) at
-    threshold (0.58 at ``ESCAPE_DEPTH``, every electron bound), a dip of the parabola to 0.55 at E_h = 0.14 D, 0.73 at
+    threshold (0.57 at ``ESCAPE_DEPTH``, every electron bound), a dip of the parabola to 0.55 at E_h = 0.14 D, 0.73 at
     E_h = D, 1 far above. Zero below IP. docs/physics/pah-photophysics/photoionisation.md.
     """
     E = np.asarray(energy_ev, dtype=float)

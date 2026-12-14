@@ -58,7 +58,7 @@ def test_yields_lie_in_zero_one(variant):
     for m in _mols():
         for z in m.charges:
             y = P._yield(m, z, p, energy_ev=E_FINE)
-            assert y.min() >= 0.0 and y.max() <= 1.0 + 1e-15, (m.name, z)     # the anion's sum strays by 2.2e-16
+            assert y.min() >= 0.0 and y.max() <= 1.0, (m.name, z)
 
 
 def _steps(y, lo, hi):
@@ -269,3 +269,85 @@ def test_hrodmarsson25_share_follows_the_excess_table_and_joins_the_nodes():
         assert abs(ke[1] - ke[0]) < 1e-6
     with pytest.raises(ValueError, match="hrodmarsson25"):
         photo.photoelectron_energy(np.array([10.0]), 7.0, "nope")
+
+
+# -- the threshold calibration (clean-up topic 3, B1; decision D1) ----------------------------------------------------
+def _old_ladder(m0):
+    """The calibrated cold-limit thresholds as before clean-up topic 3, written out: shifts {0.37, 0.60, 0.64, 0.64}, the
+    last calibrated step repeated (within LADDER_STEP_TOL of the old fit, else the old fit)."""
+    from pycalima.pahchem import impact
+
+    th = {z: v + {-1: 0.37, 0: 0.6, 1: 0.64, 2: 0.64}.get(z, 0.0) for z, v in m0.ionisation_ev.items()}
+    top, z_top = max(m0.charges), impact.coulomb_limit(m0.nc)
+    if z_top <= top:
+        return th
+    a, b = P.LADDER_STEP_FIT_V1
+    fit = a + b / np.sqrt(m0.nc)
+    own = th[top - 1] - th[top - 2] if top >= 2 else None
+    step = fit if own is None or abs(own / fit - 1.0) > P.LADDER_STEP_TOL else own
+    if top == 1:
+        th[1] = th[0] + step
+    for z in range(max(top, 2), z_top):
+        th[z] = th[z - 1] + step
+    return th
+
+
+def test_measured_v1_reproduces_the_old_thresholds_bitwise():
+    old = _ladders(Params(threshold_calibration="measured_v1"))
+    for m0, m in zip(_v400(), old):
+        assert m.ionisation_ev == _old_ladder(m0), m.name
+        assert m.ladder_rule == "measured_v1"
+
+
+def test_extension_repeats_the_dft_step_for_both_kinds_of_molecule():
+    """G-IP item 6: above the highest computed charge every DFT step of the ladder is ``extension_step``, the molecule's
+    own DFT step or the fit, whether it has a computed dication or not; each extended threshold carries the calibration of
+    min(z, 2)."""
+    kinds = {True: 0, False: 0}
+    for m in _ladders():
+        c = m.stand_in_from
+        if c is None:
+            continue
+        step = P.extension_step(m)
+        dft = {z: m.ionisation_ev[z] - m.threshold_offsets[z] for z in m.ionisation_ev}
+        assert all(abs(dft[z] - dft[z - 1] - step) <= 1e-12 for z in range(c, max(m.charges))), m.name
+        assert all(m.threshold_offsets[z] == P.CALIBRATED_SHIFTS[min(z, 2)] for z in range(c, max(m.charges)))
+        kinds[c >= 2] += 1
+        if c < 2:                                       # no computed dication: the fit
+            assert step == pytest.approx(P.LADDER_STEP_FIT[0] + P.LADDER_STEP_FIT[1] / np.sqrt(m.nc), rel=1e-15)
+    assert kinds[True] > 500 and kinds[False] > 500
+
+
+def test_ladder_step_fit_is_the_dft_even_step_fit():
+    """LADDER_STEP_FIT: the unweighted fit a + b / sqrt(N_C) of the DFT +1 -> +2 steps of the even-N_H0 v4.00 molecules
+    with a dication (683)."""
+    rows = np.array([(m.nc, m.ionisation_ev[1] - m.ionisation_ev[0]) for m in _v400() if 1 in m.ionisation_ev and m.nh % 2 == 0])
+    assert len(rows) == 683
+    b, a = np.polyfit(rows[:, 0] ** -0.5, rows[:, 1], 1)
+    assert a == pytest.approx(P.LADDER_STEP_FIT[0], abs=1e-3) and b == pytest.approx(P.LADDER_STEP_FIT[1], abs=1e-3)
+
+
+def test_calibrated_ladder_meets_the_measured_appearance_energies():
+    """G-IP items 2-3 on the default calibration: coronene's IP2 within 0.1 eV of its AE2+ (10.95 eV, Zhen+16), ovalene's
+    (UID 4) IP2 and IP3 against Wenzel+20's AE2+ 10.0 and AE3+ 13.9 eV."""
+    by = {m.name: m for m in _ladders()}
+    cor, ova = by["C24H12 (18)"], by["C32H14 (4)"]
+    assert -0.1 <= cor.ionisation_ev[1] - 10.95 <= 0.1
+    assert -0.1 <= ova.ionisation_ev[1] - 10.0 <= 0.1
+    assert -0.4 <= ova.ionisation_ev[2] - 13.9 <= 0.1
+
+
+def test_anion_valence_threshold_takes_the_dft_step():
+    """IP(0) - step_DFT: unmoved by the IP2 calibration (``Molecule.ladder_rule`` "dft")."""
+    for m in _mols():
+        dft_step = P.ladder_step(m, (m.ionisation_ev[1] - m.threshold_offsets[1]) - (m.ionisation_ev[0] - m.threshold_offsets[0]))
+        assert P.anion_valence_threshold(m) == max(m.ionisation_ev[0] - dft_step, m.ionisation_ev[-1])
+
+
+def test_returned_anion_yield_is_a_copy_and_at_most_one():
+    """A4: ``_yield`` of the anion returns a copy of the cached array, and no yield exceeds 1, not even by round-off."""
+    for m in _mols():
+        y = P._yield(m, -1, Params())
+        y[:] = -1.0
+        y2 = P._yield(m, -1, Params())
+        assert y2.min() >= 0.0 and y2.max() == 1.0

@@ -68,7 +68,8 @@ BROAD_START = spectral_fit.BandShape(shift_ch=-28.0, shift_cc=16.0, shift_oop=-3
 #: bump when the fit code changes what it stores; part of every result-cache key with the code versions below
 #: (8: no associative detachment of the parent anions, the Wenzel yield on the cation only; 2026-10-26.
 #: 9: the UV cross section, with the library's fingerprint, is part of the key; the library default of 2026-11-01.
-#: 10: the charge shares count the deposits, on the state that emits them, and e_deposits is stored; 2026-11-26)
+#: 10: the charge shares count the deposits, on the state that emits them, and e_deposits is stored; 2026-11-26.
+#: The key also holds population.CALIBRATED_SHIFTS, which it lacked until clean-up topic 3 (B1))
 RESULT_VERSION = 10
 
 
@@ -95,6 +96,7 @@ def _result_key(args):
              and not (k == "attachment_model" and v == "constant") and not (k == "attachment_ea_half" and v == 2.0)
              and not (k == "attachment_nc_half" and v == 50.0)}
     stamp.update(result=RESULT_VERSION, basis=population.BASIS_VERSION, uv=photo.uv_model_key(Params().uv_cross_section),
+                 shifts=repr(sorted(population.CALIBRATED_SHIFTS.items())),
                  masks=repr(spectral_fit.MASKED_UM),
                  broad=repr(BROAD_START), card=json.dumps(conditions.load("orion_bar"), sort_keys=True))
     return hashlib.sha1(json.dumps(stamp, sort_keys=True).encode()).hexdigest()[:12]

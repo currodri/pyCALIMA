@@ -249,9 +249,11 @@ class Params:
     # coronene's even states, 0.103 eV per H), with threshold_shifts "andrews16"
     ip_shift_per_h: float = 0.1
     # population and group_tables only: PAHdb v4.00's B3LYP/6-31G* thresholds against the measured ones
-    # (population.calibrate_thresholds). "measured" (the default since 2026-11-11) adds population.CALIBRATED_SHIFTS to
-    # the v4.00 molecules not already shifted by the caller; "none" keeps the DFT values. BaselineModel's thresholds
-    # are Andrews' Table A.1 and take neither
+    # (population.calibrate_thresholds). "measured" (the default since 2026-11-11; per step since clean-up topic 3:
+    # EA +0.37, IP1 +0.60, IP2 +0.33, IP3 and up +0.64, the ladder continued on the DFT step) adds
+    # population.CALIBRATED_SHIFTS to the v4.00 molecules not already shifted by the caller; "measured_v1" (a comparison)
+    # the calibration before (IP2 +0.64, the ladder continued on the calibrated step, population.CALIBRATED_SHIFTS_V1);
+    # "none" keeps the DFT values. BaselineModel's thresholds are Andrews' Table A.1 and take none
     threshold_calibration: str = "measured"
     # carbon loss of the bare skeleton (a key of CARBON_LOSS)
     carbon_loss: str = "leger89"

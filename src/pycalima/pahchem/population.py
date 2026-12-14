@@ -255,6 +255,11 @@ class Molecule:
     stand_in_from: int | None = None    # the highest computed charge, where ``extend_ladder`` added stand-ins above it
     bare: dict | None = None            # {Z: PAHSpecies} of the bare skeleton (N_H = 0) where PAHdb computed it (``library_v400``)
     threshold_offsets: dict = field(default_factory=dict)   # {z: eV} ``shift_thresholds`` added to the DFT thresholds
+    # the whole calibration ``shift_thresholds`` applied ({z: eV}, also for steps the molecule lacks), and how
+    # ``extend_ladder`` continues the ladder: "dft" (on the DFT step, then the calibration of min(z, 2); clean-up topic 3) or
+    # "measured_v1" (the calibrated step repeated, before); ``extension_step``
+    ladder_shifts: dict = field(default_factory=dict)
+    ladder_rule: str = "dft"
     _cache: dict = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self):
@@ -538,7 +543,8 @@ def _yield(mol, z, params=Params(), energy_ev=E_PH):
     if z == -1 and params.detachment == "unity":
         return (E >= threshold).astype(float)
     if z == -1 and params.detachment in ("statistical", "valence"):
-        return statistical_detachment(mol, params, energy_ev=E, valence=params.detachment == "valence")[0]
+        # a copy: the cached array is shared (clean-up topic 3, A4)
+        return statistical_detachment(mol, params, energy_ev=E, valence=params.detachment == "valence")[0].copy()
     if z == 1 and params.yield_cation == "wenzel" and mol.nc >= 32 and threshold < 11.3:   # cation -> dication only
         y = photo.yield_wenzel2020(E, threshold, mol.nc)
     elif params.yield_model == "lepage":
@@ -552,7 +558,8 @@ def _yield(mol, z, params=Params(), energy_ev=E_PH):
     else:
         y = photo.yield_jochims1996(E, threshold)
     # unity above Y_UNITY_EV only above the threshold too (thresholds above 20 eV: highly charged states), none below it
-    return _coulomb_escape(mol, z, params, E, np.where(E >= max(Y_UNITY_EV, threshold), 1.0, np.where(E < threshold, 0.0, y)))
+    y = _coulomb_escape(mol, z, params, E, np.where(E >= max(Y_UNITY_EV, threshold), 1.0, np.where(E < threshold, 0.0, y)))
+    return np.clip(y, 0.0, 1.0)
 
 
 def _shifted_yield(mol, z, params, shift, energy_ev=E_PH):
@@ -812,10 +819,15 @@ def sigma_kshell(nc, params, energy_ev):
 
 
 def _ladder_ip(mol, z):
-    """IP(z) [eV] on the cold-limit ladder, continued past the top state with its last step."""
+    """IP(z) [eV] on the cold-limit ladder, continued past the top state with its last step (with ``Molecule.ladder_rule``
+    "dft" its last DFT step, plus the calibration of min(z, 2), as ``extend_ladder``)."""
     top = max(mol.charges)
     if z <= top:
         return float(state_threshold(mol, z))
+    if mol.ladder_rule == "dft":
+        s = _extension_shift
+        step = float(state_threshold(mol, top)) - s(mol, top) - _dft_threshold(mol, top - 1)
+        return float(state_threshold(mol, top)) - s(mol, top) + (z - top) * step + s(mol, z)
     step = float(state_threshold(mol, top)) - float(state_threshold(mol, top - 1))
     return float(state_threshold(mol, top)) + (z - top) * step
 
@@ -1074,38 +1086,69 @@ def _build_cr(job):
 CR_SHAPES = ("L", "H")
 
 
-#: (a, b) of IP(+1 -> +2) - IP(0 -> +1) = a + b / sqrt(N_C) [eV], over the 743 PAHdb v4.00 molecules of ``library_v400``
-#: whose neutral, cation and dication have DFT thresholds (rms 0.24 eV; 3.9, 2.8, 2.2 eV at N_C 24, 54, 96): the step of
-#: a molecule with no computed dication (``extend_ladder``)
-LADDER_STEP_FIT = (0.4640, 16.9086)
+#: (a, b) of the DFT step IP(+1 -> +2) - IP(0 -> +1) = a + b / sqrt(N_C) [eV], fitted (unweighted) over the 683 even-N_H0
+#: molecules of ``library_v400`` (after its data QC) whose neutral, cation and dication have DFT thresholds (rms 0.16 eV;
+#: 3.86, 2.76, 2.22 eV at N_C 24, 54, 96): the DFT step of a molecule with no computed dication (``extension_step``).
+#: Since clean-up topic 3 (B1); before, LADDER_STEP_FIT_V1, stated as over "743 molecules, rms 0.24 eV", a basis that does
+#: not reproduce (740 records, rms 0.27 eV over both parities), and compared with calibrated steps
+LADDER_STEP_FIT = (0.5785, 16.0541)
+#: the fit of ``Params.threshold_calibration = "measured_v1"`` (before clean-up topic 3), compared with calibrated steps
+LADDER_STEP_FIT_V1 = (0.4640, 16.9086)
 
 #: a computed step further than this (relative) from LADDER_STEP_FIT is not a conductor's e^2/C (``ladder_step``): 1.3 %
 #: of the even-N_H0 molecules with a dication but 35 % of the odd ones, whose charge states PAHdb computed partly with
 #: RB3LYP, partly with UB3LYP (C89H27: 0.91 eV against the fit's 2.26, which put +9 below 13.6 eV; found
-#: 2026-11-25)
+#: 2026-11-25). The comparison is DFT step with DFT fit (``Molecule.ladder_rule`` "dft")
 LADDER_STEP_TOL = 0.25
 
 
 def ladder_step(mol, computed=None):
     """The Coulomb step [eV] the ladder repeats beyond (and below) the computed charges: ``computed``, a step of the
-    molecule's own thresholds, when it lies within LADDER_STEP_TOL of LADDER_STEP_FIT, else the fit (also with no
-    computed step)."""
-    fit = LADDER_STEP_FIT[0] + LADDER_STEP_FIT[1] / np.sqrt(mol.nc)
+    molecule's own thresholds (DFT with ``Molecule.ladder_rule`` "dft", calibrated with "measured_v1"), when it lies within
+    LADDER_STEP_TOL of the rule's fit (LADDER_STEP_FIT, LADDER_STEP_FIT_V1), else the fit (also with no computed step)."""
+    a, b = LADDER_STEP_FIT if mol.ladder_rule == "dft" else LADDER_STEP_FIT_V1
+    fit = a + b / np.sqrt(mol.nc)
     if computed is None or abs(computed / fit - 1.0) > LADDER_STEP_TOL:
         return float(fit)
     return float(computed)
+
+
+def _dft_threshold(mol, z):
+    """Threshold z of ``mol`` less the calibration ``shift_thresholds`` added to it (``Molecule.threshold_offsets``)."""
+    return float(mol.ionisation_ev[z]) - mol.threshold_offsets.get(z, 0.0)
+
+
+def _extension_shift(mol, z):
+    """The calibration [eV] of an extended threshold z -> z + 1: that of min(z, 2) (``Molecule.ladder_shifts``); IP(z >= 3)
+    is unmeasured and takes IP3's."""
+    return float(mol.ladder_shifts.get(min(z, 2), 0.0))
+
+
+def extension_step(mol):
+    """The step [eV] ``extend_ladder`` repeats above the highest computed charge c: with ``Molecule.ladder_rule`` "dft" the
+    molecule's own DFT step IP(c - 1 -> c) - IP(c - 2 -> c - 1) (``ladder_step``: the fit without a computed dication, or
+    with one too far from it); with "measured_v1" the same of the calibrated thresholds."""
+    c = mol.stand_in_from if mol.stand_in_from is not None else max(mol.charges)
+    if c < 2 or c - 2 not in mol.ionisation_ev:
+        return ladder_step(mol)
+    if mol.ladder_rule == "dft":
+        return ladder_step(mol, _dft_threshold(mol, c - 1) - _dft_threshold(mol, c - 2))
+    return ladder_step(mol, mol.ionisation_ev[c - 1] - mol.ionisation_ev[c - 2])
 
 
 def extend_ladder(mol, law=None):
     """``mol`` with its charges up to its top charge (``impact.coulomb_limit`` with the disruption law ``law``, default
     ``Params.disruption``'s; ``Params.charge_ladder = "cold_limit"``); ``mol`` itself if it reaches it already.
 
-    - **Thresholds** continue the last computed step, as for a charged conductor (each charge adds e^2/C), and as
-      ``top_threshold`` assumed: they reproduce PAHdb's +2 -> +3 of C54H18 and C96H24 to 0.07 eV, and with the
-      calibrated shifts of the PDRs4All fits give 13.4-14.1 eV for the isomers of C30H14, C32H14 and C36H18 against
-      Wenzel+20's measured 13.9-14.1 eV. A molecule with no computed dication takes its +1 -> +2 step from
-      LADDER_STEP_FIT, and so does one whose computed step is more than LADDER_STEP_TOL off the fit (``ladder_step``;
-      28 of v4.00's molecules, mostly odd-N_H0 radicals, since 2026-11-25).
+    - **Thresholds** continue the last computed DFT step (``extension_step``), as for a charged conductor (each charge
+      adds e^2/C), and as ``top_threshold`` assumes: they reproduce PAHdb's +2 -> +3 of C54H18 and C96H24 to 0.07 eV.
+      Each extended threshold then takes the calibration of min(z, 2) (``Molecule.ladder_shifts``, CALIBRATED_SHIFTS by
+      default: IP3's +0.64, measured as AE3+, for every z >= 2). Ovalene's IP3 is 13.84 eV against Wenzel+20's 13.9.
+      A molecule with no computed dication takes its DFT step from LADDER_STEP_FIT, and so does one whose computed step
+      is more than LADDER_STEP_TOL off the fit (``ladder_step``; mostly odd-N_H0 radicals). One rule for both kinds
+      since clean-up topic 3 (B1): before, a molecule with a dication repeated its calibrated step (the DFT step +0.04
+      eV, the IP2 and IP1 shifts' difference), one without took the uncalibrated fit; that rule is
+      ``Molecule.ladder_rule`` "measured_v1" (``Params.threshold_calibration = "measured_v1"``).
     - **Stand-ins:** the states above the highest computed charge take its modes (``Molecule.stand_ins``):
       multiply charged spectra are cation-like (Bakes+01, Malloci+07, Banhatti+21) and no prescription for their
       change beyond +2 is published. Their UV cross section is +2's (``photo.sigma_uv``), as WD01 and Draine & Li 2007
@@ -1119,22 +1162,34 @@ def extend_ladder(mol, law=None):
     if top < 1:
         raise ValueError(f"{mol.name}: extend_ladder needs a computed cation")
     th = dict(mol.ionisation_ev)
-    if top == 1:
-        step = ladder_step(mol)
-        th[1] = th[0] + step
+    step = extension_step(mol)
+    off = dict(mol.threshold_offsets)
+    if mol.ladder_rule == "dft":
+        base = _dft_threshold(mol, top - 1)
+        for z in range(top, z_top):
+            base = base + step
+            off[z] = _extension_shift(mol, z)
+            th[z] = base + off[z]
     else:
-        step = ladder_step(mol, th[top - 1] - th[top - 2])
-    for z in range(max(top, 2), z_top):
-        th[z] = th[z - 1] + step
+        if top == 1:
+            th[1] = th[0] + step
+        for z in range(max(top, 2), z_top):
+            th[z] = th[z - 1] + step
     species = mol.species | {z: mol.species[top] for z in range(top + 1, z_top + 1)}
-    return replace(mol, species=species, ionisation_ev=th, stand_in_from=top, _cache={})
+    return replace(mol, species=species, ionisation_ev=th, stand_in_from=top, _cache={},
+                   threshold_offsets=off if mol.ladder_rule == "dft" else mol.threshold_offsets)
 
 
 def top_threshold(mol):
     """Ionisation energy out of the top state [eV], extrapolated from the last two steps of the ladder (or
-    the last step plus 3 eV): only for the electron energy of the EUV ionisations that leave the chain."""
+    the last step plus 3 eV): only for the electron energy of the EUV ionisations that leave the chain. With
+    ``Molecule.ladder_rule`` "dft" the extrapolation is of the DFT thresholds, plus the top's calibration (min(top, 2),
+    as ``extend_ladder``)."""
     zs = sorted(mol.ionisation_ev)
     if len(zs) >= 2:
+        if mol.ladder_rule == "dft":
+            a, b = _dft_threshold(mol, zs[-1]), _dft_threshold(mol, zs[-2])
+            return 2.0 * a - b + _extension_shift(mol, zs[-1] + 1)
         return 2.0 * mol.ionisation_ev[zs[-1]] - mol.ionisation_ev[zs[-2]]
     return mol.ionisation_ev[zs[-1]] + 3.0
 
@@ -1283,12 +1338,17 @@ def anion_valence_threshold(mol):
     the charge. Without an IP(+1) (no computed dication, the "library" ladder), or with one whose step is more than
     LADDER_STEP_TOL off the fit, the step is LADDER_STEP_FIT's (``ladder_step``), the one ``extend_ladder`` gives such
     a molecule, so both ladders agree. At least the EA. C24H12 3.55, C54H18 3.75, C96H24 3.88 eV with the calibrated
-    shifts. Until 2026-11-02 the step without an IP(+1) was WD01's e^2/a (1 + 0.3 A/a) at the disc radius, which is
+    shifts. With ``Molecule.ladder_rule`` "dft" (since clean-up topic 3, B1) the step is the DFT one, IP(0) - step_DFT, so
+    the anion's valence threshold does not move with the IP2 calibration (+0.04 eV against the calibrated step of
+    "measured_v1"). Until 2026-11-02 the step without an IP(+1) was WD01's e^2/a (1 + 0.3 A/a) at the disc radius, which is
     0.78x (0.73-0.85x) the DFT steps: the threshold was ~0.5 eV higher. The floor at the EA holds for 26 v4.00 molecules
     (2 IP(0) - IP(+1) < EA, e.g. C76H22 (6614): 2.02 against 3.14 eV): their valence photoemission starts at the EA, on
     top of the prompt detachment, as a conductor's would (EA = IP(0) less one step)."""
     th = mol.ionisation_ev
-    ipv = th[0] - ladder_step(mol, th[1] - th[0] if 1 in th else None)
+    if mol.ladder_rule == "dft":
+        ipv = th[0] - ladder_step(mol, _dft_threshold(mol, 1) - _dft_threshold(mol, 0) if 1 in th else None)
+    else:
+        ipv = th[0] - ladder_step(mol, th[1] - th[0] if 1 in th else None)
     return max(float(ipv), float(th[-1]))
 
 
@@ -1340,7 +1400,7 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
         else:
             ipv, y_v, ek_v = ea, np.zeros_like(E), np.zeros_like(E)
         rest = (1.0 - y_p) * (1.0 - y_v)                 # absorptions that convert internally
-        y = y_p + (1.0 - y_p) * y_v + rest * p_det
+        y = np.clip(y_p + (1.0 - y_p) * y_v + rest * p_det, 0.0, 1.0)    # the sum strays above 1 by round-off (A4)
         ek = np.divide(y_p * np.clip(E - ea, 0.0, None) + (1.0 - y_p) * y_v * ek_v
                        + rest * p_det * eps_cm / dos.CM_PER_EV, y, out=np.zeros_like(E), where=y > 0)
         # above 13.6 eV: valence photoemission from the anion, rising to unity at Y_UNITY_EV, with the
@@ -1364,49 +1424,71 @@ def _with_ea(mol, shift_ev):
 
 
 #: The calibration of PAHdb v4.00's thresholds, {z: eV} added to step z -> z+1 (``Params.threshold_calibration``
-#: "measured", the default since 2026-11-11, ``calibrate_thresholds``; before, the validation scripts and group tables
-#: applied it themselves). v4.00's thresholds are adiabatic B3LYP/6-31G* (``library_v400``); the comparison with the
-#: Cagliari compilation (Malloci+07, measured values where known) is diagnostics/pahchem/calibrate_charge_inputs.py:
+#: "measured", the default since 2026-11-11, ``calibrate_thresholds``; per step since clean-up topic 3, B1). v4.00's
+#: thresholds are adiabatic B3LYP/6-31G* (``library_v400``). Each step is calibrated on its own measured set
+#: (diagnostics/pahchem/check_ip_calibration.py; calibrate_charge_inputs.py for the Cagliari compilation, Malloci+07):
 #:
-#: - EA (z = -1) +0.37: v4.00 - measured -0.39 eV, v4.00 - Malloci's 6-31+G* -0.35. It is the diffuse functions 6-31G*
-#:   lacks: 6-31+G* raises the EA by a median 0.34 eV (Malloci+07, 24 molecules; our Delta-SCF runs, 7: 0.28-0.42),
+#: - EA (z = -1) +0.37, n = 6: v4.00 - measured -0.39 eV, v4.00 - Malloci's 6-31+G* -0.35. It is the diffuse functions
+#:   6-31G* lacks: 6-31+G* raises the EA by a median 0.34 eV (Malloci+07, 24 molecules; our Delta-SCF runs, 7: 0.28-0.42),
 #:   from 0.44 at N_C 16 to 0.26 at 96, and matches the measured EAs (5 of 6 within 0.1 eV). A constant is within
 #:   ~0.1 eV to N_C ~ 100 and 0.1-0.15 eV high beyond, where the EA exceeds ~2 eV and s_e has reached f.
-#: - IP1 (z = 0) +0.60: v4.00 - measured -0.62 eV (-0.48 to -0.70, 16 molecules), B3LYP's known underestimate.
-#: - IP2 (z = 1) +0.64: v4.00 - Malloci -0.14 eV, Malloci - measured ~ -0.5 (wide scatter). IP3 (z = 2) takes the same,
-#:   assumed: nothing is measured.
-CALIBRATED_SHIFTS = {-1: 0.37, 0: 0.6, 1: 0.64, 2: 0.64}
+#: - IP1 (z = 0) +0.60, n = 16: v4.00 - measured -0.62 eV (-0.48 to -0.70), B3LYP's known underestimate.
+#: - IP2 (z = 1) +0.33, n = 9: the direct cation -> dication appearance energies AE2+ (Zhen+16 Table 1, Wenzel+20
+#:   Table 1) - v4.00, median +0.33 eV (mean 0.33, range 0.14-0.70; coronene +0.37, ovalene +0.33). An appearance
+#:   energy lies between the adiabatic and the vertical value (the Cagliari vertical - adiabatic of this step: median
+#:   0.17 eV), so the adiabatic shift is ~+0.16 to +0.33. Until clean-up topic 3, +0.64: from the neutral -> dication
+#:   double-ionisation onsets (Tobita+94, Schroeder+01, via the Cagliari "IP2_exp") less IP1, which are upper limits on
+#:   the cation's step (Tobita+94 eq. 5 and p. 1064-1065: the dication's Franck-Condon energy, and direct double
+#:   ionisation's slow Wannier rise at threshold; coronene 18.7 - 7.20 = 11.5 eV against AE2+ 10.95).
+#: - IP3 (z = 2) +0.64, n = 3-5: AE3+ (Wenzel+20 14.1, 13.9, 13.9 eV; Zhen+16 14.75 for the dibenzopyrenes) against the
+#:   DFT ladder extended (``extend_ladder``): ovalene (UID 4) +0.70; C30H14, C36H18 and the C24H14 isomers scatter more.
+#:   The measured third step is larger than the second (UNRESOLVED U14). IP(z >= 3) is unmeasured and takes IP3's.
+#:
+#: The shift is not monotonic in z (0.60, 0.33, 0.64): each step is calibrated on its own data.
+CALIBRATED_SHIFTS = {-1: 0.37, 0: 0.60, 1: 0.33, 2: 0.64}
+#: ``Params.threshold_calibration = "measured_v1"``: the calibration before clean-up topic 3 (IP2 and IP3 +0.64), with
+#: the ladder continued on the calibrated step (``Molecule.ladder_rule`` "measured_v1", LADDER_STEP_FIT_V1); a comparison
+CALIBRATED_SHIFTS_V1 = {-1: 0.37, 0: 0.6, 1: 0.64, 2: 0.64}
 
 
-def shift_thresholds(library, shifts_ev):
+def shift_thresholds(library, shifts_ev, ladder="dft"):
     """Copies of the molecules with each step z -> z+1 raised by ``shifts_ev[z]`` [eV] (fresh caches), the shifts
-    added to their ``threshold_offsets``: the joint chain's ladder laws compare the DFT thresholds
-    (``Population._threshold_shift``), and ``calibrate_thresholds`` leaves shifted molecules alone.
+    added to their ``threshold_offsets`` (and the whole table to ``ladder_shifts``, for the steps ``extend_ladder`` adds):
+    the joint chain's ladder laws compare the DFT thresholds (``Population._threshold_shift``), and
+    ``calibrate_thresholds`` leaves shifted molecules alone. ``ladder``: the molecules' ``ladder_rule``, "dft" or
+    "measured_v1".
 
     For calibrating DFT thresholds (CALIBRATED_SHIFTS, the default; other shifts for scans).
     """
     from dataclasses import replace
 
+    if ladder not in ("dft", "measured_v1"):
+        raise ValueError(f"ladder must be 'dft' or 'measured_v1', not {ladder!r}")
     out = []
     for m in library:
         th = {z: v + shifts_ev.get(z, 0.0) for z, v in m.ionisation_ev.items()}
         off = {z: m.threshold_offsets.get(z, 0.0) + shifts_ev.get(z, 0.0) for z in th}
-        out.append(replace(m, ionisation_ev=th, ip_ev=th[0], ea_ev=th.get(-1), threshold_offsets=off, _cache={}))
+        full = {z: m.ladder_shifts.get(z, 0.0) + shifts_ev.get(z, 0.0) for z in set(m.ladder_shifts) | set(shifts_ev)}
+        out.append(replace(m, ionisation_ev=th, ip_ev=th[0], ea_ev=th.get(-1), threshold_offsets=off, ladder_shifts=full,
+                           ladder_rule=ladder, _cache={}))
     return out
 
 
 def calibrate_thresholds(library, params=Params()):
     """``library`` under ``Params.threshold_calibration``: "measured" gives the PAHdb v4.00 molecules that carry no
-    shift yet (``threshold_offsets`` empty) CALIBRATED_SHIFTS (``shift_thresholds``); "none" leaves them. Molecules the
+    shift yet (``threshold_offsets`` empty) CALIBRATED_SHIFTS (``shift_thresholds``), their ladders continued on the DFT
+    step; "measured_v1" CALIBRATED_SHIFTS_V1, continued on the calibrated step (before clean-up topic 3: bitwise the
+    thresholds of then); "none" leaves them (the DFT ladder, continued on the DFT step). Molecules the
     caller shifted (an explicit calibration, a scan of other shifts; ``shift_thresholds(lib, {})`` too, which keeps
     the DFT thresholds) and other sources (``library_m20``'s PAHdb v3.20, mostly 4-31G; hand-built molecules) are kept
     as they are. ``Population`` and ``group_tables.build_bin_table`` call it."""
     mode = params.threshold_calibration
-    if mode not in ("measured", "none"):
-        raise ValueError(f"threshold_calibration must be 'measured' or 'none', not {mode!r}")
+    if mode not in ("measured", "measured_v1", "none"):
+        raise ValueError(f"threshold_calibration must be 'measured', 'measured_v1' or 'none', not {mode!r}")
     if mode == "none":
         return list(library)
-    return [shift_thresholds([m], CALIBRATED_SHIFTS)[0] if m.source == "pahdb-v4.00" and not m.threshold_offsets else m
+    shifts, rule = (CALIBRATED_SHIFTS, "dft") if mode == "measured" else (CALIBRATED_SHIFTS_V1, "measured_v1")
+    return [shift_thresholds([m], shifts, rule)[0] if m.source == "pahdb-v4.00" and not m.threshold_offsets else m
             for m in library]
 
 

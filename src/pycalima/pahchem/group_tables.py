@@ -210,7 +210,9 @@ def build_bin_table(library, weights, params=Params(),
             f"attachment_fraction={params.attachment_fraction} attachment_model={params.attachment_model} "
             f"attachment_ea_half={params.attachment_ea_half} attachment_ea_width={params.attachment_ea_width} "
             f"attachment_nc_half={params.attachment_nc_half} attachment_nc_power={params.attachment_nc_power} attachment_f_low={params.attachment_f_low} uv_cross_section={photo.uv_model_key(params.uv_cross_section)} "
-            f"threshold_calibration={params.threshold_calibration} partition={params.photoelectron_partition}")
+            f"threshold_calibration={params.threshold_calibration} "
+            f"calibrated_shifts={sorted({'measured': pop.CALIBRATED_SHIFTS, 'measured_v1': pop.CALIBRATED_SHIFTS_V1}.get(params.threshold_calibration, {}).items())} "
+            f"partition={params.photoelectron_partition}")
     return combine(kernels, w[w > 0], group_L0, group_L1, n_E, Ts, lT, label, meta)
 
 
