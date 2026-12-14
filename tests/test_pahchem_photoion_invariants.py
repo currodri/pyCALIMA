@@ -1,0 +1,222 @@
+"""Photoionisation, photodetachment and photoelectrons (clean-up topic 3): invariants of the yields, the ladders, the
+energy budgets and the photoelectron shares, on PAHdb v4.00's C24H12, C54H18 and C96H24 on the cold-limit ladder.
+
+Ported from the topic's code-scan checks (results/pahchem/cleanup_2026-12/03-photoionisation/code, c01-c06). The
+known exceptions are asserted as such (xfail, strict), so that a change shows.
+"""
+from dataclasses import replace
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from pycalima.pahchem import photo
+from pycalima.pahchem import population as P
+from pycalima.pahchem.baseline import Params
+
+NAMES = ("C24H12 (18)", "C54H18 (37)", "C96H24 (108)")
+#: the fields of the closure tests: Draine, Kurucz 40 kK to 100 eV, a power law to 10 keV
+SHAPES = {"draine": ("draine",), "kurucz100": ("kurucz", 40000, 100.0), "powerlaw": ("powerlaw", 1.2, 1.0e4, 0.5)}
+_CACHE = {}
+
+
+def _v400():
+    if "lib" not in _CACHE:
+        import v400_records
+
+        _CACHE["lib"] = P.library_v400(v400_records.records())
+    return _CACHE["lib"]
+
+
+def _ladders(params=Params()):
+    """Every v4.00 molecule calibrated (``Params.threshold_calibration``) and on its cold-limit ladder."""
+    key = ("ladders", params.threshold_calibration)
+    if key not in _CACHE:
+        _CACHE[key] = [P.extend_ladder(m) for m in P.calibrate_thresholds(_v400(), params)]
+    return _CACHE[key]
+
+
+def _mols(params=Params()):
+    return [m for m in _ladders(params) if m.name in NAMES]
+
+
+def _stub(p):
+    return SimpleNamespace(p=p, _valence_sigma=lambda mol, z, shape: P.valence_sigma(mol, z, p, shape))
+
+
+# -- yields --------------------------------------------------------------------------------------------------------
+VARIANTS = {"default": Params(), "lepage": Params(yield_model="lepage"), "window": Params(coulomb_escape="window"),
+            "y2": Params(coulomb_escape="y2"), "jochims_cation": Params(yield_cation="jochims"),
+            "statistical": Params(detachment="statistical"), "jochims_detach": Params(detachment="jochims"),
+            "unity_detach": Params(detachment="unity")}
+E_FINE = np.round(np.arange(0.5, 40.0, 0.001), 6)
+
+
+@pytest.mark.parametrize("variant", list(VARIANTS))
+def test_yields_lie_in_zero_one(variant):
+    p = VARIANTS[variant]
+    for m in _mols():
+        for z in m.charges:
+            y = P._yield(m, z, p, energy_ev=E_FINE)
+            assert y.min() >= 0.0 and y.max() <= 1.0 + 1e-15, (m.name, z)     # the anion's sum strays by 2.2e-16
+
+
+def _steps(y, lo, hi):
+    """|Y(E + 1 meV) - Y(E)| on E_FINE within [lo, hi]."""
+    k = (E_FINE[1:] >= lo) & (E_FINE[:-1] <= hi)
+    return np.abs(np.diff(y))[k]
+
+
+@pytest.mark.parametrize("variant", ["default", "window", "jochims_cation"])
+def test_yields_are_continuous_at_the_wenzel_joins_and_the_lyman_limit(variant):
+    """No step above 0.02 on a 1 meV grid within 50 meV of Wenzel+20's joins (IP2, 11.3, 12.9, 15 eV) or of 13.6 eV."""
+    p = VARIANTS[variant]
+    for m in _mols():
+        for z in (0, 1, 2):
+            y = P._yield(m, z, p, energy_ev=E_FINE)
+            for e in (float(P.state_threshold(m, 1)), 11.3, 12.9, 15.0, 13.6):
+                if z != 1 and e == float(P.state_threshold(m, 1)):
+                    continue
+                assert _steps(y, e - 0.05, e + 0.05).max(initial=0.0) <= 0.02, (m.name, z, e)
+
+
+def test_lepage_jumps_at_threshold():
+    """Le Page+01's law starts above zero at its threshold (documented exception to continuity)."""
+    m = _mols()[1]
+    t = float(P.state_threshold(m, 0))
+    y = P._yield(m, 0, VARIANTS["lepage"], energy_ev=np.array([t - 1e-6, t]))
+    assert y[0] == 0.0 and y[1] > 0.02
+
+
+@pytest.mark.xfail(strict=True, reason="unit yield above Y_UNITY_EV: Y steps up at 20 eV (F1, until decision D2)")
+def test_yields_are_continuous_at_twenty_ev():
+    for m in _mols():
+        for z in m.charges:
+            y = P._yield(m, z, Params(), energy_ev=E_FINE)
+            assert _steps(y, 19.95, 20.05).max(initial=0.0) <= 0.02, (m.name, z)
+
+
+def test_shifted_yield_is_zero_below_the_shifted_threshold():
+    m = _mols()[1]
+    for z in (0, 1, 2, 3):
+        for s in (0.3, -0.4):
+            thr = float(P.state_threshold(m, z)) + s
+            e = np.array([thr - 1e-9, thr - 1e-3, thr - 0.5])
+            assert np.all(P._shifted_yield(m, z, Params(), s, energy_ev=e) == 0.0)
+
+
+def test_anion_yield_is_zero_below_the_ea():
+    for m in _mols():
+        ea = m.ionisation_ev[-1]
+        for name in ("default", "statistical", "jochims_detach", "unity_detach"):
+            y = P._yield(m, -1, VARIANTS[name])
+            assert np.all(y[P.E_PH < ea] == 0.0), (m.name, name)
+
+
+# -- the valence energy budget ---------------------------------------------------------------------------------------
+def _closure(m, z, p, shape, partition=photo.PHOTOELECTRON_PARTITION):
+    """(A_ion - deposits - photoelectrons - work) / A_ion of charge z: the ionising absorbed power on E_PH less the
+    internal energies ``ionisation_deposits`` leaves, the photoelectron power of ``Population._pe_state`` and the
+    ionisation work; None where nothing ionises."""
+    f1 = P._unit_field(shape)
+    F, tw = f1.flux_on(P.E_PH), P._trapezoid_weights(P.E_PH)
+    y = P._yield(m, z, p)
+    a_ion = float(np.sum(P.valence_sigma(m, z, p, shape) * y * F * tw * P.E_PH))
+    if a_ion <= 0.0:
+        return None
+    G, _ = P.Population._pe_state(_stub(p), m, z, shape, partition)
+    rows = P.ionisation_deposits(m, z, p, shape)
+    dep = sum(k * float(np.dot(w, e)) for dz, k, e, w in rows)
+    work = sum(k * (P.state_threshold(m, z) if dz == 1 else P.double_threshold(m, z)) for dz, k, *_ in rows)
+    return (a_ion - dep - G - work) / a_ion
+
+
+@pytest.mark.parametrize("shape", list(SHAPES))
+@pytest.mark.parametrize("knockout", [False, True])
+def test_valence_energy_budget_closes(shape, knockout):
+    p = Params(double_ionisation="knockout" if knockout else "none")
+    for m in _mols():
+        for z in m.charges[:-1]:
+            r = _closure(m, z, p, SHAPES[shape])
+            assert r is None or abs(r) <= 1e-12, (m.name, z, r)
+
+
+@pytest.mark.xfail(strict=True, reason="photoelectric_heating's partition does not reach the deposits (F3, until A3)")
+def test_valence_energy_budget_closes_at_another_partition():
+    for m in _mols():
+        for z in m.charges[:-1]:
+            r = _closure(m, z, Params(), SHAPES["kurucz100"], partition=0.5)
+            assert r is None or abs(r) <= 1e-12, (m.name, z, r)
+
+
+# -- C 1s --------------------------------------------------------------------------------------------------------------
+def test_kshell_branching_sums_to_one_and_the_valence_split_holds():
+    """The branching sums to 1, the valence cross section stays >= 0, and the charge chain's valence rate k_up - over -
+    k2 equals ``ionisation_deposits``' rate (no double counting of the C 1s part)."""
+    shape = SHAPES["powerlaw"]
+    f1 = P._unit_field(shape)
+    for p in (Params(), Params(double_ionisation="knockout")):
+        for m in _mols():
+            for z in m.charges[:-1]:
+                prob, _, _ = P.kshell_branching(m, z, p, P.K_GRID)
+                assert np.allclose(prob.sum(axis=0), 1.0, rtol=0, atol=1e-12) and np.all(prob >= 0.0)
+                sig, sv = P.state_sigma(m, z, p), P.valence_sigma(m, z, p, shape)
+                assert np.all(sv >= 0.0)
+                y = P._yield(m, z, p)
+                over = photo.ionisation_rate(f1, P.sigma_kshell(m.nc, p, P.E_PH) * p.sigma_scale, y, P.E_PH)
+                k2 = (photo.ionisation_rate(f1, sv, y * photo.double_fraction(P.E_PH, P.double_threshold(m, z)), P.E_PH)
+                      if p.double_ionisation == "knockout" and z >= 0 else 0.0)
+                single = photo.ionisation_rate(f1, sig, y, P.E_PH) - over - k2
+                rows = P.ionisation_deposits(m, z, p, shape)
+                k1 = sum(k for dz, k, *_ in rows if dz == 1)
+                assert abs(single - k1) <= 1e-12 * k1, (m.name, z)
+                k2d = sum(k for dz, k, *_ in rows if dz == 2)
+                assert abs(k2 - k2d) <= 1e-12 * max(k2, 1e-300), (m.name, z)
+
+
+# -- ladders -----------------------------------------------------------------------------------------------------------
+def _auger_energy_2(m, z):
+    """The double-Auger pair's energy after a free C 1s photoelectron: E_K(z) - IP(z) - IP(z+1) - IP(z+2) - excitation."""
+    e_k = P.K_EDGE_EV + P._ladder_ip(m, z) - float(m.ionisation_ev[0])
+    return e_k - sum(P._ladder_ip(m, z + i) for i in range(3)) - P.K_AUGER_EXCITATION_EV
+
+
+def test_every_v400_ladder_rises_and_its_anion_and_auger_thresholds_are_consistent():
+    for m in _ladders():
+        th = [float(P.state_threshold(m, z)) for z in m.charges]
+        assert all(b > a for a, b in zip(th, th[1:])), m.name
+        if -1 in m.ionisation_ev:
+            assert P.anion_valence_threshold(m) >= m.ionisation_ev[-1], m.name
+        assert all(_auger_energy_2(m, z) > 0.0 for z in m.charges if z >= 0), m.name
+
+
+# -- photoelectrons ----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("reference", [None, 6.5])
+def test_photoelectron_share_is_bounded_and_continuous(reference):
+    E = np.round(np.arange(5.0, 60.0, 0.001), 6)
+    for thr in (6.5, 9.0, 12.0, 18.0, 25.0):
+        ke, ei = photo.photoelectron_energy(E, thr, reference_ev=reference)
+        excess = np.clip(E - thr, 0.0, None)
+        assert np.all(ke <= excess + 1e-12) and np.all(ei >= -1e-12) and np.allclose(ke + ei, excess, atol=1e-12)
+        ref = thr if reference is None else reference
+        for e in (13.6, 21.9):                       # the joins, where the neutral sees them
+            k = np.abs(E - (e + thr - ref)) <= 0.01
+            assert np.abs(np.diff(ke[k])).max(initial=0.0) <= 0.01, (thr, e)
+
+
+@pytest.mark.xfail(strict=True, reason="statistical detachment's <E_k> switches at 13.6 eV (F6, until D-2)")
+def test_statistical_detachment_energy_is_continuous_at_the_lyman_limit():
+    for m in _mols():
+        e = np.array([13.6 - 1e-6, 13.6, 13.6 + 1e-6])
+        ek = P.statistical_detachment(m, Params(detachment="statistical"), energy_ev=e)[1]
+        assert abs(ek[2] - ek[1]) <= 0.01 * max(ek[1], 1e-3), m.name
+
+
+def test_statistical_detachment_energy_per_event_stays_below_the_excess():
+    for m in _mols():
+        for valence in (False, True):
+            p = Params(detachment="valence" if valence else "statistical")
+            ea = m.ionisation_ev[-1]
+            y, ek = P.statistical_detachment(m, p, energy_ev=P.E_PH, valence=valence)
+            on = P.E_PH > ea
+            assert np.all(ek[on] <= P.E_PH[on] - ea + 1e-12), m.name
