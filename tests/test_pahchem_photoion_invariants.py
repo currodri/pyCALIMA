@@ -220,3 +220,13 @@ def test_statistical_detachment_energy_per_event_stays_below_the_excess():
             y, ek = P.statistical_detachment(m, p, energy_ev=P.E_PH, valence=valence)
             on = P.E_PH > ea
             assert np.all(ek[on] <= P.E_PH[on] - ea + 1e-12), m.name
+
+
+def test_v400_library_holds_no_fitted_threshold():
+    """No v4.00 molecule needs a threshold from a step between levels (clean-up topic 3, A2): every one is DFT, also with
+    ``min_nc=0, include_superh=True``."""
+    import v400_records
+
+    assert len(_v400()) == 1417 and all(m.ip_source == "dft" for m in _v400())
+    wide = P.library_v400(v400_records.records(), min_nc=0, include_superh=True)
+    assert len(wide) == 1493 and all(m.ip_source == "dft" for m in wide)

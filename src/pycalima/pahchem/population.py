@@ -9,9 +9,9 @@ the molecules' abundances are fitted. In outline:
   ``V400_QC_DROPPED``; ``library_m20``, the Maragkoudakis+20 sample of PAHdb v3.20, for
   comparison). A molecule's thresholds are the DFT total-energy differences
   of its charge states (TOTAL_E, adiabatic; grade C), where both states share
-  one functional and basis; the others take a fit a + b / sqrt(N_C) to the
-  consistent pairs (``ip_source = "fit"``). Its edge-H counts (solo, duo,
-  trio, quartet) are PAHdb's.
+  one functional and basis; a step between states of different levels ends
+  the ladder, as a gap does. Its edge-H counts (solo, duo, trio, quartet) are
+  PAHdb's.
 - **Charge** (``charge_fractions``). A chain over the molecule's charge states
   (``Molecule.ionisation_ev`` holds the threshold of each step z -> z+1).
   PAHdb v4.00's thresholds are raised to the measured ones by CALIBRATED_SHIFTS
@@ -246,7 +246,7 @@ class Molecule:
     uids: dict                     # {Z: PAHdb UID}
     ip_ev: float                   # neutral -> cation
     ea_ev: float | None = None     # anion -> neutral, if the anion is in the library
-    ip_source: str = "dft"         # or "fit" (module docstring)
+    ip_source: str = "dft"         # or "fit" (``library_m20``: an IP from its a + b / sqrt(N_C) fit)
     ionisation_ev: dict | None = None   # {z: threshold of z -> z+1 [eV]}; default from ip_ev, ea_ev
     source: str = "pahdb-v3.20"
     stand_in_from: int | None = None    # the highest computed charge, where ``extend_ladder`` added stand-ins above it
@@ -413,9 +413,12 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
       outward from Z = 0: up while each step z -> z+1 has a threshold, and
       down likewise, so an unusable anion step drops the anion alone.
     - **Thresholds.** Step z -> z+1 is E(z+1) - E(z) from TOTAL_E where both
-      states share a functional and basis (6-31G* for nearly all). Otherwise a
-      fit a + b / sqrt(N_C) of that step over the consistent molecules is used,
-      and the molecule records it in ``ip_source`` ("fit" if any step needed it).
+      states share a functional and basis (6-31G* for nearly all). A step between
+      states computed at different levels is unusable and ends the ladder like a
+      gap; no v4.00 molecule needs more: C28H16- (BP86/6-31+G*) has no cation, and
+      C212H44++ (4-31G) is dropped for EA > IP. Until clean-up topic 3 (A2) such a
+      step took a fit a + b / sqrt(N_C) over the consistent pairs (``ip_source``
+      "fit"), which no molecule of the library used (UNRESOLVED C7).
     - **Selection.** min_nc <= N_C <= max_nc, H-bearing; species with H off
       the aromatic edges (super-hydrogenated, methylated, side chains) only
       with ``include_superh`` (they are separate molecules: their bond graph
@@ -434,8 +437,7 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
       before). A record failing ``qc_reason`` is dropped from its group before
       the ladder is built, so a failed neutral or cation removes the molecule
       (and its stand-ins), a failed dication ends the ladder at +1, and a
-      failed anion starts it at 0. The threshold fits are made before the QC,
-      as the total energies are not in question. v4.00 loses ``V400_QC_DROPPED``:
+      failed anion starts it at 0. v4.00 loses ``V400_QC_DROPPED``:
       rule 1, C98H28 (565)+ and ++ (3938 and 4440 cm^-1 modes carrying 51 and
       57 % of a 10 eV cascade's energy); rule 2, the cations of C84H24 (6512),
       C60H20 (10190), C94H26 (563), C82H24 (561), C94H26 (9481) and (9408)
@@ -464,16 +466,9 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
     for r in sorted(keep, key=lambda r: r["uid"]):
         groups.setdefault(r["graph"], {}).setdefault(r["charge"], r)
     level = lambda r: (str(r["method"]).lstrip("RU").upper(), r["basis"])
-    # per-step fits over consistent pairs
-    steps = {}
-    for g in groups.values():
-        for z in range(-1, 3):
-            if z in g and z + 1 in g and level(g[z]) == level(g[z + 1]) and g[z]["basis"] != "?":
-                steps.setdefault(z, []).append((g[z]["nc"], (g[z + 1]["total_e"] - g[z]["total_e"]) * HARTREE_EV))
-    coef = {z: np.polyfit(np.array(v)[:, 0] ** -0.5, np.array(v)[:, 1], 1) for z, v in steps.items() if len(v) > 10}
     if qc not in ("drop", "off"):
         raise ValueError(f"qc must be 'drop' or 'off', not {qc!r}")
-    if qc == "drop":                                     # after the fits: the total energies are not in question
+    if qc == "drop":
         dropped = {}
         for g in groups.values():
             for z in [z for z in g if qc_reason(g[z])]:
@@ -486,17 +481,13 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
         if 0 not in g or 1 not in g:
             continue
         neu = g[0]
-        thresholds, fitted = {}, False
+        thresholds = {}
 
         def step(z):                                 # threshold of z -> z+1 [eV], or None if unusable
-            nonlocal fitted
             a, b = g[z], g[z + 1]
             if level(a) == level(b) and a["basis"] != "?":
                 return (b["total_e"] - a["total_e"]) * HARTREE_EV
-            if z in coef:
-                fitted = True
-                return float(np.polyval(coef[z], neu["nc"] ** -0.5))
-            return None
+            return None                              # mismatched levels end the ladder, as a gap does
 
         # the ladder outward from Z = 0: up from the neutral, then down from it, each stopping at its first gap or
         # unusable step (until 2026-12 one loop from the anion up stopped at an unusable -1 -> 0 and lost the cation side)
@@ -520,7 +511,7 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
             {"aliphatic": off_edge(neu), "ch3": neu["n_ch3"]} if include_superh else {})
         sk = bare.get(neu.get("carbon_graph"))
         out.append(Molecule(f"{formula} ({neu['uid']})", neu["nc"], neu["nh"], edges, species, {z: g[z]["uid"] for z in zs},
-                            thresholds[0], thresholds.get(-1), "fit" if fitted else "dft",
+                            thresholds[0], thresholds.get(-1), "dft",
                             {z: thresholds[z] for z in zs[:-1]}, "pahdb-v4.00",
                             bare={z: ames_suite.species_from_record(r, f"PAHdb v4.00 UID {r['uid']} (bare)")
                                   for z, r in sk.items()} if sk else None))
