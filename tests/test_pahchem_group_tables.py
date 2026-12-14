@@ -97,6 +97,20 @@ def test_kernels_of_different_yield_rules_do_not_combine():
         G.combine(ks, np.ones(2), L0, L1, lT=G.LT[::10])
 
 
+def test_the_stamp_names_the_ladders_the_molecules_use():
+    """The meta stamps each molecule's own ladder rule, shifts and step fit (R4): a molecule shifted by the caller and
+    left alone by threshold_calibration "none" is stamped with its shifts, not with none."""
+    _, lib = _v400()
+    raw = [m for m in lib if G.complete(m)][:3]
+    pre = population.shift_thresholds(raw, population.CALIBRATED_SHIFTS)
+    for mols, cal, rule, shifts in ((pre, "none", "dft", population.CALIBRATED_SHIFTS),
+                                    (raw, "none", "dft", {}),
+                                    (raw, "measured_v1", "measured_v1", population.CALIBRATED_SHIFTS_V1)):
+        used = population.calibrate_thresholds(mols, Params(threshold_calibration=cal))
+        fit = population.LADDER_STEP_FIT if rule == "dft" else population.LADDER_STEP_FIT_V1
+        assert G.ladder_stamp(used) == "ladders=" + repr([(rule, sorted(shifts.items()), fit)]).replace(" ", ""), cal
+
+
 @pytest.mark.parametrize("detachment", ["jochims", "statistical", "valence"])
 def test_photons_between_the_electron_affinity_and_5_ev_detach_anions(detachment):
     mol = _molecule()

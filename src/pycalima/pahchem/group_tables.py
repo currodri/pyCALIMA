@@ -190,6 +190,16 @@ def combine(kernels, weights, L0, L1, n_E=N_E_PER_GROUP, Ts=rg.TS_GRID, lT=LT, l
                 k_ad=float(avg["k_ad"]))
 
 
+def ladder_stamp(mols):
+    """The ladders the molecules use, from the molecules themselves: each distinct (``Molecule.ladder_rule``, its
+    ``ladder_shifts``) with the step fit that rule extends on (LADDER_STEP_FIT, or LADDER_STEP_FIT_V1 for "measured_v1").
+    Until clean-up topic 3, R4 the stamp named the shifts of ``Params.threshold_calibration``, which misstated molecules
+    the caller had shifted already (``hydrogen_tables.library``; ``calibrate_thresholds`` leaves them alone)."""
+    fits = {"dft": pop.LADDER_STEP_FIT, "measured_v1": pop.LADDER_STEP_FIT_V1}
+    ladders = sorted({(m.ladder_rule, tuple(sorted(m.ladder_shifts.items()))) for m in mols})
+    return "ladders=" + repr([(r, list(sh), fits[r]) for r, sh in ladders]).replace(" ", "")
+
+
 def build_bin_table(library, weights, params=Params(),
                     group_L0=rg.DEFAULT_GROUP_L0, group_L1=rg.DEFAULT_GROUP_L1, n_E=N_E_PER_GROUP,
                     Ts=rg.TS_GRID, lT=LT, workers=1, label=""):
@@ -218,7 +228,7 @@ def build_bin_table(library, weights, params=Params(),
             f"attachment_ea_half={params.attachment_ea_half} attachment_ea_width={params.attachment_ea_width} "
             f"attachment_nc_half={params.attachment_nc_half} attachment_nc_power={params.attachment_nc_power} attachment_f_low={params.attachment_f_low} uv_cross_section={photo.uv_model_key(params.uv_cross_section)} "
             f"threshold_calibration={params.threshold_calibration} "
-            f"calibrated_shifts={sorted({'measured': pop.CALIBRATED_SHIFTS, 'measured_v1': pop.CALIBRATED_SHIFTS_V1}.get(params.threshold_calibration, {}).items())} "
+            f"{ladder_stamp(mols)} "
             f"partition={params.photoelectron_partition} yield_euv={params.yield_euv}")
     return combine(kernels, w[w > 0], group_L0, group_L1, n_E, Ts, lT, label, meta)
 
