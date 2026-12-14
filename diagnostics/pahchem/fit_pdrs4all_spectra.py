@@ -39,7 +39,7 @@ each. Per template the shape is fitted at the middle cell, the conditions are
 scanned with that shape, and the shape is refitted at the best cell and the
 scan repeated. Band ratios are then measured on the fitted PAH spectrum.
 
-    fit_pdrs4all_spectra.py --templates .../orionbar.dat --library v400 --ip-shift=-1:0.37,0:0.6,1:0.64,2:0.64 --stretch-scale lab
+    fit_pdrs4all_spectra.py --templates .../orionbar.dat --library v400 --ip-shift=-1:0.37,0:0.6,1:0.33,2:0.64 --stretch-scale lab
 """
 import argparse
 import dataclasses

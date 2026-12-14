@@ -507,7 +507,9 @@ def yield_wenzel2020(energy_ev, ip_ev, nc, alpha=0.3) -> np.ndarray:
 #: AE2+ 10.2 eV, B from population.LADDER_STEP_FIT), less its 21 % calibration error, 0.66: every shortfall at Z = +1
 #: (fragmentation too) taken as the window's, so the largest u_c the cation data allow, and the bound. One calibration
 #: point; the window has no published validation (opt-in, a bound). 0.357 since clean-up topic 3 (B1, LADDER_STEP_FIT
-#: refitted on DFT steps: 3.510 eV at N_C 30 instead of 3.551); 0.354 before
+#: refitted on DFT steps: 3.510 eV at N_C 30 instead of 3.551); 0.354 before. It applies under every
+#: ``Params.threshold_calibration``, "measured_v1" included, so "measured_v1" with ``coulomb_escape="window"`` is not
+#: bitwise to before topic 3 (its thresholds are; R5)
 ESCAPE_DEPTH = 0.357
 
 

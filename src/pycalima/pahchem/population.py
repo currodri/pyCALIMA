@@ -260,7 +260,8 @@ class Molecule:
     threshold_offsets: dict = field(default_factory=dict)   # {z: eV} ``shift_thresholds`` added to the DFT thresholds
     # the whole calibration ``shift_thresholds`` applied ({z: eV}, also for steps the molecule lacks), and how
     # ``extend_ladder`` continues the ladder: "dft" (on the DFT step, then the calibration of min(z, 2); clean-up topic 3) or
-    # "measured_v1" (the calibrated step repeated, before); ``extension_step``
+    # "measured_v1" (the calibrated step repeated, before); ``extension_step``. "dft" is the default of every molecule,
+    # ``library_m20``'s and hand-built ones too, whose extended ladders therefore moved with LADDER_STEP_FIT (R5)
     ladder_shifts: dict = field(default_factory=dict)
     ladder_rule: str = "dft"
     _cache: dict = field(default_factory=dict, repr=False, compare=False)
@@ -294,6 +295,10 @@ def library_m20(path=None, min_nc=0, all_anions=False):
       ``all_anions`` from the whole of PAHdb v3.20, Table H3's first.
 
     ``path`` is the PAHdb v3.20 ASCII file (default ``ames_suite.ascii_path()``).
+
+    The molecules take ``Molecule.ladder_rule`` "dft" and no calibration (``calibrate_thresholds`` leaves them), so their
+    ladders above the highest computed charge continue on LADDER_STEP_FIT, refitted in clean-up topic 3 (B1): not bitwise
+    to before (R5).
     """
     from pycalima.pahchem import ames_suite, maragkoudakis2020
 
@@ -1526,7 +1531,9 @@ def calibrate_thresholds(library, params=Params()):
     thresholds of then); "none" leaves them (the DFT ladder, continued on the DFT step). Molecules the
     caller shifted (an explicit calibration, a scan of other shifts; ``shift_thresholds(lib, {})`` too, which keeps
     the DFT thresholds) and other sources (``library_m20``'s PAHdb v3.20, mostly 4-31G; hand-built molecules) are kept
-    as they are. ``Population`` and ``group_tables.build_bin_table`` call it."""
+    as they are. Those keep ``Molecule.ladder_rule`` "dft", so since clean-up topic 3 (B1) their extended ladders
+    continue on the refitted LADDER_STEP_FIT, not bitwise to before (R5). ``Population`` and
+    ``group_tables.build_bin_table`` call it."""
     mode = params.threshold_calibration
     if mode not in ("measured", "measured_v1", "none"):
         raise ValueError(f"threshold_calibration must be 'measured', 'measured_v1' or 'none', not {mode!r}")
