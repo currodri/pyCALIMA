@@ -100,7 +100,7 @@ class Params:
     # or "li_draine" everywhere (before); these two are deprecated (DEPRECATED_UV_CROSS_SECTIONS)
     uv_cross_section: str = "octopus_library"
     ir_scale: float = 1.0                    # ad hoc sensitivity factor on every IR Einstein A (scaled_einstein_a); not an RF proxy
-    yield_model: str = "jochims"             # or "lepage"
+    yield_model: str = "jochims"             # or "lepage": BaselineModel Montillaud+13's eV form; Population Le Page+01 eq. 14 as printed, ramped to unity above 13.6 eV
     yield_cation: str = "wenzel"             # Z = +1 where Wenzel+20 applies (N_C >= 32, IP2 < 11.3); or "jochims"
     # population only, Z >= +2 (no yield measured): "none" (the lab laws, unity above max(20 eV, IP)), "window" (opt-in
     # bound: capped by photo.yield_coulomb_window, the Coulomb-bound electrons autoionising against relaxation, u_c from
@@ -115,7 +115,7 @@ class Params:
     ionising_photons_heat: bool = False
     # charge
     capture_scale: float = 1.0
-    detachment: str = "valence"              # anion photodetachment: "valence" (statistical + valence photodetachment; default since 2026-10-25, the only one passing V2 and V14), "statistical" (population: WD01 prompt + detailed-balance delayed), "jochims" (Jochims at the EA, every electron taking E - EA; the default before) or "unity" above it
+    detachment: str = "valence"              # population only (BaselineModel detaches with Jochims at the EA); anion photodetachment: "valence" (statistical + valence photodetachment; default since 2026-10-25, the only one passing V2 and V14), "statistical" (population: WD01 prompt + detailed-balance delayed), "jochims" (Jochims at the EA, every electron taking E - EA; the default before) or "unity" above it
     # cation capture (population and BaselineModel): "lab_cold" (chemistry.lab_sticking on the photo-ion data, the
     # default since 2026-11-02; measured at N_C 10-16 only, its rise to 1 by N_C ~ 40 an extrapolation), "lab_pahs" (every PAH
     # point), "bt94" (sticking 1, the default before), "lab_trend" (chemistry.lab_recombination_factor) or "wd01" (comparison:

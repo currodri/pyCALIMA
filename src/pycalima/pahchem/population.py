@@ -198,7 +198,8 @@ def _run_jobs(build, jobs, workers, keep):
 #: yields exceed ~2x. A state whose threshold lies above it (highly charged) ionises from its threshold on, not below
 #: (``_yield``); no yield above +1 -> +2 has been measured.
 Y_UNITY_EV = 20.0
-#: the RAMSES-RTZ group edges above 13.6 eV, the PARTITION_NODES energies and the C K edge [eV]
+#: the RAMSES-RTZ group edges above 13.6 eV, the PARTITION_NODES energies, the C K absorption edge (Henke's 284.2 eV,
+#: ``impact.K_EDGE_EV``) and the neutral's C 1s ionisation energy (K_IONISATION_EV) [eV]
 EUV_NODES_EV = (15.2, 18.0, 20.0, 21.9, 24.59, 54.42, 284.2, 291.0)
 
 
@@ -652,8 +653,11 @@ def _chain_fractions(ups, down, live):
 
 
 # -- C 1s (K-shell) absorption (stage 3, 2026-11-03) ------------------------------------------------------------------
-#: where the C 1s continuum starts in the library's cross section: Verner's atomic C 1s [eV]
-K_EDGE_EV = 291.0
+#: the neutral's C 1s ionisation energy [eV], where the photoelectron is free (Verner+96's atomic 291.0 eV; benzene's gas
+#: value is 290.42 eV): E_K(0) of ``kshell_branching``. The 1s vacancies start below it, at sigma_K's first point
+#: (282.1 eV, the 1s -> pi* resonances: the "stay" branch). Not ``impact.K_EDGE_EV`` (284.2 eV, Henke's absorption edge,
+#: where the collisions' K vacancies start); until clean-up topic 3 (A6) this was population.K_EDGE_EV too
+K_IONISATION_EV = 291.0
 #: per K vacancy (docs/physics/pah-photophysics/open-questions.md): the fluorescence yield of C (Krause 1979, JPCRD 8, 307,
 #: Table 3: 2.8e-3), and the share of the Auger decays that eject two electrons, 9 % (range 7-12 %): the C 1s hydrocarbons of
 #: Sci. Rep. 8, 16405 (2018), Table 1 (CH4 6.3, C2H2 8.2, C2H4 8.5, C2H6 8.8 %), at an aromatic carbon's valence-electron count
@@ -789,7 +793,7 @@ def _convolve(a, b):
 
 
 #: photon grid of the K-shell rates [eV]: the measured edge from its first point (282.1 eV), then to 10 keV
-K_GRID = np.unique(np.concatenate([np.arange(282.0, 320.0 + 1e-9, 0.05), np.geomspace(320.0, 1e4, 400), [K_EDGE_EV]]))
+K_GRID = np.unique(np.concatenate([np.arange(282.0, 320.0 + 1e-9, 0.05), np.geomspace(320.0, 1e4, 400), [K_IONISATION_EV]]))
 
 
 def sigma_kshell(nc, params, energy_ev):
@@ -816,7 +820,7 @@ def _photoelectron(mol, z, params, energy_ev):
     from the continuum (above the edge), the edge E_K(z) [eV] and the Coulomb window's depth D [eV] (``kshell_branching``)."""
     E = np.asarray(energy_ev, dtype=float)
     ip = _ladder_ip(mol, z)
-    e_k = K_EDGE_EV + ip - float(mol.ionisation_ev[0])
+    e_k = K_IONISATION_EV + ip - float(mol.ionisation_ev[0])
     depth = max(z + 1, 0) * (_ladder_ip(mol, z + 1) - ip)
     free = E >= e_k
     in_window = ~free & (E >= e_k - depth) if depth > 0 else np.zeros_like(free)
@@ -835,7 +839,7 @@ def _photoelectron(mol, z, params, energy_ev):
 def kshell_branching(mol, z, params, energy_ev):
     """(P[0..3] of dz per C 1s absorption on ``energy_ev``, E_K(z) [eV], depth D [eV]).
 
-    The 1s electron lands at E' = E - E_K(z), E_K(z) = K_EDGE_EV + IP(z) - IP(0) (the core level shifts with the charge as the
+    The 1s electron lands at E' = E - E_K(z), E_K(z) = K_IONISATION_EV + IP(z) - IP(0) (the core level shifts with the charge as the
     valence does). Above 0 it escapes. In the Coulomb window, -D <= E' < 0 with D = (z+1) times the ion's IP step, it is bound
     and escapes as the valence electrons do there (``Params.coulomb_escape``: all with "none", 1 / (1 + (u_c/u)^1.5) with
     "window", none with "y2"). Below the window (the 1s -> pi* resonances) it stays. The hole then fluoresces (K_FLUORESCENCE)
@@ -1275,7 +1279,9 @@ def anion_valence_threshold(mol):
     LADDER_STEP_TOL off the fit, the step is LADDER_STEP_FIT's (``ladder_step``), the one ``extend_ladder`` gives such
     a molecule, so both ladders agree. At least the EA. C24H12 3.55, C54H18 3.75, C96H24 3.88 eV with the calibrated
     shifts. Until 2026-11-02 the step without an IP(+1) was WD01's e^2/a (1 + 0.3 A/a) at the disc radius, which is
-    0.78x (0.73-0.85x) the DFT steps: the threshold was ~0.5 eV higher."""
+    0.78x (0.73-0.85x) the DFT steps: the threshold was ~0.5 eV higher. The floor at the EA holds for 26 v4.00 molecules
+    (2 IP(0) - IP(+1) < EA, e.g. C76H22 (6614): 2.02 against 3.14 eV): their valence photoemission starts at the EA, on
+    top of the prompt detachment, as a conductor's would (EA = IP(0) less one step)."""
     th = mol.ionisation_ev
     ipv = th[0] - ladder_step(mol, th[1] - th[0] if 1 in th else None)
     return max(float(ipv), float(th[-1]))

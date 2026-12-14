@@ -387,7 +387,9 @@ def impact_collisions(proj: Projectile, t_ev: float, nc: int, nh: int, charge: i
 
 # --- what a collision leaves behind -----------------------------------------
 
-#: carbon K edge [eV] (Henke+93)
+#: carbon K edge [eV] (Henke+93): the absorption edge, where the collisions' K vacancies start (every ionisation above it
+#: takes dz = +2 here); not population.K_IONISATION_EV (291.0 eV, the neutral's 1s ionisation energy, below which the
+#: photoabsorptions' 1s -> pi* "stay" branch removes one charge). Clean-up topic 7 aligns the two
 K_EDGE_EV = 284.2
 #: Mean excitation of the doubly charged ion after a carbon K hole relaxes by KVV Auger decay, above its ground state:
 #: "an average excitation of about 17.3 eV" over the benzene Auger spectrum (Huo+23, EPJD 77, 181, Sect. 3, citing

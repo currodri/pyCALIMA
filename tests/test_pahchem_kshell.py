@@ -55,7 +55,7 @@ def test_kshell_branching_sums_to_one_and_follows_the_edge(escape):
         assert np.allclose(prob[2][above], (1 - w) * (1 - f)) and np.allclose(prob[3][above], (1 - w) * f)
         resonance = E < e_k - depth                # 1s -> pi*: the electron stays, one Auger electron leaves
         assert np.allclose(prob[1][resonance], (1 - w) * (1 - f))
-        assert e_k == pytest.approx(P.K_EDGE_EV + P._ladder_ip(mol, z) - mol.ionisation_ev[0])
+        assert e_k == pytest.approx(P.K_IONISATION_EV + P._ladder_ip(mol, z) - mol.ionisation_ev[0])
         window = ~above & ~resonance
         if escape == "none":
             assert np.allclose(prob[2][window], (1 - w) * (1 - f))

@@ -180,7 +180,7 @@ def test_kshell_branching_sums_to_one_and_the_valence_split_holds():
 # -- ladders -----------------------------------------------------------------------------------------------------------
 def _auger_energy_2(m, z):
     """The double-Auger pair's energy after a free C 1s photoelectron: E_K(z) - IP(z) - IP(z+1) - IP(z+2) - excitation."""
-    e_k = P.K_EDGE_EV + P._ladder_ip(m, z) - float(m.ionisation_ev[0])
+    e_k = P.K_IONISATION_EV + P._ladder_ip(m, z) - float(m.ionisation_ev[0])
     return e_k - sum(P._ladder_ip(m, z + i) for i in range(3)) - P.K_AUGER_EXCITATION_EV
 
 

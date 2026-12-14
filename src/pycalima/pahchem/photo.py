@@ -529,7 +529,7 @@ def yield_coulomb_window(energy_ev, ip_ev, depth_ev, u_c=ESCAPE_DEPTH) -> np.nda
     against its relaxation into vibrations, adding (6 D^2 / (E_h + D)^3)(E_h I1 + D I2) (``_window_moments``). u_c = inf
     is WD01's y2 (no bound electron escapes), u_c = 0 unit yield. The yield is a function of E_h / D alone: 6 I2(u_c) at
     threshold (0.58 at ``ESCAPE_DEPTH``, every electron bound), a dip of the parabola to 0.55 at E_h = 0.14 D, 0.73 at
-    E_h = D, 1 far above. Zero below IP. docs/physics/pahchem-gas-coupling.md section 2.2c.
+    E_h = D, 1 far above. Zero below IP. docs/physics/pah-photophysics/photoionisation.md.
     """
     E = np.asarray(energy_ev, dtype=float)
     eh = np.maximum(E - ip_ev, 0.0)
@@ -546,7 +546,7 @@ def yield_coulomb_window(energy_ev, ip_ev, depth_ev, u_c=ESCAPE_DEPTH) -> np.nda
 #: near threshold (exponent ~2, Hartman+13 Table I). One curve through coronene (Hartman+13 Fig. 8, parent ions: a lower
 #: limit, the dications fragment before detection), pentacene (their Fig. 9), C60 (Kafle+08 Fig. 2, every charge-2
 #: product) and C60+ (Baral+16 Tables I-III) within ~40 %: 0.06, 0.10, 0.15, 0.22 at x = 12, 18, 27, 60 eV. Nothing is
-#: measured above +1, and the same curve is taken at every charge. docs/physics/pahchem-gas-coupling.md section 2.2c
+#: measured above +1, and the same curve is taken at every charge. docs/physics/pah-photophysics/photoionisation.md
 DOUBLE_MAX, DOUBLE_HALF_EV = 0.25, 22.0
 
 
