@@ -1442,22 +1442,13 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
         ek = np.divide(y_p * np.clip(E - ea, 0.0, None) + (1.0 - y_p) * y_v * ek_v
                        + rest * p_det * eps_cm / dos.CM_PER_EV, y, out=np.zeros_like(E), where=y > 0)
         # above 13.6 eV: valence photoemission from the anion, rising to unity at Y_UNITY_EV, with the
-        # electron energy of photo.photoelectron_energy (threshold the valence one, else EA). The yield of 13.6 eV keeps
-        # its mixture, the shares frozen there and each electron's energy at E (prompt E - EA, valence ek_v(E), delayed its
-        # 13.6 eV mean: the detailed balance is computed to 13.6 eV only); only the ramp's increment takes the
-        # photoemission energy (clean-up topic 3, D-2; until then every electron above 13.6 eV took it, a jump in <E_k>,
-        # C96H24- 0.16 -> 5.3 eV with "statistical")
+        # electron energy of photo.photoelectron_energy (threshold the valence one, else EA)
         hi = grid[~lo]
         y_out, ek_out = np.empty_like(grid), np.empty_like(grid)
         y_out[lo], ek_out[lo] = y[:-1], ek[:-1]          # in the input order: the grid need not be sorted
-        y_hi = np.clip(y[-1] + (1.0 - y[-1]) * (hi - lyman) / (Y_UNITY_EV - lyman), 0.0, 1.0)
-        ek_pe = photo.photoelectron_energy(hi, ipv, params.photoelectron_partition,
-                                           reference_ev=ref if valence else None)[0]   # EA: not the ladder
-        ek_v_hi = (photo.photoelectron_energy(hi, ipv, params.photoelectron_partition, reference_ev=ref)[0] if valence
-                   else np.zeros_like(hi))
-        held = (y_p[-1] * (hi - ea) + (1.0 - y_p[-1]) * y_v[-1] * ek_v_hi + rest[-1] * p_det[-1] * eps_cm[-1] / dos.CM_PER_EV)
-        y_out[~lo] = y_hi
-        ek_out[~lo] = np.divide(held + (y_hi - y[-1]) * ek_pe, y_hi, out=np.zeros_like(hi), where=y_hi > 0)
+        y_out[~lo] = np.clip(y[-1] + (1.0 - y[-1]) * (hi - lyman) / (Y_UNITY_EV - lyman), 0.0, 1.0)
+        ek_out[~lo] = photo.photoelectron_energy(hi, ipv, params.photoelectron_partition,
+                                                 reference_ev=ref if valence else None)[0]   # EA: not the ladder
         mol._cache[key] = (y_out, ek_out)
     return mol._cache[key]
 
