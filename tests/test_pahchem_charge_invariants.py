@@ -6,7 +6,6 @@ Ported from the topic's code-scan checks (results/pahchem/cleanup_2026-12/04-cha
 """
 import numpy as np
 import pytest
-from scipy.linalg import null_space
 
 from pycalima.pahchem import chemistry, dos
 from pycalima.pahchem import population as P
@@ -62,10 +61,33 @@ def test_electron_source_is_the_protons_less_the_ion_driven_up_flux(ad, env):
                 assert abs(a - b) <= 1e-12 * max(a, b), (pop.library[s].name, i)
 
 
-# -- the charge solve against a dense null-space solve ----------------------------------------------------------------
+# -- the charge solve against an exact dense solve --------------------------------------------------------------------
+def _exact_stationary(Q, digits=40):
+    """The steady state x Q = 0, sum x = 1, of the generator Q in ``digits`` digits (mpmath), with Q's diagonal the
+    exact negative sum of its off-diagonals. A float null space of the same Q is off by up to ~1e-6 where f ~ 1e-10
+    (clean-up topic 4 review, R3: its round-off in the diagonal, not the chain, sets the difference)."""
+    mp = pytest.importorskip("mpmath")
+    n = Q.shape[0]
+    with mp.workdps(digits):
+        A = mp.matrix(n, n)
+        for r in range(n):
+            for c in range(n):
+                if r != c and Q[c, r] != 0.0:
+                    A[r, c] = mp.mpf(float(Q[c, r]))
+        for c in range(n):
+            A[c, c] = -mp.fsum(mp.mpf(float(Q[c, k])) for k in range(n) if k != c and Q[c, k] != 0.0)
+        for c in range(n):
+            A[n - 1, c] = mp.mpf(1)
+        b = mp.matrix(n, 1)
+        b[n - 1] = mp.mpf(1)
+        x = mp.lu_solve(A, b)
+        return np.array([float(x[i]) for i in range(n)])
+
+
 def _dense_agreement(pop, env, f, with_protons):
-    """(max |f - f_dense| / f over f > 1e-10, max |row sum| / max |Q|): the generator Q of each molecule's live slots
-    from the solve's own arrays (steps landing on no live slot dropped, as the chain drops them), its null vector."""
+    """(max |f - f_exact| / f over f > 1e-10, max |row sum| / max |Q|): the generator Q of each molecule's live slots
+    from the solve's own arrays (steps landing on no live slot dropped, as the chain drops them), its exact steady
+    state (``_exact_stationary``)."""
     live = pop._live(P.field_shape(env))
     up = pop._single_up(env)
     down = pop._capture_rates(env.temperature_k) * env.n_e
@@ -87,8 +109,7 @@ def _dense_agreement(pop, env, f, with_protons):
                 Q[a, a] -= down[s, i]
                 Q[a, a - 1] += down[s, i]
         rows = max(rows, float(np.abs(Q.sum(axis=1)).max() / np.abs(Q).max()))
-        v = null_space(Q.T)[:, 0]
-        v = v / v.sum()
+        v = _exact_stationary(Q)
         m = f[s, idx] > 1e-10
         worst = max(worst, float(np.max(np.abs(f[s, idx][m] - v[m]) / f[s, idx][m])))
     return worst, rows
@@ -271,9 +292,8 @@ def test_knockout_ladders_of_check_charge_ladder_euv_solve_at_every_psi():
     """C11 (c02c): ``Params(double_ionisation="knockout")``, the five molecules of ``check_charge_ladder_euv`` (C150H30 and
     C216H36 routed), Kurucz 40 kK cut at 13.6 eV and at 100 eV, psi 1e2-1e6: every psi solves (an IndexError before
     clean-up topic 4 A2), every live state of the solve balances its in- and out-flux to 1e-12, and the solve agrees
-    with the dense null-space solve to 1e-6 where f > 1e-6. Below that the dense solve's round-off leads: at 100 eV its
-    null vector balances the states only to ~1e-7 (G-C11 run: up to 8.7e-6 apart at f ~ 1e-10, where the chain balances
-    them to 5e-15)."""
+    with the exact dense solve (``_exact_stationary``) to 1e-6 where f > 1e-10. A float null space was off by up to
+    8.7e-6 there (its own round-off: the review measured the chain within 8.6e-15 of the exact solve)."""
     names = ("C24H12 (18)", "C54H18 (37)", "C96H24 (108)", "C150H30 (612)", "C216H36 (615)")
     pop = P.Population(P.shift_thresholds(_raw(names), P.CALIBRATED_SHIFTS), WINDOWS,
                        params=Params(double_ionisation="knockout"))
@@ -288,7 +308,7 @@ def test_knockout_ladders_of_check_charge_ladder_euv_solve_at_every_psi():
             assert worst <= 1e-6 and rows <= 1e-12 and balance <= 1e-12, (e_max, psi, worst, balance)
 
 
-def _dense_agreement_redirected(pop, env, f, f_min=1e-6):
+def _dense_agreement_redirected(pop, env, f, f_min=1e-10):
     """``_dense_agreement`` with the protons of ``Params.fission`` and the redirect of the steps past a routed top
     (``_routed``: the H-bearing share 1 - f(N_H = 0) of them lands on the top), at the converged f, over f > ``f_min``;
     and the solve's worst state balance |(f Q)_a| / (in + out flux of a) over f > 1e-10."""
@@ -316,8 +336,7 @@ def _dense_agreement_redirected(pop, env, f, f_min=1e-6):
                 Q[a, a] -= down[s, i]
                 Q[a, a - 1] += down[s, i]
         rows = max(rows, float(np.abs(Q.sum(axis=1)).max() / np.abs(Q).max()))
-        v = null_space(Q.T)[:, 0]
-        v = v / v.sum()
+        v = _exact_stationary(Q)
         fs = f[s, idx]
         m = fs > f_min
         worst = max(worst, float(np.max(np.abs(fs[m] - v[m]) / fs[m])))
