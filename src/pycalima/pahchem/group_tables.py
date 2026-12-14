@@ -56,6 +56,7 @@ from __future__ import annotations
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+import warnings
 
 import numpy as np
 
@@ -279,10 +280,40 @@ def write_bin_table(t, path):
     return path
 
 
+def stale_stamps(meta):
+    """What in a table's parameter line differs from the current code: the cold lab sticking fit
+    (``lab_sticking_fit_cold``, changed by clean-up topic 4 C1) and the ladders' step fits (``ladders=``, per rule).
+    A list of messages, empty when both agree or are absent (tables written before the stamps)."""
+    import ast
+    import re
+
+    out = []
+    m = re.search(r"lab_sticking_fit_cold=\(([^)]*)\)", meta)
+    if m:
+        now = tuple(f"{x:.6g}" for x in chemistry.lab_sticking_fit("cold"))
+        if tuple(m.group(1).split(",")) != now:
+            out.append(f"lab_sticking_fit_cold ({m.group(1)}) differs from the current fit ({','.join(now)})")
+    m = re.search(r"ladders=(\S+)", meta)              # ladder_stamp writes it without spaces
+    if m:
+        fits = {"dft": pop.LADDER_STEP_FIT, "measured_v1": pop.LADDER_STEP_FIT_V1}
+        try:
+            ladders = ast.literal_eval(m.group(1))
+        except (ValueError, SyntaxError):
+            ladders = []
+        for rule, _, fit in ladders:
+            if rule in fits and tuple(fit) != tuple(fits[rule]):
+                out.append(f"the {rule!r} ladder step fit {tuple(fit)} differs from the current {tuple(fits[rule])}")
+    return out
+
+
 def read_bin_table(path):
+    """A table written by ``write_bin_table``. Warns when its stamped fits differ from the current code
+    (``stale_stamps``): the table is then stale, re-export it."""
     with open(path) as fh:
         lines = fh.read().splitlines()
     meta = lines[1][2:] if len(lines) > 1 and lines[1].startswith("#") else ""
+    for msg in stale_stamps(meta):
+        warnings.warn(f"{path}: {msg}; re-export the table", stacklevel=2)
     it = iter(ln for ln in lines if ln.strip() and not ln.startswith("#"))
     version, nz, ng, _, _, ni, n_mol = (int(x) for x in next(it).split())
     if version != FORMAT_VERSION:
