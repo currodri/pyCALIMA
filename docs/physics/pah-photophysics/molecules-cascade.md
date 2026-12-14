@@ -240,8 +240,9 @@ becomes one level at its peak, with $f$ from the band's integral, if $f \ge 10^{
   C$_{54}$H$_{18}^+$ it is 17 to 210 times Malloci's for the mixed structure.
 - Only cations carry levels. No RF has been measured for a neutral PAH, and none for a PAH anion.
 
-The choice of levels, and so the population default, is settled on the absorption page
-({doc}`absorption`).
+The library's levels were examined on the absorption page ({doc}`absorption`): they agree with Malloci et al.
+(2007) for C$_{54}$H$_{18}^+$ but not for C$_{24}$H$_{12}^+$, and the rate jumps between neighbouring sizes.
+That check failed, so the population's RF stays off.
 
 Storage-ring experiments give measured RF rates to test the model. With Malloci levels on the PAHdb v4.00
 modes, the model is below both measurements:
