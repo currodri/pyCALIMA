@@ -1,6 +1,7 @@
 """How much absorption and anion photodetachment the population's 1 eV grid floor leaves out (clean-up topic 2, E1).
 
-The population's photon grid starts at 1 eV (``population.E_PH_MIN_EV``, the RTZ 1-5.6 eV group's edge). On a
+The population's photon grid started at 1 eV (the RTZ 1-5.6 eV group's edge) until this check found enough below it
+to move ``population.E_PH_MIN_EV`` to 0.5 eV (E2, the user's decision); it still measures the share below 1 eV. On a
 0.3-13.6 eV grid this measures, for C24/C54/C96 at Z = -1, 0, +1:
 
 - the share of the absorbed energy, int E sigma F dE, below 1 eV (and what it adds to the population's 1-13.6 eV total);

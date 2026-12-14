@@ -386,3 +386,69 @@ def test_rf_levels_have_cations_only_and_photo_takes_them():
     assert photo.rf_levels(24, 0, "uvlib") == ()
     assert photo.rf_levels(30, 1, "uvlib", None, "mixed") == tuple(
         (e * photo._CM_PER_EV, f) for e, f in uvlib.rf_levels(30, 1, "mixed"))
+
+
+# ---- the photon grid from 0.5 eV (clean-up topic 2, E2) ------------------------------------------------------------
+
+def _grid_from(e_min):
+    """E_PH as built from ``e_min`` (population's construction)."""
+    fuv, step = population.E_PH_FUV, population._D_STEP
+    vis = np.concatenate([fuv[0] + step * np.arange(-round(float(fuv[0] - e_min) / step), 0), [fuv[0] - 1e-6]])
+    return np.concatenate([vis, fuv, population._euv_grid()])
+
+
+def test_the_photon_grid_starts_at_half_an_ev_and_keeps_its_nodes_above_1_ev():
+    assert population.E_PH_MIN_EV == 0.5 and E_PH[0] == pytest.approx(0.5, abs=1e-12)
+    assert Environment("x", 1.0, 1.0, 1.0, 100.0, None).field_e_min_ev == population.E_PH_MIN_EV
+    old = _grid_from(1.0)
+    assert np.array_equal(E_PH, _grid_from(population.E_PH_MIN_EV))
+    assert np.array_equal(E_PH[E_PH >= old[0]], old)
+    assert np.all(np.isin(population.E_PH_VIS, population.E_DEP))
+
+
+OLD_FIELDS = {("draine", 1.0): lambda: fields.draine1978(g0=1.0, e_min=1.0, old_stars=1.0),
+              ("draine", 10.0): lambda: fields.draine1978(g0=1.0, e_min=1.0, old_stars=10.0),
+              ("kurucz", 10000): lambda: fields.kurucz(10000, 1.0, e_min=1.0),
+              ("kurucz", 40000): lambda: fields.kurucz(40000, 1.0, e_min=1.0),
+              ("powerlaw", 1.2, fields.LYMAN_EV, 0.5): lambda: fields.powerlaw(1.2, 1.0, e_min=1.0, e_max=fields.LYMAN_EV)}
+
+
+@pytest.mark.parametrize("shape", list(OLD_FIELDS))
+def test_rates_above_1_ev_are_unchanged(shape):
+    """The default shapes now reach 0.5 eV; their absorption rates restricted to E >= 1 eV are the 1 eV field's to
+    1e-6 (Kurucz exactly; Draine + old stars and the power law build their own grid from e_min, so their flux on E_PH
+    moves by <= 4.2e-6 pointwise, <= 3.7e-7 in the rates), and they do reach below 1 eV."""
+    g = _grid_from(1.0)
+    new, old = population._unit_field(shape).flux_on(E_PH), OLD_FIELDS[shape]().flux_on(g)
+    m, mo = E_PH >= 1.0 - 1e-9, g >= 1.0 - 1e-9
+    np.testing.assert_allclose(new[E_PH > 1.0 + 1e-9], old[g > 1.0 + 1e-9], rtol=5e-6, atol=0.0)
+    for nc in (24, 54, 96):
+        for z in (-1, 0, 1):
+            a = np.trapezoid((new * photo.sigma_uv(nc, z, E_PH))[m], E_PH[m])
+            b = np.trapezoid((old * photo.sigma_uv(nc, z, g))[mo], g[mo])
+            assert a == pytest.approx(b, rel=1e-6, abs=0.0), (nc, z)
+            if shape[0] == "kurucz":
+                assert a == b
+    assert new[E_PH < 1.0].max() > 0.0
+
+
+def test_shapes_that_start_at_5_ev_are_unchanged():
+    """("draine",), Draine without old stars, starts at 5 eV: its flux on the grid is the old one node for node, and its
+    rates agree to the last bit or two (np.trapezoid's pairwise sum regroups over the 20 extra zero cells)."""
+    f, g = population._unit_field(("draine",)), _grid_from(1.0)
+    F, Fo = f.flux_on(E_PH), f.flux_on(g)
+    assert np.all(F[E_PH < g[0]] == 0.0) and np.array_equal(F[E_PH >= g[0]], Fo)
+    for z in (-1, 0, 1):
+        s_new, s_old = photo.sigma_uv(54, z, E_PH), photo.sigma_uv(54, z, g)
+        assert f.photon_rate(s_new, E_PH) == pytest.approx(f.photon_rate(s_old, g), rel=1e-14, abs=0.0)
+
+
+@pytest.mark.parametrize("model", photo.UV_CROSS_SECTIONS)
+def test_sigma_is_finite_and_non_negative_below_1_ev(model):
+    E = E_PH[E_PH < 1.0]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        for nc in (16, 24, 54, 96, 216):
+            for z in (-1, 0, 1, 2):
+                s = population.absorption_sigma(nc, z, E, model, detach_ea=0.47 if z == -1 else None)
+                assert np.all(np.isfinite(s)) and s.min() >= 0.0, (model, nc, z)

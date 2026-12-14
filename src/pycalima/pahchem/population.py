@@ -210,10 +210,13 @@ def _euv_grid(e_max_ev=500.0, n=161):
 
 
 _D_STEP = (E_PH_FUV[-1] - E_PH_FUV[0]) / (E_PH_FUV.size - 1)
-#: lowest photon energy of the population [eV]: the RTZ 1-5.6 eV group's edge; below 5 eV photons detach anions
-#: (EA ~0.5-2.5 eV) and heat the cations, which absorb in the visible
-E_PH_MIN_EV = 1.0
-#: photon-energy grid of the population [eV]: 1-5 eV in the baseline's 0.025 eV steps with a node 1e-6 eV below
+#: lowest photon energy of the population [eV]: below 5 eV photons detach anions (EA ~0.5-2.5 eV) and heat the cations,
+#: which absorb in the near IR. 0.5 eV since clean-up topic 2 (E2, the user's decision, 2026-12-13): with 1 eV (the RTZ
+#: 1-5.6 eV group's edge, before) Draine + old stars put up to 9.5 % of a mixed C54 ion's absorbed energy and ~19 % of
+#: coronene-'s prompt detachment below the grid (diagnostics/pahchem/check_sub1ev.py). The ions' bands there are
+#: TD-LDA's, which no measurement checks below ~0.5 eV, and the RF levels stop at 0.5 eV too
+E_PH_MIN_EV = 0.5
+#: photon-energy grid of the population [eV]: 0.5-5 eV in the baseline's 0.025 eV steps with a node 1e-6 eV below
 #: 5 eV (fields cut at 5 eV then fall to zero at once), the baseline's 5-13.6 eV grid, then log-spaced to 500 eV
 E_PH_VIS = np.concatenate([E_PH_FUV[0] + _D_STEP * np.arange(-round(float(E_PH_FUV[0] - E_PH_MIN_EV) / _D_STEP), 0),
                            [E_PH_FUV[0] - 1e-6]])
@@ -223,7 +226,7 @@ E_PH = np.concatenate([E_PH_VIS, E_PH_FUV, _euv_grid()])
 #: energy-deposit grid of the cascades [eV]. Non-ionising absorptions deposit E (always < Y_UNITY_EV); ionisations
 #: deposit the ion's internal energy (``photo.photoelectron_energy``) if ``Params.ionising_photons_heat`` (in the absorbing
 #: state; ``Params.ionisation_heating`` puts it in the product, ``ionisation_deposits``). It holds
-#: every 1-13.6 eV photon node (so cut fields integrate exactly as before), steps of the same 0.025 eV from 0.1 to
+#: every 0.5-13.6 eV photon node (so cut fields integrate exactly as before), steps of the same 0.025 eV from 0.1 to
 #: 21 eV, and nodes 1e-6 eV outside 5 and 13.6 eV for sharp edges; the lowest 0.1 eV (a fraction of a cascade
 #: bin) is left out.
 E_DEP = np.unique(np.concatenate([E_PH_FUV[0] + _D_STEP * np.arange(-int(round((E_PH_FUV[0] - 0.1) / _D_STEP)),
@@ -1588,7 +1591,7 @@ def transfer_cooling(mol, z, env, params=Params()):
 
 def env_field(env):
     """The radiation field of a ``baseline.Environment`` as the population sees it: G0 times ``_unit_field`` of its
-    ``field_shape`` (with the 1 eV start and the unscaled old stars of a Draine cell)."""
+    ``field_shape`` (with the E_PH_MIN_EV start and the unscaled old stars of a Draine cell)."""
     f1 = _unit_field(field_shape(env))
     return fields.RadiationField(f1.energy_ev, env.g0 * f1.photon_flux, f1.name,
                                  tuple((f, env.g0 * w) for f, w in f1.parts))
@@ -1910,8 +1913,10 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 #: 11 (2026-11-29) band-cut fields counted once at their edges (``fields.RadiationField.flux_on``) and Kurucz fields to
 #: their e_max cut; 12 (2026-11-30) the portable keys of ``_feed``, which changed every key (the bases are unchanged);
 #: 13 (2026-12-13) recurrent-fluorescence levels in every cascade (``rf_levels``) and ``StateBasis.rf_power`` (no
-#: change without levels, and the default has none).
-BASIS_VERSION = 13
+#: change without levels, and the default has none); 14 (2026-12-13, clean-up topic 2 E2) the photon grid from 0.5 eV
+#: (E_PH_MIN_EV; E_PH feeds the basis, bare and super-H keys too, so all of them change; fields that start at or above
+#: 1 eV keep their rates).
+BASIS_VERSION = 14
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key)
 TSHARES_VERSION = 1
 #: bump when the summed fields (``_unit_field`` "sum") change, so that their stored bases, shares and bare and super-H
@@ -4146,7 +4151,7 @@ class Population:
         ``statistical_detachment`` (prompt E - EA, valence the photoelectron share above
         ``anion_valence_threshold``, delayed ~0.1 eV). The top state's EUV ionisations
         (``chain_overflow``) heat the gas too, although the chain does not follow their charge. eps is the photoelectric efficiency, Gamma over
-        the power the molecule absorbs on E_PH: all of it, 1-500 eV (1-13.6 eV for fields cut at the Lyman limit), as
+        the power the molecule absorbs on E_PH: all of it, 0.5-500 eV (0.5-13.6 eV for fields cut at the Lyman limit; from 1 eV before clean-up topic 2 E2), as
         Berné+22 and WD01 define it and as the observed I_gas / (I_PAH + I_gas) measures it (5-13.6 eV before
         2026-10-24; BT94's 6-13.6 eV convention differs).
         Recombination cooling is not subtracted here. With ``Params.hydrogen_chain = "joint"`` the sums of

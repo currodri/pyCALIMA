@@ -67,8 +67,8 @@ Everything else is pahchem's default: fission routing (R1), the C 1s live-state 
 cold limit, the super-H chain to N_H0 + 4. No ad hoc factor enters (R5). The kernels store their Params
 (``AnchorKernels.params``).
 
-**Groups not built** (``valid`` False, ``why``): those below pahchem's lowest photon energy
-(``population.E_PH_MIN_EV``, 1 eV), the 0.1-1 eV group of the standard eight. The groups reaching the C K edge (from
+**Groups not built** (``valid`` False, ``why``): those below the kernels' lowest photon energy
+(KERNEL_E_MIN_EV, 1 eV), the 0.1-1 eV group of the standard eight. The groups reaching the C K edge (from
 282 eV, ``population.K_GRID``) are built since PR #40 (2026-11-29): before it pahchem's joint chain raised in every
 such field, its deposit check a round-off false positive (found 2026-11-28, P2).
 
@@ -123,6 +123,13 @@ def agn_groups():
     return np.asarray(AGN_GROUP_L0, float), np.asarray(AGN_GROUP_L1, float)
 
 
+#: the lowest photon energy the kernels are built from [eV]: pahchem's photon grid started here
+#: (``population.E_PH_MIN_EV``) until pahchem clean-up topic 2 (E2, 2026-12-13), which moved it to 0.5 eV. Held at
+#: 1 eV so that the kernels (GSD paused) are unchanged; lowering it to E_PH_MIN_EV would build the 0.1-1 eV group from
+#: there, a GSD decision
+KERNEL_E_MIN_EV = 1.0
+
+
 def group_validity(L0, L1):
     """(valid[g], why[g]): the groups the kernels are built for, and why the others are not (module docstring)."""
     from pycalima.pahchem import population as P
@@ -130,8 +137,8 @@ def group_validity(L0, L1):
     L0, L1 = np.asarray(L0, float), np.asarray(L1, float)
     if L0.shape != L1.shape or np.any(L1 <= L0):
         raise ValueError("each group needs L0 < L1")
-    valid = L1 > P.E_PH_MIN_EV
-    why = tuple("" if v else f"below pahchem's lowest photon energy ({P.E_PH_MIN_EV:g} eV)" for v in valid)
+    valid = L1 > KERNEL_E_MIN_EV
+    why = tuple("" if v else f"below the kernels' lowest photon energy ({KERNEL_E_MIN_EV:g} eV)" for v in valid)
     return valid, why
 
 
@@ -531,7 +538,7 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
 
     photon = {}
     for g in np.nonzero(valid)[0]:
-        lo, hi = max(L0[g], P.E_PH_MIN_EV), L1[g]
+        lo, hi = max(L0[g], KERNEL_E_MIN_EV), L1[g]
         for a, alpha in enumerate(alphas):
             f_unit[g, a], e_mean[g, a] = band_photons(photon_environment(1.0, alpha, lo, hi))
             reg = read(photon_environment(G0_TINY, alpha, lo, hi))
@@ -539,7 +546,7 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
     # the collision columns, under the first valid group's first slope (every charge is live in any shape, and no
     # collision rate depends on it)
     g_b = int(np.nonzero(valid)[0][0])
-    lo_b, hi_b, a_b = max(L0[g_b], P.E_PH_MIN_EV), L1[g_b], alphas[0]
+    lo_b, hi_b, a_b = max(L0[g_b], KERNEL_E_MIN_EV), L1[g_b], alphas[0]
     kinds = ("e", "H", *ions)
     coll = {}
     for t, lgt in enumerate(lt):
@@ -609,7 +616,7 @@ def prepare(mols, L0=None, L1=None, alphas=ALPHAS, params_kw=None, cache_dir=Non
     if L0 is None or L1 is None:
         L0, L1 = standard_groups()
     valid, _ = group_validity(L0, L1)
-    jobs = [(m, a, max(L0[g], P.E_PH_MIN_EV), L1[g], params_kw, cache_dir) for m in mols
+    jobs = [(m, a, max(L0[g], KERNEL_E_MIN_EV), L1[g], params_kw, cache_dir) for m in mols
             for g in np.nonzero(valid)[0] for a in alphas]
     jobs.sort(key=lambda j: (-j[0].nc, -j[3]))
     if workers > 1:
