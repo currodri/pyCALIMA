@@ -2007,12 +2007,19 @@ def wd01_capture_ratio(nc, z, temperature_k):
     return float(k) / chemistry.electron_capture(nc, z, temperature_k)
 
 
+#: (capture_model, capture_t_power) of the clips of ``_capture_factor`` already warned of
+_CLIP_WARNED = set()
+
+
 def _capture_factor(mol, z, params, temperature_k=300.0):
     """Factor on BT94 capture by charge z: the cation sticking of ``Params.capture_model`` and ``capture_t_power`` (cations and
     dications only).
 
     The lab trend is capped at ``CAPTURE_MAX`` (and at ``capture_cap`` if
-    lower). A ``capture_scale`` that alone exceeds the classical limit raises.
+    lower). A ``capture_scale`` that alone exceeds the classical limit raises. Every factor is clipped at
+    ``CAPTURE_MAX``, the classical limit 1/0.82, with a warning once per (capture_model, capture_t_power) where the clip
+    binds (clean-up topic 4, A6): with ``capture_t_power`` 0.25 the C54H18 and C96H24 cations' 2.34, 1.57 and 1.32 at
+    10, 50 and 100 K became 1.22 silently, so the T^-0.75 of the label does not hold below ~150 K for N_C >~ 40.
     """
     if params.capture_scale > CAPTURE_MAX * (1 + 1e-12):
         raise ValueError(f"capture_scale {params.capture_scale} exceeds the classical limit {CAPTURE_MAX:.3f}")
@@ -2028,6 +2035,13 @@ def _capture_factor(mol, z, params, temperature_k=300.0):
         f *= wd01_capture_ratio(mol.nc, z, temperature_k)
     if z >= 1 and params.capture_t_power:
         f *= (float(temperature_k) / 300.0) ** (-params.capture_t_power)
+    if f > CAPTURE_MAX and (params.capture_model, params.capture_t_power) not in _CLIP_WARNED:
+        import warnings
+
+        _CLIP_WARNED.add((params.capture_model, params.capture_t_power))
+        warnings.warn(f"capture factor {f:.3g} (capture_model {params.capture_model!r}, capture_t_power "
+                      f"{params.capture_t_power}; {mol.nc} C, charge {z}, {float(temperature_k):g} K) clipped at the "
+                      f"classical limit 1/0.82 (population.CAPTURE_MAX); warned once per model and power", stacklevel=2)
     return min(f, CAPTURE_MAX)
 
 

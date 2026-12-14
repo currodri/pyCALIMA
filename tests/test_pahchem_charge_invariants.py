@@ -352,3 +352,25 @@ def test_jump_chain_solves_without_runtime_warnings():
         assert knock._jump_rates(cut, knock._single_up(cut)) is not None and not knock._live(P.field_shape(cut)).all()
         g = _pop(Params(fission=False)).charge_matrix(power)
     assert np.all(np.isfinite(f)) and np.all(np.isfinite(g))
+
+
+# -- the capture clip (A6) --------------------------------------------------------------------------------------------
+def test_capture_clip_warns_where_it_binds():
+    """``capture_t_power`` 0.25 on C54H18+ at 10 K exceeds the classical limit 1/0.82: the factor is clipped there with a
+    warning (once per model and power); the default capture never reaches the clip."""
+    import warnings
+    from types import SimpleNamespace
+
+    mol = SimpleNamespace(nc=54)
+    P._CLIP_WARNED.clear()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for z in (0, 1, 2):
+            for T in (10.0, 100.0, 1e3, 1e4):
+                assert P._capture_factor(mol, z, Params(), T) <= P.CAPTURE_MAX
+    p = Params(capture_t_power=0.25)
+    with pytest.warns(UserWarning, match="clipped at the classical limit"):
+        assert P._capture_factor(mol, 1, p, 10.0) == P.CAPTURE_MAX
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert P._capture_factor(mol, 1, p, 50.0) == P.CAPTURE_MAX            # warned once already
