@@ -916,7 +916,9 @@ def kshell_rates(mol, z, params, field1):
     first (a double Auger's two electrons from the mixture of their half energies: the means exact).
     The product keeps K_AUGER_EXCITATION_EV + E*; the fluorescence branch (0.3 %) is given the same, an overestimate for it
     (+0.2 % of the K absorbed power, the photon taking the rest).
-    The electrons lose what they leave: E* and the extra charges' ionisation energies (the product's IP)."""
+    The electrons' power is what the absorbed photons leave after the fluorescence photons, the products' heat and the
+    charges' ionisation energies on the ladder (R1: closed by construction; before, each collisional charge was priced at
+    the IP of z+2)."""
     E = K_GRID
     tw = _trapezoid_weights(E)
     rate = sigma_kshell(mol.nc, params, E) * params.sigma_scale * field1.flux_on(E) * tw   # per K_GRID node [s^-1]
@@ -970,16 +972,13 @@ def kshell_rates(mol, z, params, field1):
     e_star = np.arange(n_e) * ESCAPE_DE
     k_node = R[1:] @ _node_split(e_star)              # [dz - 1, node]; dz = 0 changes no charge and is not followed
     k = k_node.sum(axis=1)
-    # what the electrons give the molecule per outgoing electron of energy T: E* plus the extra charges' IP
-    x_t = np.einsum("tde,d->t", tab, np.arange(n_dz) * _ladder_ip(mol, zp)) + np.einsum("tde,e->t", tab, e_star)
-
-    def x_at(t):
-        c, j, u = _log_t_weights(t)
-        return np.where(c, (1.0 - u) * x_t[j] + u * x_t[np.minimum(j + 1, x_t.size - 1)], 0.0)
-    t_free = t_photo[free & (rate > 0.0)]
-    power = float(np.sum(branches["free"][0] * (t_free - x_at(t_free))))
-    for r_b, a1, a2 in branches.values():
-        power += float(np.sum(r_b * (1 - w) * ((1 - f) * (a1 - x_at(a1)) + f * (a2 - 2.0 * x_at(0.5 * a2)))))
+    # the electrons' power by subtraction (clean-up topic 3, R1): what is absorbed less the fluorescence photons (the rest
+    # of each fluorescing branch), the products' K_AUGER_EXCITATION_EV + E* and the charges' work IP(z) ... IP(z+dz-1) on
+    # the ladder (``_ladder_ip`` past the top). Until R1 each outgoing electron's collisional charges were priced at
+    # IP(zp) (residual up to 5.7e-3 of the absorbed power, the gas heating overstated)
+    ips = np.cumsum([_ladder_ip(mol, z + i) for i in range(k.size)])
+    fluo = rate * w * (free * (e_k - ip[0] - xk) + np.where(free, 0.0, pe) * (E - ip[0] - xk) + (1.0 - pe) * E)
+    power = float(np.sum(rate * E) - np.sum(fluo) - np.sum(k_node * (xk + HEAT_NODES_EV[None, :])) - np.sum(k * ips))
     hi = E > E_PH[-1]
     absorbed_hi = float(np.sum(np.where(hi, rate * E, 0.0)))
     s_ph = sigma_kshell(mol.nc, params, E_PH) * params.sigma_scale

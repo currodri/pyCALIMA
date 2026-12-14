@@ -271,12 +271,27 @@ def _k_closure(m, z, p, f1):
     return (absorbed - power - heat - work - fluo) / absorbed
 
 
+def _k_direct_power(m, z, p, f1):
+    """The C 1s electrons' power [eV s^-1] summed directly over the escaping electrons' energies, no collisions: free
+    photoelectrons E - E_K, then each branch's Auger electrons (D-1) at e_a1 (one) or e_a2 (two sharing it)."""
+    E = P.K_GRID
+    rate = P.sigma_kshell(m.nc, p, E) * p.sigma_scale * f1.flux_on(E) * P._trapezoid_weights(E)
+    pe, free, e_k, _ = P._photoelectron(m, z, p, E)
+    ip = [P._ladder_ip(m, z + i) for i in range(3)]
+    X, w, f = P.K_AUGER_EXCITATION_EV, P.K_FLUORESCENCE, P.K_DOUBLE_AUGER
+    e_a1 = e_k - ip[0] - ip[1] - X
+    branches = [(rate * free, e_a1, e_a1 - ip[2]), (rate * np.where(free, 0.0, pe), e_a1 - (e_k - E), e_a1 - (e_k - E) - ip[2]),
+                (rate * (1.0 - pe), E - ip[0] - X, E - ip[0] - ip[1] - X)]
+    power = float(np.sum(rate * free * (E - e_k)))
+    return power + sum(float(np.sum(r * (1 - w) * ((1 - f) * a1 + f * a2))) for r, a1, a2 in branches)
+
+
 @pytest.mark.parametrize("escape", ["none", "window", "y2"])
 def test_kshell_branches_close_the_energy_budget(escape, monkeypatch):
-    """Each C 1s branch takes its own Auger energy (clean-up topic 3, D-1): without the outgoing electrons' collisions
-    the absorbed power is the electrons', the product's, the work and the fluorescence photons' to 1e-12. With them the
-    residual (<= 5.7e-3 in this power law, from 2.8e-2 before D-1) is the collisions': every collisional charge priced at
-    IP(z+2) in ``escape_table`` and the table capped at the chain's top (topic 7, impact)."""
+    """Each C 1s branch takes its own Auger energy (clean-up topic 3, D-1): without the outgoing electrons' collisions the
+    electrons' power of ``kshell_rates`` is the sum of their escape energies to 1e-12 (the independent check of the branch
+    budgets). With the collisions the power is computed by subtraction (R1), so the budget closes to round-off; before R1
+    each collisional charge was priced at IP(z+2), a residual up to 5.7e-3 (C24 +4) and 4.9e-3 at C54 -1."""
     f1 = P._unit_field(SHAPES["powerlaw"])
     p = Params(coulomb_escape=escape)
     orig = P.escape_table
@@ -286,11 +301,13 @@ def test_kshell_branches_close_the_energy_budget(escape, monkeypatch):
         t[:, 0, 0] = 1.0
         return t
     for m in _mols()[:2]:
-        with_collisions = [_k_closure(m, z, p, f1) for z in m.charges]
-        monkeypatch.setattr(P, "escape_table", no_collisions)
         assert max(abs(_k_closure(m, z, p, f1)) for z in m.charges) <= 1e-12, m.name
+        monkeypatch.setattr(P, "escape_table", no_collisions)
+        for z in m.charges:
+            direct = _k_direct_power(m, z, p, f1)
+            assert abs(P.kshell_rates(m, z, p, f1)[3] - direct) <= 1e-12 * direct, (m.name, z)
+            assert abs(_k_closure(m, z, p, f1)) <= 1e-12, (m.name, z)
         monkeypatch.setattr(P, "escape_table", orig)
-        assert max(map(abs, with_collisions)) <= 1e-2, m.name
 
 
 # -- ladders -----------------------------------------------------------------------------------------------------------
