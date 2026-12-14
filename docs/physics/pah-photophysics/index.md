@@ -48,10 +48,10 @@ are:
 |---|---|---|
 | UV absorption | `uv_cross_section = "octopus_library"` (Octopus TD-DFT library, neutrals shifted up 0.4 eV) | {doc}`absorption` |
 | Vibrational modes, cooling | `modes = "parent"`, `recurrent_fluorescence = True`, `rf_levels = "malloci07"` (RF in the baseline parents only; off in the population) | {doc}`molecules-cascade` |
-| Photoionisation yield | `yield_model = "jochims"`, `yield_cation = "wenzel"` | {doc}`photoionisation` |
-| Charge ladder | `charge_ladder = "cold_limit"`, `threshold_shifts = "dft_ladder"`, `threshold_calibration = "measured"` | {doc}`photoionisation` |
+| Photoionisation yield | `yield_model = "jochims"`, `yield_cation = "wenzel"`, `yield_euv = "unity20"` (Coulomb window and double ionisation off: `coulomb_escape = "none"`, `double_ionisation = "none"`) | {doc}`photoionisation` |
+| Charge ladder | `charge_ladder = "cold_limit"`, `threshold_shifts = "dft_ladder"`, `threshold_calibration = "measured"` (per-step shifts, the ladder continued on the DFT step) | {doc}`photoionisation` |
 | Inner-shell ionisation | `kshell = "auger"` | {doc}`photoionisation` |
-| Photoelectrons | `photoelectron_reference = "neutral"`, `ionisation_heating = True` | {doc}`photoionisation` |
+| Photoelectrons | `photoelectron_partition = 0.46`, `photoelectron_reference = "neutral"`, `ionisation_heating = True` | {doc}`photoionisation` |
 | Anion photodetachment | `detachment = "valence"` | {doc}`photoionisation` |
 | Electron capture and attachment | `capture_model = "lab_cold"`, `attachment_model = "size"` | {doc}`charge-balance` |
 | Recombination | `recombination_heating = True`, `recombination_dissociation = True` | {doc}`charge-balance` |
