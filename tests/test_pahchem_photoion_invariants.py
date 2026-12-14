@@ -109,15 +109,19 @@ def test_default_yield_steps_to_unity_at_twenty_ev():
     assert Params().yield_euv == "unity20" and _steps(y, 19.95, 20.05).max() > 0.02
 
 
-def test_yields_have_no_step_above_the_threshold():
-    """Above its threshold no state's yield steps by more than 0.02 on a 1 meV grid to 40 eV, the top state included.
-    The anion is checked from 0.1 eV above its EA: its statistical detachment rises from 0 to 0.15 within 1 meV of the EA
-    and by up to 0.023 per meV just above (C24H12-), under either ``yield_euv``."""
+@pytest.mark.parametrize("variant", ["default", "lepage"])
+def test_yields_have_no_step_above_the_threshold(variant):
+    """From its threshold (the 1 meV step across it included) no state's yield steps by more than 0.02 to 40 eV under
+    ``yield_euv="continued"``, the top state included; with ``yield_model="lepage"`` the states above 13.6 eV take
+    Jochims+96 from their threshold (R2: the ramp jumped at it, C54 +3/+4/+5 0.199/0.636/1.0). The anion is checked from
+    0.1 eV above its EA: its statistical detachment rises from 0 to 0.15 within 1 meV of the EA and by up to 0.023 per meV
+    just above (C24H12-), under either ``yield_euv``."""
+    p = replace(VARIANTS[variant], yield_euv="continued")
     for m in _mols():
         for z in m.charges:
             T = float(P.state_threshold(m, z)) + (0.1 if z == -1 else 0.0)
-            y = P._yield(m, z, CONTINUED, energy_ev=E_FINE)
-            assert _steps(y, T + 0.002, 40.0).max(initial=0.0) <= 0.02, (m.name, z)
+            y = P._yield(m, z, p, energy_ev=E_FINE)
+            assert _steps(y, T, 40.0).max(initial=0.0) <= 0.02, (m.name, z)
 
 
 def test_yield_is_zero_at_every_threshold():
