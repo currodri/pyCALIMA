@@ -233,3 +233,22 @@ def test_v400_library_holds_no_fitted_threshold():
     assert len(_v400()) == 1417 and all(m.ip_source == "dft" for m in _v400())
     wide = P.library_v400(v400_records.records(), min_nc=0, include_superh=True)
     assert len(wide) == 1493 and all(m.ip_source == "dft" for m in wide)
+
+
+def test_photoelectron_power_default_is_photoelectron_energy():
+    """``photo.photoelectron_power`` without ``electron_energy_ev`` takes ``photoelectron_energy``'s electrons (nodes above
+    13.6 eV, the hole held above 21.9 eV; clean-up topic 3, A5): it closes with the hole energy it leaves."""
+    shape = SHAPES["powerlaw"]
+    f1 = P._unit_field(shape)
+    sigma, ip = photo.sigma_uv(54, 0, P.E_PH, "li_draine"), 6.5
+    y = photo.yield_jochims1996(P.E_PH, ip)
+    ke, ei = photo.photoelectron_energy(P.E_PH, ip)
+    g = photo.photoelectron_power(f1, sigma, y, P.E_PH, ip)
+    assert g == photo.photoelectron_power(f1, sigma, y, P.E_PH, ip, electron_energy_ev=ke)
+    excess = f1.photon_rate(sigma * y * np.clip(P.E_PH - ip, 0.0, None), P.E_PH)
+    assert g + f1.photon_rate(sigma * y * ei, P.E_PH) == pytest.approx(excess, rel=1e-12)
+
+
+def test_deposit_spectrum_needs_the_electron_energy_when_ionisations_heat():
+    with pytest.raises(ValueError, match="electron_ev"):
+        P.deposit_spectrum(P._unit_field(("draine",)), np.ones(P.E_PH.size) * 1e-16, np.zeros(P.E_PH.size), 6.5, True, None)

@@ -1136,8 +1136,10 @@ def state_threshold(mol, z):
 
 def electron_energy(mol, z, params=Params(), energy_ev=E_PH):
     """<E_k> [eV] of the electron of each ionisation (detachment) out of charge z on ``energy_ev``: the share
-    ``Params.photoelectron_partition`` of the excess over ``state_threshold`` for Z >= 0, all of it for the anion below
-    13.6 eV (``photo.photoelectron_energy``), or the energies of ``statistical_detachment``."""
+    ``Params.photoelectron_partition`` of the excess over ``state_threshold`` for Z >= 0 (``photo.photoelectron_energy``),
+    the energies of ``statistical_detachment`` for the anion with ``Params.detachment`` "statistical" or "valence", and
+    with "jochims" or "unity" all of the excess E - EA at every energy (partition 1: the share is capped at 1 above
+    13.6 eV too; C24H12- at 30 eV takes 29.5 eV)."""
     if z == -1 and params.detachment in ("statistical", "valence"):
         return statistical_detachment(mol, params, energy_ev=energy_ev, valence=params.detachment == "valence")[1]
     return photo.photoelectron_energy(energy_ev, state_threshold(mol, z), 1.0 if z < 0 else params.photoelectron_partition,
@@ -2083,13 +2085,15 @@ def deposit_grid(field, sigma, yield_):
     return np.concatenate([E_DEP, E_PH[(E_PH > E_DEP[-1]) & (np.arange(E_PH.size) <= last)]])
 
 
-def deposit_spectrum(field, sigma, yield_, threshold_ev, ionising_heat, electron_ev=None, e_dep=None):
+def deposit_spectrum(field, sigma, yield_, threshold_ev, ionising_heat, electron_ev, e_dep=None):
     """h(e_dep) [s^-1 eV^-1]: the rate at which absorptions leave internal energy E_dep in the molecule.
 
     Non-ionising absorptions, sigma (1 - Y) F, deposit the photon energy. Ionisations, sigma Y F, deposit the ion's
     internal energy if ``ionising_heat``, else nothing (as before 2026-10-22): E - threshold - <E_k>, with the
     electron's <E_k> on E_PH from ``electron_ev`` (``electron_energy``, so that the anion's detached electron and
-    the energy left behind add up to the excess), by default that of ``photo.photoelectron_energy``.
+    the energy left behind add up to the excess), required with ``ionising_heat`` (None otherwise). Until clean-up
+    topic 3 (A5) it defaulted to ``photo.photoelectron_energy`` at the photon reference and partition 0.46, which no
+    caller in pahchem used and which differed from ``Params``' defaults.
     Each photon bin's rate is split between its two neighbouring deposit bins, conserving the rate. ``e_dep``: the
     state's grid (``deposit_grid``; E_DEP by default).
     """
@@ -2103,9 +2107,8 @@ def deposit_spectrum(field, sigma, yield_, threshold_ev, ionising_heat, electron
     if ionising_heat:
         w = np.asarray(sigma) * y * F * _trapezoid_weights(E_PH)          # ionisations per photon bin [s^-1]
         if electron_ev is None:
-            _, e_int = photo.photoelectron_energy(E_PH, threshold_ev)
-        else:
-            e_int = np.clip(E_PH - threshold_ev - np.asarray(electron_ev, dtype=float), 0.0, None)
+            raise ValueError("ionising_heat needs electron_ev (electron_energy)")
+        e_int = np.clip(E_PH - threshold_ev - np.asarray(electron_ev, dtype=float), 0.0, None)
         keep = (w > 0) & (e_int >= e_dep[0]) & (e_int <= e_dep[-1])
         i = np.clip(np.searchsorted(e_dep, e_int[keep], side="right") - 1, 0, e_dep.size - 2)
         f = (e_int[keep] - e_dep[i]) / (e_dep[i + 1] - e_dep[i])
@@ -4141,8 +4144,8 @@ class Population:
         """Gas heating by photoelectrons at ``env``: (Gamma[s] [erg s^-1 per molecule], Gamma_z[s, slot], eps[s]).
 
         Gamma_z = G0 f(z) int sigma Y F gamma (E - IP_z) dE over the charge distribution of ``charge_matrix``,
-        gamma = ``Params.photoelectron_partition`` for Z >= 0 and 1 for detachment below 13.6 eV, and ``photo.photoelectron_energy``
-        above; with ``Params.detachment = "statistical"`` or ``"valence"`` the anion's electrons take the energies of
+        gamma = ``Params.photoelectron_partition`` for Z >= 0 below 13.6 eV and ``photo.photoelectron_energy`` above, and 1
+        for detachment at every energy (``electron_energy``); with ``Params.detachment = "statistical"`` or ``"valence"`` the anion's electrons take the energies of
         ``statistical_detachment`` (prompt E - EA, valence the photoelectron share above
         ``anion_valence_threshold``, delayed ~0.1 eV). The top state's EUV ionisations
         (``chain_overflow``) heat the gas too, although the chain does not follow their charge. eps is the photoelectric efficiency, Gamma over

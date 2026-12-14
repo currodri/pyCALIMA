@@ -1076,7 +1076,7 @@ def test_a_summed_field_of_abutting_bands_has_the_rates_of_its_parts(parts):
         """Photons, absorbed power, ionisation rate, photoelectric power, heating spectrum and deposits of ``f``."""
         return [f.photon_rate(np.ones(E.size), E), f.photon_rate(sigma * E, E), photo.ionisation_rate(f, sigma, y, E),
                 photo.photoelectron_power(f, sigma, y, E, ip), photo.heating_spectrum(f, sigma, y, E),
-                population.deposit_spectrum(f, sigma, y, ip, True, e_dep=e_dep)]
+                population.deposit_spectrum(f, sigma, y, ip, True, photo.photoelectron_energy(population.E_PH, ip)[0], e_dep=e_dep)]
 
     def check(got, want, k=1.0):
         for g, v in zip(got, want, strict=True):       # the spectra's round-off on the scale of each
@@ -1363,7 +1363,7 @@ def test_k_h_table_interpolates_the_multiphoton_steady_state():
     sigma = photo.sigma_uv(mol.nc, 1, population.E_PH)
     own = pop.library[0]                         # the population's copy: its ladder, so +1 is not the top state
     h = population.deposit_spectrum(population._unit_field(shape), sigma, population._yield(own, 1),
-                                    population.state_threshold(own, 1), False)
+                                    population.state_threshold(own, 1), False, None)
     cm = energy_me.CascadeModel(sp.freqs_cm, sp.einstein_a, pop.e_max_cm, pop.de_cm)
     E, counts = dos.beyer_swinehart(sp.freqs_cm, cm.energy_cm[-1] + 200.0)
     ts = rates.transition_state_for_entropy(sp.freqs_cm, 3050.0, pop.p.h_even[1], n_scaled=5)

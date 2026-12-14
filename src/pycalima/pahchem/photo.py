@@ -617,7 +617,9 @@ def photoelectron_energy(energy_ev, threshold_ev, partition=PHOTOELECTRON_PARTIT
     The shares were measured on neutrals, at photon energies. ``reference_ev`` (the molecule's neutral IP) reads them
     for a state of another threshold at E - (threshold - reference): every occupied level of a PAH moves alike with its
     charge (Octopus LDA ladders of C24-C216, -1 to +2: one shift to +-0.05 eV from the HOMO to > 16 eV below it), so its
-    holes at a given excess are its neutral's, the hole above included. None: at E itself.
+    holes at a given excess are its neutral's, the hole above included. None (this function's default): at E itself,
+    the photon reference; ``population`` passes the neutral IP (``Params.photoelectron_reference`` "neutral", its
+    default).
     """
     E = np.asarray(energy_ev, dtype=float)
     excess = np.clip(E - threshold_ev, 0.0, None)
@@ -636,13 +638,15 @@ def photoelectron_power(field, sigma_cm2, yield_, energy_ev, threshold_ev, parti
     """Kinetic energy given to the gas by photoelectrons, int sigma Y F <E_k> dE [eV s^-1].
 
     The same sigma, yield and threshold as ``ionisation_rate``, so the heating and the charge balance share
-    one rate. <E_k> = ``partition`` (E - threshold), the share of the excess the electron carries (the default
-    for photoionisation; 1 if the electron takes all of it), unless ``electron_energy_ev`` gives the mean
-    energy per event on ``energy_ev`` directly (e.g. ``population.statistical_detachment``).
+    one rate. <E_k> is ``photoelectron_energy``'s at ``partition`` (the share of the excess below 13.6 eV, 1 if the
+    electron takes all of it; the measured nodes above, and the hole energy held above 21.9 eV), at the photon
+    reference, unless ``electron_energy_ev`` gives the mean energy per event on ``energy_ev`` directly (e.g.
+    ``population.electron_energy``). Until clean-up topic 3 (A5) the default was ``partition`` (E - threshold) at every
+    energy, without the nodes or the hole cap; below 13.6 eV the two agree.
     """
     E = np.asarray(energy_ev, dtype=float)
     if electron_energy_ev is None:
-        ek = partition * np.clip(E - threshold_ev, 0.0, None)
+        ek = photoelectron_energy(E, threshold_ev, partition)[0]
     else:
         ek = np.asarray(electron_energy_ev, dtype=float)
     return field.photon_rate(np.asarray(sigma_cm2) * np.asarray(yield_) * ek, E)

@@ -87,7 +87,7 @@ def _state_table(job):
     inp = population._basis_inputs(mol, z, ("kurucz", 40000), DE_CM, E_MAX_CM, PARAMS)
     field1 = population._unit_field(inp["shape"])
     sigma = photo.sigma_li_draine(mol.nc, z, population.E_PH) * PARAMS.sigma_scale
-    h = population.deposit_spectrum(field1, sigma, inp["yield_"], inp["threshold_ev"], inp["ionising_heat"])
+    h = population.deposit_spectrum(field1, sigma, inp["yield_"], inp["threshold_ev"], inp["ionising_heat"], inp.get("electron_ev"))
     k_up = float(photo.ionisation_rate(field1, sigma, inp["yield_"], population.E_PH))
     cm = energy_me.CascadeModel(inp["freqs"], inp["einstein_a"], E_MAX_CM, DE_CM)
     # start: the absorbed heating spectrum plus recombination heating, as population.build_state_basis
