@@ -199,6 +199,18 @@ def test_pahchem_mmp83_reproduces_the_shared_field_with_its_constants():
     assert np.array_equal(fields.mmp83_energy_density(E, SHARED_OLD_STARS), [Mathis83_radiation_field(e) for e in E])
 
 
+def test_maragkoudakis2020_keeps_its_paper_s_field():
+    """Their Fig. 2 needs the pre-2026-12-13 old stars: the reproduction's ISRF is the field it had, bit for bit."""
+    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+    from pycalima.pahchem import maragkoudakis2020 as M
+
+    assert M.OLD_STARS == SHARED_OLD_STARS
+    f = fields.mathis1983(e_min=M.ISRF_E_MIN_EV, n=600, old_stars=M.OLD_STARS)
+    E = f.energy_ev
+    u = np.array([Mathis83_radiation_field(e) for e in E])
+    assert np.array_equal(f.photon_flux, 2.99792458e10 * u / (E * fields.EV_ERG))
+
+
 def test_mmp83_constants_change_only_the_old_stars():
     """MMP83's set (W(4000 K) 1.00e-13) leaves everything above the 5.04 eV break and G0 as they were, and lowers the
     old-star light by 13-19 % at 0.5-2.5 eV (the 15-23 % of the literature review was an estimate)."""
@@ -336,7 +348,7 @@ def _rf_molecule(label, z):
 @pytest.mark.parametrize("label,nc", [("coronene", 24), ("ovalene", 32), ("C54H18", 54), ("C96H24", 96), ("C216H36", 216)])
 @pytest.mark.parametrize("z", [1, 2])
 def test_compact_levels_at_an_anchor_are_the_molecule_s_own(label, nc, z):
-    assert list(uvlib.rf_levels(nc, z, "compact")) == pytest.approx(_rf_molecule(label, z), rel=1e-12)
+    np.testing.assert_allclose(np.array(uvlib.rf_levels(nc, z, "compact")), np.array(_rf_molecule(label, z)), rtol=1e-12)
 
 
 @pytest.mark.parametrize("structure", ["compact", "mixed"])

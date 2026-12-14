@@ -245,16 +245,18 @@ def old_stars_flux(energy_ev) -> np.ndarray:
     return c * u / (E * EV_ERG)
 
 
-def mathis1983(g0=None, e_min=0.5, e_max=LYMAN_EV, n=1311, fixed_optical=False) -> RadiationField:
+def mathis1983(g0=None, e_min=0.5, e_max=LYMAN_EV, n=1311, fixed_optical=False,
+               old_stars=MMP83_OLD_STARS) -> RadiationField:
     """Mathis, Mezger & Panagia (1983) ISRF at the solar circle; G0 = 1.13.
 
     ``g0`` scales the whole spectrum (as the papers reproduced in pahchem do), unless ``fixed_optical``: then
     only the far UV above ``MMP83_BREAK_EV`` is scaled and the old-star light below it stays at its solar-circle
-    value.
+    value. ``old_stars``: the old stars' (T, W) (``mmp83_energy_density``), for a reproduction whose paper took
+    other dilution factors (``maragkoudakis2020``).
     """
     E = _grid(e_min, e_max, n)
     c = 2.99792458e10
-    u = mmp83_energy_density(E)                                   # erg cm^-3 eV^-1
+    u = mmp83_energy_density(E, old_stars)                        # erg cm^-3 eV^-1
     f = RadiationField(E, c * u / (E * EV_ERG), "Mathis 1983")
     if g0 is None:
         return f
