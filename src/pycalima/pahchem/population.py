@@ -113,7 +113,8 @@ the molecules' abundances are fitted. In outline:
   vibrations. So state z is also heated at rate k_up(z) with that energy, and
   its cascade adds k_up(z) x (emission after an energy deposit IP_z) to the IR
   power. This too is linear in G0. Not in the bases: the electron's kinetic
-  energy (~kT); the energy the ion keeps after photoionisation (E - IP - KE)
+  energy (~kT; the "rec" flows of ``Population._deposit_flows`` add it, so a
+  capture deposits IP + <E_k>); the energy the ion keeps after photoionisation (E - IP - KE)
   and the H loss the recombination energy drives, which ``Population._deposit_flows``
   adds per event (``Params.ionisation_heating``, ``recombination_dissociation``;
   the k_H table is photon-driven only). Bases are built once (in parallel, ``Population.prepare``) and kept
@@ -1437,8 +1438,8 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
     - Delayed: every other absorption converts internally and the anion, at internal energy E, autodetaches with
       the detailed-balance probability P_det(E) before IR emission takes it below EA (``attachment``,
       ``Attachment.delayed_detachment``); the electron leaves with the autodetachment spectrum's mean energy, a
-      few 0.1 eV (thermionic; "Bull+15 for UV-excited PAH anions" was cited here, a reference not identified: unsourced).
-      The rest stays as vibrational energy.
+      few 0.1 eV: thermionic emission after internal conversion (the mechanism: Bull, West & Verlet 2015, PCCP 17,
+      32464, tetracenyl C18H11-, from the abstract; Iida+21 for pentacene-). The rest stays as vibrational energy.
     """
     grid = np.asarray(energy_ev, dtype=float)
     f_att = attachment_fraction(mol, params)
@@ -1582,10 +1583,11 @@ def neutral_sticking(mol, temperature_k, capture_fraction=1.0, params=Params()):
     ``params`` (only its ``ir_scale`` and ``stretch_scale`` matter here).
 
     The baseline instead uses the neutral's radiative P(E) under the Draine
-    field at G0 = 1. That steady state costs ~7 s per molecule, has a mean
-    energy of 5-11 cm^-1, and gives the same s_e as the ground state (checked
-    for C26H16, C72H22 and C216H36 of the library). Between photons an
-    interstellar PAH is cold.
+    field at G0 = 1, a steady state of ~7 s per molecule. For C24H12 that P(E)
+    has a mean of 59 cm^-1 and gives 0.77-0.80 of the ground-state s_e at
+    10-1000 K (clean-up topic 4, c09c), so the ground state taken here is about
+    25 % high for small-EA neutrals (f s_e ~1e-3). An earlier check found no
+    difference for C26H16, C72H22 and C216H36.
     """
     from pycalima.pahchem.attachment import Attachment, grid_excess_cm
 
@@ -1780,7 +1782,8 @@ def anion_associative_detachment(params=Params()):
 
 
 def charge_fractions(mol, env, params=Params()):
-    """{Z: f} of the chain -1/0/+1 at ``env`` (a ``baseline.Environment``)."""
+    """{Z: f} at ``env`` (a ``baseline.Environment``): every charge of ``mol``'s plain chain, with no jump steps and no
+    protons (``Population.charge_matrix`` has both). For tests and ``check_dense_cloud_charge`` only."""
     field_ = env_field(env)
     T = env.temperature_k
     zs = mol.charges

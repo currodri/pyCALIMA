@@ -6,15 +6,21 @@ Multiply by the partner's density to get a rate in s^-1.
 - ``cross_section_rate``: sigma v exp(-E_b/kT), e.g. H addition over a
   barrier, or Eley-Rideal abstraction. With sigma = 0.06 A^2 (Mennella et al.
   2012) this gives Andrews et al. (2016) eq. 10, 8.7e-13 sqrt(T/100) n_H.
-- ``electron_capture``: Bakes & Tielens (1994) capture of an electron by a
-  PAH of charge Z, s_e pi a^2 v_e J~(Z) (Draine & Sutin 1987 J~). Defaults:
-  a = 0.9 sqrt(N_C) A and the 0.82 disc factor of Verstraete et al. (1990), as
-  in Andrews et al. (2016, eq. A.1).
+- ``electron_capture``: the capture of an electron by a PAH of charge Z,
+  0.82 s pi a^2 v_e J~(Z) (Bakes & Tielens 1994 eq. 9 with Draine & Sutin 1987's
+  J~), a = 0.9 sqrt(N_C) A (``disc_radius_cm``), as in Andrews et al. (2016,
+  eq. A.1). The 0.82 is Verstraete et al. (1990) App. A, eqs. A.11-A.12 (Y = 1/2
+  + 1/pi): a disc's capture in the strongly attractive Coulomb limit; the
+  geometric limit, which a neutral (Z = 0) would take, is 0.5. pahchem keeps 0.82
+  on every charge as one convention: every sticking s, attachment fraction f
+  and ion efficiency is defined against 0.82 pi (0.9 sqrt(N_C) A)^2 v J~, and
+  their anchors were derived in it (on the neutrals f times 0.82 is what the
+  data fix, so a 0.5 there would only rescale f).
 - ``lab_recombination_factor``: the measured PAH-cation recombination
   coefficient over BT94, as a power law in N_C fitted to the FALP data
   (pah_electron_recombination.csv, N_C 6-16, 300 K).
 - ``mutual_neutralisation`` and ``ion_neutral_rate``: ion-PAH collisions
-  (docs/physics/pahchem-gas-coupling.md, 2.3): X+ + PAH- at an efficiency
+  (docs/physics/pah-photophysics/charge-balance.md): X+ + PAH- at an efficiency
   times the DS87 capture with the ion's reduced mass; X+ + PAH0 at an
   efficiency times Langevin, alpha = 1.75 N_C A^3.
 """
@@ -36,14 +42,20 @@ E_STATC = 4.80320471e-10
 IONS = {"H+": (1.008, 13.598), "He+": (4.003, 24.587), "C+": (12.011, 11.260), "N+": (14.007, 14.534),
         "O+": (15.999, 13.618), "Si+": (28.086, 8.152), "S+": (32.06, 10.360), "Mg+": (24.305, 7.646),
         "Fe+": (55.845, 7.902), "Na+": (22.990, 5.139), "Ne+": (20.180, 21.565)}
-#: metal ions that may form [M-PAH]+ adducts below the charge-transfer threshold (Tielens 2021, Sect. 8.7.3)
+#: metal ions that may form [M-PAH]+ adducts below the charge-transfer threshold (Tielens 2021, Sect. 8.7.3). No formation
+#: rate is measured: Caraiman & Boehme 2003 (IJMS 223-224, 411) measured the ligation of preformed Fe+-coronene, not its
+#: formation. Opt-in (``Params.metal_adducts``), unmeasured
 ADDUCT_IONS = ("Na+", "Mg+", "Fe+", "Si+")
-#: mutual-neutralisation efficiency on the DS87 capture in pahchem's geometry: the Shuman+14 polyatomic law at
-#: 300 K for C50H18- (check_pah_ion_rates.py; Hickman 1979 gives 0.80-0.98, Tielens 2021 eq. 8.112 0.46)
+#: mutual-neutralisation efficiency: Shuman+14's 2.7e-7 mu^-1/2 cm^3 s^-1 (300 K; cations of >= 4 atoms with halide
+#: anions) as a share of the DS87 capture in pahchem's geometry, at C50H18- (check_pah_ion_rates.py). As a share of
+#: Hickman's limit curve (3.5e-7 mu^-1/2) the same law is 0.77. Its T^-1/2 is the model's: Shuman measured at 300 K only.
+#: No PAH- + X+ is measured
 MN_EFFICIENCY = 0.58
-#: total ion-neutral reaction efficiency on Langevin: anthracene + He+ and C+ at 293 K (Canosa+95, 0.88-0.90)
+#: total ion-neutral reaction efficiency on Langevin: anthracene with He+ and C+ at 293 K, 0.88-0.93 (Canosa+95 Table 1);
+#: with Ar+ 0.4-0.6. C+ is 60 % charge transfer and 40 % accretion (Canosa+95; ``Population.gas_rates``)
 ION_NEUTRAL_EFFICIENCY = 0.9
-#: PAH polarisability per C atom [A^3] for the Langevin rate (spec 2.3; Tielens 2021 Table 6.5 gives ~2.3 at C54)
+#: PAH polarisability per C atom [A^3] for the Langevin rate: Tielens 2021 Table 6.5 gives pyrene 1.76, coronene 1.77,
+#: circumcoronene 2.31 A^3 per C. Langevin goes as sqrt(alpha), so the rate is <= 15 % low at C54
 ALPHA_PER_C_A3 = 1.75
 
 
@@ -59,12 +71,16 @@ def cross_section_rate(temperature_k, sigma_a2, barrier_ev=0.0, partner_mass_amu
 
 
 def disc_radius_cm(nc):
-    """PAH radius 0.9 sqrt(N_C) A used for charging (Bakes & Tielens 1994)."""
+    """PAH radius 0.9 sqrt(N_C) A used for charging: Wolfire+08 App. A (a = (N_C/1.222)^1/2 A) and Andrews+16 A.1. Not
+    Bakes & Tielens 1994, who take a sphere, N_C = 0.5 (a/A)^3 (their eq. 19), and drop the disc factor (p. 824)."""
     return 0.9e-8 * np.sqrt(nc)
 
 
 def electron_capture(nc, charge, temperature_k, sticking=1.0, disc_factor=0.82, radius_cm=None):
-    """Electron capture coefficient by a PAH of charge Z [cm^3 s^-1]."""
+    """Electron capture coefficient by a PAH of charge Z [cm^3 s^-1]: disc_factor x sticking x pi a^2 v_e J~(Z) (DS87),
+    a = ``disc_radius_cm``. 0.82 is Verstraete+90's strongly attractive limit (App. A, eqs. A.11-A.12); for Z = 0 the
+    geometric disc limit is 0.5. pahchem keeps 0.82 on every charge, the one convention every sticking and attachment
+    fraction is defined against (module docstring)."""
     from pycalima.models.PAH_photophysics.pah_charge_utils import J_function_DS87
 
     a = disc_radius_cm(nc) if radius_cm is None else radius_cm

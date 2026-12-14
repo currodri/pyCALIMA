@@ -2,7 +2,7 @@
 
 The PAH counterpart of the grain tables of ``models.dust_charge.rt_group_charging`` (WDB06rt): the same groups,
 the same blackbody in-group shapes and the same UV background, with pahchem's physics (stage P,
-docs/physics/pahchem-gas-coupling.md) in place of WDB06's.
+docs/physics/pah-photophysics/charge-balance.md) in place of WDB06's.
 
 A bin is a set of PAHdb molecules with weights (``nc_range_weights``, or any other: the bin scheme of CALIMA is
 open), each with the charges -1, 0, +1, +2 (``CHARGES``). Photoionisation and photodetachment are linear in the
