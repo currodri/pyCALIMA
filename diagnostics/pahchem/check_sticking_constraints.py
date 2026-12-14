@@ -8,6 +8,10 @@
       Carelli+13's temporary-anion rates over pahchem's classical capture at 10-1000 K (upper bounds,
       ``check_carelli13_attachment.py``), anthracene in the flow tubes (48-300 K, collisionally stabilised) and C60
       (Viggiano+10, 400 and 625 K, a factor 3). The EA logistic is shown per library molecule (its f depends on the EA).
+- ``pahchem_attachment_anchors.png`` (clean-up topic 4, E2): (a) f against N_C with the anchors above, C60 also with its
+  cage radius (Viggiano+10's 3.54 A, sphere pi a^2; open markers), pentacene-'s f from Iida+21's survival with stand-in
+  modes (``check_iida21_pentacene.py``) and WD01 eq. 28 (their own capture convention); (b) f s_e at 300 K (the
+  defaults, ``population.attachment_sticking``) per library molecule with coronene's Denifl+05 f s_e ~0.005 (factor 10).
 - ``pahchem_pdrs4all_sticking.png``: rms of the PDRs4All Orion Bar fit (``fit_pdrs4all_spectra.py --fit-shape``, the
   standard settings) at each of the card's 48 condition cells, against gamma = G0 sqrt(T) / n_e, per template (the
   template's better profile). Top: the cation capture models (full fits). Middle and bottom: the attachment models with
@@ -26,6 +30,9 @@ Result (2026-11-02):
 - Attachment anchors: f = 0.0014-0.0044 (Carelli+13, C14-C24), 0.0016-0.0049 (anthracene flow tubes), 0.72 and 0.47
   (C60, 400 and 625 K). The size logistic (N_half 50) gives 0.0030, 0.0036 and 0.86 at N_C 14, 24 and 60; the EA
   logistic (2.5 eV) a median 0.03 (16-84 %: 0.006-0.40) over the 514 library anions of N_C 40-120.
+- Attachment anchors (2026-12-14, E2): C60 f 0.72 / 0.47 (400 / 625 K), 1.68 / 1.10 with the cage radius; coronene f s_e
+  1.19e-3 against Denifl's 0.005 (x/ 10); pentacene- f 0.0088-0.081 (Iida+21, stand-ins) against the size logistic's 0.0033;
+  f s_e(300 K) median 0.0024 (N_C 14-24, 4 anions), 0.86 (N_C 40-120; 16-84 % 0.40-1.00), 1 above N_C 120.
 - PDRs4All: section 2.2b's table. In HII and Atomic WD01's rms still falls towards the card's lowest gamma; in the
   DFs every model is best at the lowest gamma, and f = 1 beats f <= 0.1 at every cell.
 - Wolfire+08 at n = 30: alpha(C+)/W08 0.78, 0.20 and 0.23 (f = 1, f = 0.003, size logistic) for N_C 32-40, 0.88, 0.14
@@ -52,6 +59,7 @@ import check_wolfire08_cplus as W
 import fit_pdrs4all_spectra as F
 
 from pycalima import _paths
+from pycalima.models.dust_charge.shared_physics import electron_sticking_coefficient_graphite_scalar
 from pycalima.pahchem import chemistry
 from pycalima.pahchem import population as P
 from pycalima.pahchem.baseline import Params
@@ -64,6 +72,14 @@ ANTHRACENE_LAB = {48: 1.7e-9, 75: 8.4e-10, 170: 2.6e-9, 300: 1.0e-9}
 #: C60 attachment [cm^3 s^-1] at T [K], uncertain by a factor 3 (Viggiano+10; pahchem-gas-coupling-literature.md)
 C60_LAB = {400: 1.2e-6, 625: 8e-7}
 C60_FACTOR = 3.0
+#: C60's cage radius, Viggiano+10 Table I [cm]
+C60_CAGE_CM = 3.54e-8
+#: coronene f s_e from Denifl+05's attachment rate (~4e-9 cm^3 s^-1) over pahchem's capture, uncertain by a factor 10
+DENIFL_FSE = 0.005
+DENIFL_FACTOR = 10.0
+#: pentacene- (N_C 22): the f at which the stand-in modes (neutral, cation) put the survival's 0.5 at Iida+21's 2.52 eV
+#: (check_iida21_pentacene.py)
+IIDA_F_RANGE = (0.0088, 0.081)
 #: <N_C> by carbon of the emitting PAHs in the PDRs4All fits (section 2.2b)
 ORION_NC = (76, 87)
 
@@ -182,6 +198,70 @@ def lab_figure(lib, path):
         a.text(np.sqrt(ORION_NC[0] * ORION_NC[1]), a.get_ylim()[0] * 1.15, r"Orion Bar $\langle N_{\rm C}\rangle$", ha="center",
                fontsize=8, color="0.35")
         _style(a)
+    _save(fig, path)
+
+
+# ----------------------------------------------------------------------------------------------- the attachment anchors
+def anchors_figure(lib, path):
+    """f and f s_e(300 K) against N_C with the attachment anchors (clean-up topic 4, E2), all in pahchem's convention
+    0.82 pi (0.9 sqrt(N_C) A)^2 v J~ (``chemistry.electron_capture``), except where a label says otherwise."""
+    nc = np.geomspace(6.0, 300.0, 200)
+    p = Params()
+    use_calima_style()
+    fig, (ax, bx) = plt.subplots(1, 2, figsize=(13, 5.2), gridspec_kw={"wspace": 0.25})
+    print("attachment anchors (E2):")
+    for a in (ax, bx):
+        a.axvspan(24.0, 60.0, color="0.93", zorder=0)
+        a.text(np.sqrt(24.0 * 60.0), 7e-4 if a is ax else 1e-4, "no data", ha="center", fontsize=9, color="0.4")
+        for name, (n, par) in CA.CARELLI.items():
+            f = [CA.k_tni(par, x) / chemistry.electron_capture(n, 0, x) for x in CA.T_GRID]
+            a.errorbar([n], [max(f)], yerr=[[max(f) - min(f)], [0.0]], fmt="v", color="k", ms=8, capsize=3, lw=1.2,
+                       label=r"Carelli+13 TNI / capture, 10--1000 K (upper bounds)" if n == 14 else None)
+        for x, k in C60_LAB.items():
+            f = k / chemistry.electron_capture(60, 0, x)
+            cage = k / chemistry.electron_capture(60, 0, x, disc_factor=1.0, radius_cm=C60_CAGE_CM)
+            if a is ax:
+                print(f"  C60 Viggiano+10 at {x} K: f {f:.2f} (x/ {C60_FACTOR:g}); with the cage radius (sphere pi a^2) {cage:.2f}")
+            dx = 0.97 if x == 400 else 1.03
+            a.errorbar([60 * dx], [f], yerr=[[f - f / C60_FACTOR], [f * (C60_FACTOR - 1)]], fmt="o" if x == 400 else "s",
+                       color="k", ms=7, capsize=3, lw=1.2, label=rf"C$_{{60}}$, Viggiano+10 ({x} K, factor {C60_FACTOR:g})")
+            a.plot([60 * dx], [cage], "o" if x == 400 else "s", mfc="none", mec="k", ms=7,
+                   label=r"C$_{60}$ with the cage radius 3.54 \AA, $\pi a^2$" if x == 400 else None)
+        wd = [electron_sticking_coefficient_graphite_scalar(0, (x / 468.0) ** (1.0 / 3.0) * 1e-7) for x in nc]
+        a.loglog(nc, wd, color=YELLOW, ls="--", lw=2, label=r"WD01 eq. 28 ($s_e$, own capture)")
+    fa = [k / chemistry.electron_capture(14, 0, x) for x, k in ANTHRACENE_LAB.items()]
+    g = np.sqrt(min(fa) * max(fa))
+    ax.errorbar([14 * 1.1], [g], yerr=[[g - min(fa)], [max(fa) - g]], fmt="s", color="k", mfc="none", ms=7, capsize=3,
+                lw=1.2, label="anthracene, flow tubes 48--300 K (buffer-stabilised)")
+    print(f"  anthracene lab: f {min(fa):.4f}-{max(fa):.4f}")
+    ax.plot([22, 22], IIDA_F_RANGE, color=AQUA, lw=4, solid_capstyle="butt",
+            label=r"pentacene$^-$, Iida+21 survival, stand-in modes (E1)")
+    ax.loglog(nc, [P.attachment_fraction(SimpleNamespace(nc=x), p) for x in nc], color=BLUE, lw=2,
+              label=r"size logistic, $N_{1/2} = 50$ (default)")
+    sel = [m for m in lib if -1 in m.charges]
+    fe = np.array([P.attachment_fraction(m, Params(attachment_model="ea")) for m in sel])
+    ne = np.array([m.nc for m in sel])
+    ax.scatter(ne, fe, s=6, color=ORANGE, alpha=0.5, lw=0, label=r"EA logistic, 2 eV (library molecules)")
+    fs = np.array([P.attachment_sticking(m, 300.0, p) for m in sel])
+    bx.scatter(ne, fs, s=6, color=BLUE, alpha=0.6, lw=0, label=r"$f s_e$, 300 K, defaults (library molecules)")
+    bx.errorbar([24], [DENIFL_FSE], yerr=[[DENIFL_FSE * (1 - 1 / DENIFL_FACTOR)], [DENIFL_FSE * (DENIFL_FACTOR - 1)]],
+                fmt="D", color="k", ms=7, capsize=3, lw=1.2, label=rf"coronene, Denifl+05 (factor {DENIFL_FACTOR:g})")
+    cor = next((m for m in sel if m.name == "C24H12 (18)"), None)
+    if cor is not None:
+        print(f"  coronene f s_e(300 K): model {P.attachment_sticking(cor, 300.0, p):.3g}, Denifl+05 {DENIFL_FSE:g} (x/ {DENIFL_FACTOR:g})")
+    for lo, hi in ((14, 24), (40, 120), (120, 300)):
+        q = (ne >= lo) & (ne <= hi)
+        if q.any():
+            print(f"  f s_e(300 K) of the {q.sum()} library anions at N_C {lo}-{hi}: median {np.median(fs[q]):.3g}, "
+                  f"16-84 % {np.percentile(fs[q], 16):.3g}-{np.percentile(fs[q], 84):.3g}")
+    ax.set(xlim=(5.0, 300.0), ylim=(5e-4, 4.0), xlabel=r"$N_{\rm C}$", ylabel=r"attachment fraction $f$")
+    bx.set(xlim=(5.0, 300.0), ylim=(5e-5, 4.0), xlabel=r"$N_{\rm C}$", ylabel=r"$f\,s_e$ (what multiplies the capture)")
+    ax.set_title("(a) the attachment fraction", fontsize=12)
+    bx.set_title(r"(b) $f\,s_e$ at 300 K", fontsize=12)
+    for a in (ax, bx):
+        a.legend(frameon=False, fontsize=9, loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=1)
+        _style(a)
+        a.tick_params(which="both", bottom=True, left=True)
     _save(fig, path)
 
 
@@ -309,6 +389,7 @@ def main():
     out = args.out or _paths.get_plots_dir("pahchem")
     lib = W.S.library()
     lab_figure(lib, out / "pahchem_sticking_lab.png")
+    anchors_figure(lib, out / "pahchem_attachment_anchors.png")
     pdrs4all_figure(out / "pahchem_pdrs4all_sticking.png")
     w08_figure(lib, out / "pahchem_w08_attachment.png", args.workers)
 
