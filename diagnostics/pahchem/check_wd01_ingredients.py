@@ -84,7 +84,7 @@ def pahchem_rates(mol, params, T):
     """Per-state rate arrays on ZS (NaN outside -1..+2): photo up [s^-1], heat per photo event [eV], capture coefficient onto z
     [cm^3 s^-1], energy per capture [eV], H+ coefficient raising z [cm^3 s^-1], and the pieces the swaps need."""
     L0, L1, nE = G.rg.DEFAULT_GROUP_L0, G.rg.DEFAULT_GROUP_L1, G.N_E_PER_GROUP
-    k = G.molecule_kernels((mol, params, photo.PHOTOELECTRON_PARTITION, L0, L1, nE, G.LT))
+    k = G.molecule_kernels((mol, params, L0, L1, nE, G.LT))
     tab = G.PAHGroupTable(G.combine([k], np.array([1.0]), L0, L1, nE, G.rg.TS_GRID, G.LT, mol.name, ""))
     r = {key: np.full(ZS.size, np.nan) for key in ("up", "e_photo", "cap", "e_cap", "ion")}
     alpha, L = tab._in_T("alpha", T), tab._in_T("L", T)

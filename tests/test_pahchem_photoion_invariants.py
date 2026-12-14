@@ -114,7 +114,7 @@ def test_anion_yield_is_zero_below_the_ea():
 
 
 # -- the valence energy budget ---------------------------------------------------------------------------------------
-def _closure(m, z, p, shape, partition=photo.PHOTOELECTRON_PARTITION):
+def _closure(m, z, p, shape):
     """(A_ion - deposits - photoelectrons - work) / A_ion of charge z: the ionising absorbed power on E_PH less the
     internal energies ``ionisation_deposits`` leaves, the photoelectron power of ``Population._pe_state`` and the
     ionisation work; None where nothing ionises."""
@@ -124,7 +124,7 @@ def _closure(m, z, p, shape, partition=photo.PHOTOELECTRON_PARTITION):
     a_ion = float(np.sum(P.valence_sigma(m, z, p, shape) * y * F * tw * P.E_PH))
     if a_ion <= 0.0:
         return None
-    G, _ = P.Population._pe_state(_stub(p), m, z, shape, partition)
+    G, _ = P.Population._pe_state(_stub(p), m, z, shape)
     rows = P.ionisation_deposits(m, z, p, shape)
     dep = sum(k * float(np.dot(w, e)) for dz, k, e, w in rows)
     work = sum(k * (P.state_threshold(m, z) if dz == 1 else P.double_threshold(m, z)) for dz, k, *_ in rows)
@@ -141,11 +141,14 @@ def test_valence_energy_budget_closes(shape, knockout):
             assert r is None or abs(r) <= 1e-12, (m.name, z, r)
 
 
-@pytest.mark.xfail(strict=True, reason="photoelectric_heating's partition does not reach the deposits (F3, until A3)")
-def test_valence_energy_budget_closes_at_another_partition():
+@pytest.mark.parametrize("partition", [0.46, 0.5, 0.55])
+def test_valence_energy_budget_closes_at_every_partition(partition):
+    """``Params.photoelectron_partition`` reaches the deposits and the photoelectrons alike (clean-up topic 3, A3; before,
+    ``photoelectric_heating``'s argument reached the electrons only, 1.3-2.7 % off at 0.5)."""
+    p = Params(photoelectron_partition=partition, double_ionisation="knockout")
     for m in _mols():
         for z in m.charges[:-1]:
-            r = _closure(m, z, Params(), SHAPES["kurucz100"], partition=0.5)
+            r = _closure(m, z, p, SHAPES["kurucz100"])
             assert r is None or abs(r) <= 1e-12, (m.name, z, r)
 
 

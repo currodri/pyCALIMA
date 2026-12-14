@@ -203,7 +203,7 @@ def test_photoelectric_heating_shares_the_charge_balance_rates():
     pop = population.Population([mol], WINDOWS)
     env = Environment("test", 1e3, 1e4, 3.0, 300.0, 40000)
     shape = population.field_shape(env)
-    G, _ = pop._pe_stack(shape, photo.PHOTOELECTRON_PARTITION)
+    G, _ = pop._pe_stack(shape)
     own = pop.library[0]                                                    # its ladder, to the cold limit
     live = pop._live_charges(own, shape)
     for z in live[:-1]:
@@ -214,7 +214,11 @@ def test_photoelectric_heating_shares_the_charge_balance_rates():
     assert G[0, live[-1] - pop.zmin] == 0.0 and G[0, max(own.charges) - pop.zmin] == 0.0
     gamma, gz, eps = pop.photoelectric_heating(env)
     assert gamma[0] == pytest.approx(gz[0].sum()) and 0.0 < eps[0] < 0.2
-    _, gz5, _ = pop.photoelectric_heating(env, partition=0.5)
+    from dataclasses import replace
+
+    from pycalima.pahchem.baseline import Params
+
+    _, gz5, _ = population.Population([mol], WINDOWS, params=replace(Params(), photoelectron_partition=0.5)).photoelectric_heating(env)
     i0, i1 = 0 - pop.zmin, 1 - pop.zmin
     assert gz5[0, i0] == pytest.approx(gz[0, i0] * 0.5 / photo.PHOTOELECTRON_PARTITION)
     if -1 in mol.charges:
@@ -392,7 +396,7 @@ def test_ionisation_heating_closes_each_ionisation_in_its_product(double):
             for h in (False, True)}
     pop = pops[True]
     own = pop.library[0]
-    G, _ = pop._pe_stack(shape, photo.PHOTOELECTRON_PARTITION)
+    G, _ = pop._pe_stack(shape)
     k_up, k2 = pop._stack(shape)[0], pop._double_stack(shape)
     live = pop._live_charges(own, shape)
     for z in live[:-1]:                                              # the top state's ionisations leave the chain
@@ -2333,7 +2337,7 @@ def test_joint_observables_follow_the_networks_thresholds_and_deposit_shares():
     w, = flat.joint_state_observables(env)
     (zs, F), = flat.joint_fractions(env)
     f = flat.charge_matrix(env)[0]
-    G = flat._pe_stack(shape, population.photo.PHOTOELECTRON_PARTITION)[0][0]
+    G = flat._pe_stack(shape)[0][0]
     assert np.allclose(w["heating"], w["heating"][:, :1]) and np.allclose(w["cooling"], w["cooling"][:, :1])
     assert flat.photoelectric_heating(env)[0][0] == pytest.approx(env.g0 * (f * G).sum() * population.chemistry.EV_ERG,
                                                                   rel=1e-12)

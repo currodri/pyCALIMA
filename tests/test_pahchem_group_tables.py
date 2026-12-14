@@ -19,7 +19,7 @@ def _molecule(nc=54):
 
 
 def _table(mols, params=Params()):
-    ks = [G.molecule_kernels((m, params, 0.46, L0, L1, G.N_E_PER_GROUP, G.LT[::10])) for m in mols]
+    ks = [G.molecule_kernels((m, params, L0, L1, G.N_E_PER_GROUP, G.LT[::10])) for m in mols]
     return G.combine(ks, np.ones(len(ks)), L0, L1, lT=G.LT[::10])
 
 
@@ -76,7 +76,7 @@ def test_the_dication_is_the_top_state_of_every_molecule():
     """Molecules with a +3 state in PAHdb ionise out of +2 in the tables only above Y_UNITY_EV, as the rest do."""
     _, lib = _v400()
     mol = next(m for m in lib if G.complete(m) and max(m.charges) > 2)
-    k = G.molecule_kernels((mol, Params(), 0.46, L0, L1, G.N_E_PER_GROUP, G.LT[::10]))
+    k = G.molecule_kernels((mol, Params(), L0, L1, G.N_E_PER_GROUP, G.LT[::10]))
     nodes = np.concatenate(G._group_nodes(L0, L1, G.N_E_PER_GROUP)).reshape(len(L0), -1)
     assert np.all(k["K"][-1][nodes < population.Y_UNITY_EV] == 0.0) and np.all(k["K_bg"][-1] == 0.0)
     assert np.any(population._yield(mol, 2, Params(), energy_ev=nodes.ravel()) > 0)      # Population follows +3
@@ -117,7 +117,7 @@ def test_anion_absorption_is_the_populations_and_holds_the_photodetachment():
 
     mol = G._chain(_molecule(24))
     p = Params()
-    k = G.molecule_kernels((mol, p, 0.46, (1.0,), (5.6,), G.N_E_PER_GROUP, G.LT[::10]))
+    k = G.molecule_kernels((mol, p, (1.0,), (5.6,), G.N_E_PER_GROUP, G.LT[::10]))
     E = np.concatenate(G._group_nodes((1.0,), (5.6,), G.N_E_PER_GROUP))
     pdt = photodetachment_cross_section_vec(E, float(mol.ionisation_ev[-1]), -1)
     assert np.any(pdt > photo.sigma_uv(mol.nc, -1, E, p.uv_cross_section) * p.sigma_scale)     # the floor matters here

@@ -125,8 +125,9 @@ def _chain(mol):
 
 def molecule_kernels(job):
     """Everything one molecule gives the table: per state, (A, K, H) on the group nodes and the background rates,
-    and the collisional tables on ``lT``. ``job`` = (mol, params, partition, L0, L1, n_E, lT)."""
-    mol, params, partition, L0, L1, n_E, lT = job
+    and the collisional tables on ``lT``. ``job`` = (mol, params, L0, L1, n_E, lT); the photoelectrons take
+    ``Params.photoelectron_partition``."""
+    mol, params, L0, L1, n_E, lT = job
     mol = _chain(mol)
     nodes = _group_nodes(L0, L1, n_E)
     E = np.concatenate(nodes + [BG_GRID])
@@ -136,7 +137,7 @@ def molecule_kernels(job):
         sigma = pop.state_sigma(mol, z, params, energy_ev=E)
         y = pop._yield(mol, z, params, energy_ev=E)
         A[i], K[i] = sigma, sigma * y
-        H[i] = K[i] * pop.electron_energy(mol, z, params, partition, energy_ev=E)
+        H[i] = K[i] * pop.electron_energy(mol, z, params, energy_ev=E)
     cut = ng * n_E
     shape = (nz, ng, n_E)
     Fb = _mathis_flux()
@@ -182,7 +183,7 @@ def combine(kernels, weights, L0, L1, n_E=N_E_PER_GROUP, Ts=rg.TS_GRID, lT=LT, l
                 k_ad=float(avg["k_ad"]))
 
 
-def build_bin_table(library, weights, params=Params(), partition=photo.PHOTOELECTRON_PARTITION,
+def build_bin_table(library, weights, params=Params(),
                     group_L0=rg.DEFAULT_GROUP_L0, group_L1=rg.DEFAULT_GROUP_L1, n_E=N_E_PER_GROUP,
                     Ts=rg.TS_GRID, lT=LT, workers=1, label=""):
     """The table of one bin: the molecules of ``library`` with weight > 0 (each must be ``complete``), their thresholds
@@ -195,7 +196,7 @@ def build_bin_table(library, weights, params=Params(), partition=photo.PHOTOELEC
         raise ValueError(f"every molecule of a bin needs the charges {CHARGES}")
     if params.double_ionisation != "none":
         raise ValueError("the group tables follow single ionisations only (Params.double_ionisation = 'none')")
-    jobs = [(m, params, partition, group_L0, group_L1, n_E, lT) for m in mols]
+    jobs = [(m, params, group_L0, group_L1, n_E, lT) for m in mols]
     if workers > 1:
         with ProcessPoolExecutor(workers) as ex:
             kernels = list(ex.map(molecule_kernels, jobs, chunksize=4))
@@ -209,7 +210,7 @@ def build_bin_table(library, weights, params=Params(), partition=photo.PHOTOELEC
             f"attachment_fraction={params.attachment_fraction} attachment_model={params.attachment_model} "
             f"attachment_ea_half={params.attachment_ea_half} attachment_ea_width={params.attachment_ea_width} "
             f"attachment_nc_half={params.attachment_nc_half} attachment_nc_power={params.attachment_nc_power} attachment_f_low={params.attachment_f_low} uv_cross_section={photo.uv_model_key(params.uv_cross_section)} "
-            f"threshold_calibration={params.threshold_calibration} partition={partition}")
+            f"threshold_calibration={params.threshold_calibration} partition={params.photoelectron_partition}")
     return combine(kernels, w[w > 0], group_L0, group_L1, n_E, Ts, lT, label, meta)
 
 

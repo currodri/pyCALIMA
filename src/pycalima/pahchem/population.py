@@ -1134,13 +1134,13 @@ def state_threshold(mol, z):
     return top_threshold(mol) if z == max(mol.charges) else mol.ionisation_ev[z]
 
 
-def electron_energy(mol, z, params=Params(), partition=photo.PHOTOELECTRON_PARTITION, energy_ev=E_PH):
+def electron_energy(mol, z, params=Params(), energy_ev=E_PH):
     """<E_k> [eV] of the electron of each ionisation (detachment) out of charge z on ``energy_ev``: the share
-    ``partition`` of the excess over ``state_threshold`` for Z >= 0, all of it for the anion below 13.6 eV
-    (``photo.photoelectron_energy``), or the energies of ``statistical_detachment``."""
+    ``Params.photoelectron_partition`` of the excess over ``state_threshold`` for Z >= 0, all of it for the anion below
+    13.6 eV (``photo.photoelectron_energy``), or the energies of ``statistical_detachment``."""
     if z == -1 and params.detachment in ("statistical", "valence"):
         return statistical_detachment(mol, params, energy_ev=energy_ev, valence=params.detachment == "valence")[1]
-    return photo.photoelectron_energy(energy_ev, state_threshold(mol, z), 1.0 if z < 0 else partition,
+    return photo.photoelectron_energy(energy_ev, state_threshold(mol, z), 1.0 if z < 0 else params.photoelectron_partition,
                                       reference_ev=photoelectron_reference(mol, params))[0]
 
 
@@ -1205,7 +1205,7 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
     there (sum 1).
 
     - dz = 1: one electron with the <E_k> of ``electron_energy`` (``photo.photoelectron_energy``, the measured partition at
-      PHOTOELECTRON_PARTITION; for the anion ``statistical_detachment``'s mean over its prompt, valence and delayed
+      ``Params.photoelectron_partition``; for the anion ``statistical_detachment``'s mean over its prompt, valence and delayed
       branches, whose deposits are not followed one by one).
     - dz = 2: the double ionisations of ``Params.double_ionisation``, the two electrons sharing the excess over
       ``double_threshold`` as one would.
@@ -1239,7 +1239,8 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
         rate = valence_sigma(c, z, params, shape) * y * field1.flux_on(E_PH) * _trapezoid_weights(E_PH)
         if z >= 0:
             ref = photoelectron_reference(mol, params)
-            e1 = photo.photoelectron_energy(E_PH, thr, reference_ev=None if ref is None else ref + ref_shift)[1]
+            e1 = photo.photoelectron_energy(E_PH, thr, params.photoelectron_partition,
+                                            reference_ev=None if ref is None else ref + ref_shift)[1]
             p2 = (photo.double_fraction(E_PH, double_threshold(mol, z)) if params.double_ionisation == "knockout"
                   else np.zeros(E_PH.size))
         else:
@@ -1247,7 +1248,7 @@ def ionisation_deposits(mol, z, params, shape, shift=0.0, ref_shift=0.0):
             p2 = np.zeros(E_PH.size)
         rows = [(1, rate * (1.0 - p2), e1)]
         if np.any(p2 > 0.0):
-            rows.append((2, rate * p2, photo.photoelectron_energy(E_PH, double_threshold(mol, z),
+            rows.append((2, rate * p2, photo.photoelectron_energy(E_PH, double_threshold(mol, z), params.photoelectron_partition,
                                                                   reference_ev=photoelectron_reference(mol, params))[1]))
         for dz, w, e in rows:
             on = w > 0.0
@@ -1301,7 +1302,7 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
     f_att = attachment_fraction(mol, params)
     ref = photoelectron_reference(mol, params)
     key = ("detach_stat", params.ir_scale, params.stretch_scale, params.sigma_scale, photo.uv_model_key(params.uv_cross_section), float(grain_cm), grid.tobytes(), bool(valence),
-           f_att, ref)
+           f_att, ref, params.photoelectron_partition)
     if key not in mol._cache:
         from pycalima.models.dust_charge.shared_physics import photodetachment_cross_section_vec
         from pycalima.pahchem.attachment import Attachment
@@ -1320,7 +1321,7 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
         if valence:
             ipv = anion_valence_threshold(mol)
             y_v = photo.yield_jochims1996(E, ipv)
-            ek_v = photo.photoelectron_energy(E, ipv, reference_ev=ref)[0]
+            ek_v = photo.photoelectron_energy(E, ipv, params.photoelectron_partition, reference_ev=ref)[0]
         else:
             ipv, y_v, ek_v = ea, np.zeros_like(E), np.zeros_like(E)
         rest = (1.0 - y_p) * (1.0 - y_v)                 # absorptions that convert internally
@@ -1333,7 +1334,8 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
         y_out, ek_out = np.empty_like(grid), np.empty_like(grid)
         y_out[lo], ek_out[lo] = y[:-1], ek[:-1]          # in the input order: the grid need not be sorted
         y_out[~lo] = np.clip(y[-1] + (1.0 - y[-1]) * (hi - lyman) / (Y_UNITY_EV - lyman), 0.0, 1.0)
-        ek_out[~lo] = photo.photoelectron_energy(hi, ipv, reference_ev=ref if valence else None)[0]   # EA: not the ladder
+        ek_out[~lo] = photo.photoelectron_energy(hi, ipv, params.photoelectron_partition,
+                                                 reference_ev=ref if valence else None)[0]   # EA: not the ladder
         mol._cache[key] = (y_out, ek_out)
     return mol._cache[key]
 
@@ -4053,26 +4055,27 @@ class Population:
         f = np.exp(logf - logf.max(axis=1, keepdims=True))
         return f / f.sum(axis=1, keepdims=True)
 
-    def _pe_stack(self, shape, partition):
+    def _pe_stack(self, shape):
         """(G[s, slot] photoelectron power, A[s, slot] absorbed power on E_PH), both at G0 = 1 [eV s^-1]; 0 where absent.
 
         G is ``photo.photoelectron_power`` with each state's own sigma, yield and threshold (``_yield``,
-        ``mol.ionisation_ev``), so it shares the charge balance's rates; anions detach with partition 1.
+        ``mol.ionisation_ev``) and ``Params.photoelectron_partition``, so it shares the charge balance's rates and the
+        deposits' electrons; anions detach with partition 1.
         """
-        key = ("pe", shape, float(partition))
+        key = ("pe", shape)
         if key not in self._arrays:
             n, m = len(self.library), len(self.zs)
             G, A = np.zeros((n, m)), np.zeros((n, m))
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
-                    G[s, z - self.zmin], A[s, z - self.zmin] = self._pe_state(mol, z, shape, partition)
+                    G[s, z - self.zmin], A[s, z - self.zmin] = self._pe_state(mol, z, shape)
             ks = self._kshell_stack(shape)
             if ks is not None:                      # the C 1s photo- and Auger electrons, and the absorption above E_PH
                 G, A = G + ks["power"], A + ks["absorbed_hi"]
             self._arrays[key] = (G, A)
         return self._arrays[key]
 
-    def _pe_state(self, mol, z, shape, partition, shift=0.0, ref_shift=0.0):
+    def _pe_state(self, mol, z, shape, shift=0.0, ref_shift=0.0):
         """(G, A) [eV s^-1 at G0 = 1] of charge z of ``mol``: ``_pe_stack``'s photoelectron power of the valence electrons
         and absorbed power on E_PH (the C 1s part is ``_kshell_stack``'s), its threshold z raised by ``shift`` [eV] (the
         joint chain's N_H, ``_threshold_shift``). Z >= 0: the yield moved rigidly (``_shifted_yield``), as
@@ -4081,6 +4084,7 @@ class Population:
         ionisation keeps the intact thresholds, as the joint chain keeps its rate. The anion: the molecule with that EA
         (``_with_ea``)."""
         field1 = _unit_field(shape)
+        partition = self.p.photoelectron_partition
         c = _with_ea(mol, shift) if z == -1 and shift != 0.0 else mol
         A = field1.photon_rate(state_sigma(c, z, self.p) * E_PH, E_PH)
         sigma = self._valence_sigma(c, z, shape)                 # the C 1s electrons are added by _pe_stack
@@ -4091,7 +4095,7 @@ class Population:
             ek = photo.photoelectron_energy(E_PH, state_threshold(mol, z) + shift, partition,
                                             reference_ev=None if ref is None else ref + ref_shift)[0]
         else:
-            ek = electron_energy(c, z, self.p, partition)
+            ek = electron_energy(c, z, self.p)
         if self.p.double_ionisation != "none" and 0 <= z < max(mol.charges):
             # a double ionisation's two electrons share the excess over IP(z) + IP(z+1) as one would
             dip = double_threshold(mol, z)
@@ -4101,14 +4105,14 @@ class Population:
         G = photo.photoelectron_power(field1, sigma, y, E_PH, state_threshold(c, z), electron_energy_ev=ek)
         return G, A
 
-    def _joint_pe(self, shape, partition):
+    def _joint_pe(self, shape):
         """{s: (G[slot, m], A[slot, m])} [eV s^-1 at G0 = 1], m = N_H = 0 ... N_H0 + superh_levels: ``_pe_stack`` per
         N_H, each live state's valence threshold shifted as ``_threshold_factors`` shifts its rate (``_pe_state``; the
         neutral's shift at that N_H is the reference's), the C 1s part the intact state's. The joint chain's heating and
         absorbed power (``joint_state_observables``)."""
-        key = ("joint_pe", shape, float(partition))
+        key = ("joint_pe", shape)
         if key not in self._arrays:
-            G0, A0 = self._pe_stack(shape, partition)
+            G0, A0 = self._pe_stack(shape)
             ks = self._kshell_stack(shape)
             K = int(self.p.superh_levels)
             out = {}
@@ -4124,7 +4128,7 @@ class Population:
                         if d[m] == 0.0 and d0[m] == 0.0:
                             continue
                         if (d[m], d0[m]) not in memo:
-                            g, a = self._pe_state(mol, z, shape, partition, d[m], d0[m] if z > 0 else d[m])
+                            g, a = self._pe_state(mol, z, shape, d[m], d0[m] if z > 0 else d[m])
                             if ks is not None:
                                 g, a = g + ks["power"][s, i], a + ks["absorbed_hi"][s, i]
                             memo[(d[m], d0[m])] = (g, a)
@@ -4133,11 +4137,11 @@ class Population:
             self._arrays[key] = out
         return self._arrays[key]
 
-    def photoelectric_heating(self, env, partition=photo.PHOTOELECTRON_PARTITION):
+    def photoelectric_heating(self, env):
         """Gas heating by photoelectrons at ``env``: (Gamma[s] [erg s^-1 per molecule], Gamma_z[s, slot], eps[s]).
 
         Gamma_z = G0 f(z) int sigma Y F gamma (E - IP_z) dE over the charge distribution of ``charge_matrix``,
-        gamma = ``partition`` for Z >= 0 and 1 for detachment below 13.6 eV, and ``photo.photoelectron_energy``
+        gamma = ``Params.photoelectron_partition`` for Z >= 0 and 1 for detachment below 13.6 eV, and ``photo.photoelectron_energy``
         above; with ``Params.detachment = "statistical"`` or ``"valence"`` the anion's electrons take the energies of
         ``statistical_detachment`` (prompt E - EA, valence the photoelectron share above
         ``anion_valence_threshold``, delayed ~0.1 eV). The top state's EUV ionisations
@@ -4150,12 +4154,12 @@ class Population:
         """
         if self._joint_on():
             gz, absorbed = np.zeros((len(self.library), len(self.zs))), np.zeros(len(self.library))
-            for s, ((lo, F, *_), w) in enumerate(zip(self._joint_distributions(env), self._joint_charge_weights(env, partition))):
+            for s, ((lo, F, *_), w) in enumerate(zip(self._joint_distributions(env), self._joint_charge_weights(env))):
                 gz[s, lo:lo + F.shape[0]] = (w["heating"] * F).sum(axis=1)
                 absorbed[s] = float((w["absorbed"] * F).sum())
             gamma = gz.sum(axis=1)
             return gamma, gz, np.divide(gamma, absorbed, out=np.zeros_like(gamma), where=absorbed > 0)
-        G, A = self._pe_stack(field_shape(env), partition)
+        G, A = self._pe_stack(field_shape(env))
         f = self.charge_matrix(env)
         gz = env.g0 * f * G * chemistry.EV_ERG
         gamma = gz.sum(axis=1)
@@ -5157,13 +5161,13 @@ class Population:
             raise ValueError('joint_networks needs Params.hydrogen_chain = "joint"')
         return [net for _, net, *_ in self._joint_build(env)]
 
-    def joint_state_observables(self, env, partition=photo.PHOTOELECTRON_PARTITION):
+    def joint_state_observables(self, env):
         """[{name: W[Z, N_H]}] of every molecule at ``env`` with ``Params.hydrogen_chain = "joint"``, on ``joint_networks``'
         charges and nh_values: each observable as a weight of the joint chain's states, O = sum(W * F) per molecule. At
         F = ``joint_fractions`` the sum is the steady-state function's (the joint chain computes those from these
         weights); at a state F(t) of a network's ``evolve``, it is that state's.
 
-        - "heating" [erg s^-1]: ``photoelectric_heating(env, partition)``, and "absorbed" [erg s^-1], the absorbed power
+        - "heating" [erg s^-1]: ``photoelectric_heating(env)``, and "absorbed" [erg s^-1], the absorbed power
           its eps is over. Each N_H's valence threshold is shifted as the network shifts its photoionisation (detachment)
           rate (``_joint_pe``), so the electrons are the network's and take the excess over their own threshold.
         - "cooling" [erg s^-1]: ``recombination_cooling(env)``, with the neutral's attachment per N_H of the network.
@@ -5180,7 +5184,7 @@ class Population:
         if not self._joint_on():
             raise ValueError('joint_state_observables needs Params.hydrogen_chain = "joint"')
         out = []
-        for w, c, (_, F, *_) in zip(self._joint_weights(env, bare=True), self._joint_charge_weights(env, partition),
+        for w, c, (_, F, *_) in zip(self._joint_weights(env, bare=True), self._joint_charge_weights(env),
                                     self._joint_distributions(env)):
             out.append({**c, **{k: v for k, v in w.items() if k != "Hp"}})
         return out
@@ -5261,11 +5265,11 @@ class Population:
             out.append(D)
         return out
 
-    def _joint_charge_weights(self, env, partition=photo.PHOTOELECTRON_PARTITION):
+    def _joint_charge_weights(self, env):
         """[{"heating", "absorbed", "cooling": W[slot - lo, N_H]}] [erg s^-1 per molecule in the state] of every molecule at
         ``env`` (``joint_state_observables``): the photoelectron and absorbed powers of ``_joint_pe``, and n_e alpha <E> of
         each capture (``recombination_cooling``), the neutral's attachment scaled per N_H (``_attachment_factors``)."""
-        pe = self._joint_pe(field_shape(env), partition)
+        pe = self._joint_pe(field_shape(env))
         cool = env.n_e * self._capture_rates(env.temperature_k) * self._capture_energy(env.temperature_k) * chemistry.EV_ERG
         r_att = self._attachment_factors(env.temperature_k)
         out = []
