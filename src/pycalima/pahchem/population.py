@@ -1637,7 +1637,10 @@ def attachment_fraction(mol, params=Params()):
 
 def attachment_sticking(mol, temperature_k, params=Params()):
     """What multiplies the classical capture on the neutral: f (``attachment_fraction``) times the statistical s_e at that f
-    (``neutral_sticking``)."""
+    (``neutral_sticking``). ``Params.sticking_neutral`` other than "statistical" is BaselineModel's and raises here."""
+    if not (isinstance(params.sticking_neutral, str) and params.sticking_neutral == "statistical"):
+        raise ValueError(f"sticking_neutral = {params.sticking_neutral!r} is BaselineModel only; the population takes "
+                         "f s_e from attachment_model")
     f = attachment_fraction(mol, params)
     return f * neutral_sticking(mol, temperature_k, f, params)
 

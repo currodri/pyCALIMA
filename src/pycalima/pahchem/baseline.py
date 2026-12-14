@@ -191,7 +191,7 @@ class Params:
     # and a C+ once bare; past a thermodynamic or fracture top it explodes. disruption.HOLM11: the rule before it
     disruption: disruption.DisruptionLaw = disruption.PAH
     # BaselineModel only: "statistical" (f x s_e, BaselineModel.sticking_neutral) or a fixed f s_e. The population takes
-    # f s_e from attachment_model and ignores it
+    # f s_e from attachment_model and raises on anything but "statistical"
     sticking_neutral: float | str = "statistical"
     # PAH- + H -> PAH(0, N_H+1) + e (Demarais+12, measured on dehydrogenated anions): "dehydrogenated" (N_H < N_H0
     # only; none in the population's charge chain, which holds N_H0) or "all" (every anion: Andrews+16; before 2026-10-26).
@@ -615,6 +615,9 @@ class BaselineModel:
         net.add("H addition, neutrals", np.where((Z == 0) & can_add, neutral * env.n_h, 0.0), dnh=+1)
         ad_from = {"dehydrogenated": NH < self.nh0, "all": can_add}[p.associative_detachment]
         net.add("associative detachment", np.where((Z == -1) & ad_from, ASSOCIATIVE_DETACHMENT * env.n_h, 0.0), dz=+1, dnh=+1)
+        if p.associative_detachment == "all":    # from the N_H cap it lands on the cap (clean-up topic 4, F2; D8)
+            net.add("associative detachment, at the N_H cap",
+                    np.where((Z == -1) & (NH == top_nh), ASSOCIATIVE_DETACHMENT * env.n_h, 0.0), dz=+1)
         er = chemistry.cross_section_rate(T, p.eley_rideal_a2) * env.n_h
         net.add("Eley-Rideal", np.where(NH > self.nh0, er, 0.0), dnh=-1, h2_released=1)
         return net

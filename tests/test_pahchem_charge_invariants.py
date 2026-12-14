@@ -477,3 +477,16 @@ def test_ions_below_the_threshold_and_cells_without_ions_deposit_nothing():
     plain = _pop()
     assert plain._ion_heat(bare) == {}
     assert not any(fl[2] == "heat" for fl in plain._deposit_flows(bare))
+
+
+# -- F1: sticking_neutral is BaselineModel's --------------------------------------------------------------------------
+def test_population_raises_on_a_fixed_neutral_sticking():
+    """The population takes f s_e from ``attachment_model``; a number in ``Params.sticking_neutral`` (BaselineModel's)
+    raises instead of being ignored (clean-up topic 4, F1, decision D7). Cations never read it."""
+    mol = P.calibrate_thresholds(_raw(("C24H12 (18)",)))[0]
+    p = Params(sticking_neutral=0.5)
+    with pytest.raises(ValueError, match="BaselineModel only"):
+        P.capture_coefficient(mol, 0, 100.0, p)
+    with pytest.raises(ValueError, match="BaselineModel only"):
+        P.Population([mol], WINDOWS, params=p).charge_matrix(DIFFUSE)
+    assert P.capture_coefficient(mol, 1, 100.0, p) == P.capture_coefficient(mol, 1, 100.0, Params())
