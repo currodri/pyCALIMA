@@ -254,6 +254,45 @@ def test_kshell_branching_sums_to_one_and_the_valence_split_holds():
                 assert abs(k2 - k2d) <= 1e-12 * max(k2, 1e-300), (m.name, z)
 
 
+def _k_closure(m, z, p, f1):
+    """(absorbed - electrons' power - product heat - ionisation work - fluorescence photons) / absorbed of the C 1s
+    absorptions of charge z (``kshell_rates``): the fluorescence photon takes the rest of its branch (free E_K - IP(z) - X,
+    window E - IP(z) - X, stay E: its dz = 0 is not followed); work IP(z) ... IP(z+dz-1)."""
+    E = P.K_GRID
+    rate = P.sigma_kshell(m.nc, p, E) * p.sigma_scale * f1.flux_on(E) * P._trapezoid_weights(E)
+    k, k_node, _, power, _ = P.kshell_rates(m, z, p, f1)
+    absorbed = float(np.sum(rate * E))
+    ips = [P._ladder_ip(m, z + i) for i in range(len(k) + 1)]
+    heat = float(np.sum(k_node * (P.K_AUGER_EXCITATION_EV + P.HEAT_NODES_EV[None, :])))
+    work = float(sum(k[j] * sum(ips[:j + 1]) for j in range(len(k))))
+    pe, free, e_k, _ = P._photoelectron(m, z, p, E)
+    X, w = P.K_AUGER_EXCITATION_EV, P.K_FLUORESCENCE
+    fluo = float(np.sum(rate * w * (free * (e_k - ips[0] - X) + np.where(free, 0.0, pe) * (E - ips[0] - X) + (1 - pe) * E)))
+    return (absorbed - power - heat - work - fluo) / absorbed
+
+
+@pytest.mark.parametrize("escape", ["none", "window", "y2"])
+def test_kshell_branches_close_the_energy_budget(escape, monkeypatch):
+    """Each C 1s branch takes its own Auger energy (clean-up topic 3, D-1): without the outgoing electrons' collisions
+    the absorbed power is the electrons', the product's, the work and the fluorescence photons' to 1e-12. With them the
+    residual (<= 5.7e-3 in this power law, from 2.8e-2 before D-1) is the collisions': every collisional charge priced at
+    IP(z+2) in ``escape_table`` and the table capped at the chain's top (topic 7, impact)."""
+    f1 = P._unit_field(SHAPES["powerlaw"])
+    p = Params(coulomb_escape=escape)
+    orig = P.escape_table
+
+    def no_collisions(mol, z, params):
+        t = np.zeros_like(orig(mol, z, params))
+        t[:, 0, 0] = 1.0
+        return t
+    for m in _mols()[:2]:
+        with_collisions = [_k_closure(m, z, p, f1) for z in m.charges]
+        monkeypatch.setattr(P, "escape_table", no_collisions)
+        assert max(abs(_k_closure(m, z, p, f1)) for z in m.charges) <= 1e-12, m.name
+        monkeypatch.setattr(P, "escape_table", orig)
+        assert max(map(abs, with_collisions)) <= 1e-2, m.name
+
+
 # -- ladders -----------------------------------------------------------------------------------------------------------
 def _auger_energy_2(m, z):
     """The double-Auger pair's energy after a free C 1s photoelectron: E_K(z) - IP(z) - IP(z+1) - IP(z+2) - excitation."""

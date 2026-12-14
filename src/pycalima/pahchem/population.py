@@ -904,39 +904,64 @@ def kshell_rates(mol, z, params, field1):
 
     Per absorption (``kshell_branching``): the photoelectron, at E - E_K(z), escapes from the continuum above the edge,
     escapes slowly (~0 eV) from the Coulomb window as ``Params.coulomb_escape`` says, or stays below it; the hole fluoresces
-    or Auger-decays with one electron at E_K - IP(z) - IP(z+1) - K_AUGER_EXCITATION_EV, or two sharing that less IP(z+2).
+    or Auger-decays with one electron or two. Each branch has its own Auger energy, so that the absorbed photon is
+    accounted for (clean-up topic 3, D-1; until then every branch took the free one, which created E_K - E per window
+    event and gave the stay branch a second charge's IP):
+    - free: one electron at e_a1 = E_K - IP(z) - IP(z+1) - K_AUGER_EXCITATION_EV, or two sharing e_a1 - IP(z+2);
+    - window: the bound photoelectron's E - E_K (< 0) taken from the Auger electron, e_a1 - (E_K - E), or two sharing
+      that less IP(z+2);
+    - stay (1s -> pi*, one charge fewer): one at E - IP(z) - K_AUGER_EXCITATION_EV, or two sharing that less IP(z+1).
     Each outgoing electron collides on its way out (``escape_table`` of the product z+2): its extra charges and E* are
-    convolved over the electrons, the photoelectron's mixed over the spectrum first (the Auger part does not depend on E).
-    The product keeps K_AUGER_EXCITATION_EV + E*; the fluorescence branch (0.3 %) is given the same, an overestimate for it.
+    convolved over the electrons, the photoelectron's and the window and stay Auger electrons' mixed over the spectrum
+    first (a double Auger's two electrons from the mixture of their half energies: the means exact).
+    The product keeps K_AUGER_EXCITATION_EV + E*; the fluorescence branch (0.3 %) is given the same, an overestimate for it
+    (+0.2 % of the K absorbed power, the photon taking the rest).
     The electrons lose what they leave: E* and the extra charges' ionisation energies (the product's IP)."""
     E = K_GRID
     tw = _trapezoid_weights(E)
     rate = sigma_kshell(mol.nc, params, E) * params.sigma_scale * field1.flux_on(E) * tw   # per K_GRID node [s^-1]
     pe, free, e_k, _ = _photoelectron(mol, z, params, E)
     ip = [_ladder_ip(mol, z + i) for i in range(3)]
-    e_a1 = e_k - ip[0] - ip[1] - K_AUGER_EXCITATION_EV
-    e_a2 = e_a1 - ip[2]
-    if e_a2 < 0.0:                      # >= 150 eV over the cold-limit ladders; negative only for inconsistent thresholds
-        raise ValueError(f"C 1s Auger energy {e_a2:.1f} eV < 0 for {mol.name} at {z:+d}: thresholds inconsistent")
+    xk = K_AUGER_EXCITATION_EV
+    e_a1 = e_k - ip[0] - ip[1] - xk
     w, f = K_FLUORESCENCE, K_DOUBLE_AUGER
+    # the three branches: weights per K_GRID node [s^-1], (single, double) Auger energies [eV] per node
+    branches = {"free": (rate * free, np.full_like(E, e_a1), np.full_like(E, e_a1 - ip[2])),
+                "window": (rate * np.where(free, 0.0, pe), e_a1 - (e_k - E), e_a1 - (e_k - E) - ip[2]),
+                "stay": (rate * (1.0 - pe), E - ip[0] - xk, E - ip[0] - ip[1] - xk)}
+    branches = {name: tuple(v[r_b > 0.0] for v in (r_b, a1, a2)) for name, (r_b, a1, a2) in branches.items()}
+    for name, (r_b, a1, a2) in branches.items():
+        if np.any(a2 < 0.0):                     # >= 139 eV over the cold-limit ladders
+            raise ValueError(f"C 1s Auger energy {a2.min():.1f} eV < 0 ({name}) for {mol.name} at {z:+d}: "
+                             "thresholds inconsistent")
     zp = min(z + 2, max(mol.charges))
     tab = escape_table(mol, zp, params)
     n_dz, n_e = tab.shape[1], tab.shape[2]
     t_photo = np.where(free, E - e_k, 0.0)
-    # the photo part [dz, E*]: free photoelectrons collide (dz +1 and their outcome); window ones escape (dz +1, ~0 eV);
-    # the rest stay (dz 0)
-    M = np.zeros((n_dz + 1, n_e))
-    M[1:] += _escape_mix(tab, t_photo, rate * free)
-    M[1, 0] += float(np.sum(rate * np.where(free, 0.0, pe)))
-    M[0, 0] += float(np.sum(rate * (1.0 - pe)))
-    # the Auger part, the same at every E: fluorescence (no electron), one electron, two
-    d1 = _escape_mix(tab, np.array([e_a1]), np.array([1.0]))
-    d2 = _escape_mix(tab, np.array([0.5 * e_a2]), np.array([1.0]))
-    A = np.zeros((2 * n_dz + 1, n_e))
-    A[0, 0] += w
-    A[1:1 + n_dz] += (1 - w) * (1 - f) * d1
-    A[2:] += (1 - w) * f * _convolve(d2, d2)[:, :n_e]
-    full = _convolve(M, A)
+
+    def auger(r_b, a1, a2):
+        """[dz, E*] of the hole's decay per event of a branch: fluorescence (no electron), one electron, two."""
+        wt = r_b / r_b.sum()
+        A = np.zeros((2 * n_dz + 1, n_e))
+        A[0, 0] += w
+        A[1:1 + n_dz] += (1 - w) * (1 - f) * _escape_mix(tab, a1, wt)
+        d2 = _escape_mix(tab, 0.5 * a2, wt)
+        A[2:] += (1 - w) * f * _convolve(d2, d2)[:, :n_e]
+        return A
+
+    # the photo part of each branch [dz, E*]: free photoelectrons collide (dz +1 and their outcome); window ones escape
+    # (dz +1, ~0 eV); stay ones remain (dz 0)
+    full = np.zeros((3 * n_dz + 1, 2 * n_e - 1))
+    for name, (r_b, a1, a2) in branches.items():
+        if r_b.sum() <= 0.0:
+            continue
+        M = np.zeros((n_dz + 1, n_e))
+        if name == "free":
+            M[1:] += _escape_mix(tab, t_photo[free & (rate > 0.0)], r_b)
+        else:
+            M[int(name == "window"), 0] = float(r_b.sum())
+        c = _convolve(M, auger(r_b, a1, a2))
+        full[:c.shape[0], :c.shape[1]] += c
     total = float(full.sum())
     R = full[:, :n_e]
     beyond = 1.0 - float(R.sum()) / total if total > 0.0 else 0.0
@@ -947,15 +972,14 @@ def kshell_rates(mol, z, params, field1):
     k = k_node.sum(axis=1)
     # what the electrons give the molecule per outgoing electron of energy T: E* plus the extra charges' IP
     x_t = np.einsum("tde,d->t", tab, np.arange(n_dz) * _ladder_ip(mol, zp)) + np.einsum("tde,e->t", tab, e_star)
-    collide, i, wi = _log_t_weights(t_photo)
-    x_photo = np.where(collide, (1.0 - wi) * x_t[i] + wi * x_t[i + 1], 0.0)
 
     def x_at(t):
-        c, j, u = _log_t_weights(np.array([t]))
-        return float(np.where(c, (1.0 - u) * x_t[j] + u * x_t[j + 1], 0.0)[0])
-    k_tot = float(rate.sum())
-    lost = float(np.sum(rate * free * x_photo)) + k_tot * (1 - w) * ((1 - f) * x_at(e_a1) + 2.0 * f * x_at(0.5 * e_a2))
-    power = float(np.sum(rate * free * t_photo)) + k_tot * (1 - w) * ((1 - f) * e_a1 + f * e_a2) - lost
+        c, j, u = _log_t_weights(t)
+        return np.where(c, (1.0 - u) * x_t[j] + u * x_t[np.minimum(j + 1, x_t.size - 1)], 0.0)
+    t_free = t_photo[free & (rate > 0.0)]
+    power = float(np.sum(branches["free"][0] * (t_free - x_at(t_free))))
+    for r_b, a1, a2 in branches.values():
+        power += float(np.sum(r_b * (1 - w) * ((1 - f) * (a1 - x_at(a1)) + f * (a2 - 2.0 * x_at(0.5 * a2)))))
     hi = E > E_PH[-1]
     absorbed_hi = float(np.sum(np.where(hi, rate * E, 0.0)))
     s_ph = sigma_kshell(mol.nc, params, E_PH) * params.sigma_scale
