@@ -578,6 +578,8 @@ class BaselineModel:
         return out
 
     def network(self, photo_rates, env):
+        from pycalima.pahchem.population import ASSOCIATIVE_DETACHMENT
+
         p, T = self.p, env.temperature_k
         net = PAHNetwork(self.charges, self.nh_values)
         Z = np.array(self.charges)[:, None] * np.ones((1, len(self.nh_values)), int)
@@ -600,7 +602,7 @@ class BaselineModel:
         net.add("H addition, cations", np.where((Z > 0) & can_add, p.addition_cation * env.n_h, 0.0), dnh=+1)
         net.add("H addition, neutrals", np.where((Z == 0) & can_add, neutral * env.n_h, 0.0), dnh=+1)
         ad_from = {"dehydrogenated": NH < self.nh0, "all": can_add}[p.associative_detachment]
-        net.add("associative detachment", np.where((Z == -1) & ad_from, 7.8e-10 * env.n_h, 0.0), dz=+1, dnh=+1)
+        net.add("associative detachment", np.where((Z == -1) & ad_from, ASSOCIATIVE_DETACHMENT * env.n_h, 0.0), dz=+1, dnh=+1)
         er = chemistry.cross_section_rate(T, p.eley_rideal_a2) * env.n_h
         net.add("Eley-Rideal", np.where(NH > self.nh0, er, 0.0), dnh=-1, h2_released=1)
         return net
