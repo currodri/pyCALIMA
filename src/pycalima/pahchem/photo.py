@@ -475,7 +475,9 @@ def uv_model_key(model) -> str:
 
 
 def yield_jochims1996(energy_ev, ip_ev) -> np.ndarray:
-    """Linear rise from IP to unity at IP + 9.2 eV (Jochims et al. 1996)."""
+    """Linear rise from IP to unity at IP + 9.2 eV (Jochims et al. 1996, eqs. 4-5, p. 1007): measured on six neutrals of
+    C6-C18 (benzene to benz[a]anthracene, 5-25 eV); its extension to >= 50 C is the authors' conjecture (p. 1009), and
+    pahchem applies it to cations, anions and every charge beyond."""
     return np.clip((np.asarray(energy_ev, dtype=float) - ip_ev) / 9.2, 0.0, 1.0)
 
 
@@ -486,7 +488,8 @@ def yield_wenzel2020(energy_ev, ip_ev, nc, alpha=0.3) -> np.ndarray:
     to 12.9 eV, a linear rise to beta(N_C) at 15 eV, then flat; beta =
     0.59 + 8.1e-3 N_C (32 <= N_C < 50), 1 above. Fitted to their SOLEIL
     yields of C30H14+ to C48H20+ and stated for N_C >= 32 (extendable to ~100,
-    their conclusions); undefined for IP2 >= 11.3 eV. Both raise.
+    their conclusions); undefined for IP2 >= 11.3 eV. Both raise. The paper applies it at
+    the measured appearance energy AE2+ (``ip_ev`` here: the molecule's IP(+1 -> +2)).
     """
     if nc < 32:
         raise ValueError(f"Wenzel+20 eq. 5 is stated for N_C >= 32, not {nc}")
@@ -502,7 +505,8 @@ def yield_wenzel2020(energy_ev, ip_ev, nc, alpha=0.3) -> np.ndarray:
 #: u_c of ``yield_coulomb_window``: the fractional depth at which a Coulomb-bound photoelectron autoionises as often as
 #: the ion relaxes. The window yield reproduces the lowest measured cation yield, C30H14+ 0.83 at 15 eV (Wenzel+20,
 #: AE2+ 10.2 eV, B from population.LADDER_STEP_FIT), less its 21 % calibration error, 0.66: every shortfall at Z = +1
-#: (fragmentation too) taken as the window's, so the largest u_c the cation data allow, and the bound
+#: (fragmentation too) taken as the window's, so the largest u_c the cation data allow, and the bound. One calibration
+#: point; the window has no published validation (opt-in, a bound)
 ESCAPE_DEPTH = 0.354
 
 
@@ -545,8 +549,9 @@ def yield_coulomb_window(energy_ev, ip_ev, depth_ev, u_c=ESCAPE_DEPTH) -> np.nda
 #: ``double_fraction``: P2 = DOUBLE_MAX x^2 / (x^2 + DOUBLE_HALF_EV^2), x = E - IP(Z) - IP(Z+1) [eV], the knock-out rise
 #: near threshold (exponent ~2, Hartman+13 Table I). One curve through coronene (Hartman+13 Fig. 8, parent ions: a lower
 #: limit, the dications fragment before detection), pentacene (their Fig. 9), C60 (Kafle+08 Fig. 2, every charge-2
-#: product) and C60+ (Baral+16 Tables I-III) within ~40 %: 0.06, 0.10, 0.15, 0.22 at x = 12, 18, 27, 60 eV. Nothing is
-#: measured above +1, and the same curve is taken at every charge. docs/physics/pah-photophysics/photoionisation.md
+#: product) and C60+ (Baral+16 Tables I-III) within ~40 %: 0.06, 0.10, 0.15, 0.22 at x = 12, 18, 27, 60 eV. Against
+#: Baral+16 Tables I-III (x from their 30.2 eV threshold) the curve is 1.7-1.9x high at x = 20-35 eV and agrees from
+#: 60 eV. Nothing is measured above +1, and the same curve is taken at every charge. docs/physics/pah-photophysics/photoionisation.md
 DOUBLE_MAX, DOUBLE_HALF_EV = 0.25, 22.0
 
 
@@ -574,6 +579,9 @@ def yield_lepage2001(energy_ev, ip_ev, ip_coronene_ev=7.02, form="montillaud13")
     Fitted below 13.6 eV only. The quartic is symmetric about d, so above d
     the expression falls back to zero; ``population._yield`` replaces it
     there by a ramp to unity.
+
+    Coronene (IP 7.29 eV) against Verstraete+90's yields (as Jochims+96 quote them): 0.1, 0.625, 0.78 at 8.9, 11
+    and 13.6 eV; the printed form gives 0.40, 0.71, 0.80, Montillaud's eV form 0.15, 0.60, 0.80 (the eV form fits).
     """
     E = np.asarray(energy_ev, dtype=float)
     if form == "montillaud13":
@@ -591,15 +599,19 @@ def ionisation_rate(field, sigma_cm2, yield_, energy_ev) -> float:
     return field.photon_rate(np.asarray(sigma_cm2) * np.asarray(yield_), energy_ev)
 
 
-#: mean share of E - IP carried by the photoelectron for Z >= 0: Berné+22 (App. C.4), the unweighted average over
-#: 7.1-10.1 eV of the coronene photoelectron spectra of Bréchignac+14; 0.5 is the classical value (V90, BT94)
+#: mean share of E - IP carried by the photoelectron for Z >= 0: Berné+22 (App. C.4), 0.46 +- 0.06, the unweighted
+#: average over 7.3 (the IP) to 10.5 eV of the coronene photoelectron spectra of Bréchignac+14 (their Fig. 2, every
+#: electron below 4.7 eV collected); 0.5 is the classical value (V90, BT94). Coronene is the only measurement in the
+#: library's size range; the nine C13-C20 molecules of Hrodmarsson+25 give 0.58-0.76 over the same excess window
+#: (docs/physics/pah-photophysics/open-questions.md)
 PHOTOELECTRON_PARTITION = 0.46
 
 
 #: (hv [eV], <E_k>/(hv - IP)) above 13.6 eV: the means over 8 PAHs (C13-C20) of the Hrodmarsson+25 (A&A 698, A202)
 #: photoelectron matrices (Zenodo 10.5281/zenodo.15271348, deposited by Verstraete et al.; their 7-22 eV SOLEIL
 #: data, reduced 2026-10-22; ``pahchem.hrodmarsson2025``): 0.43-0.48 at 13.6, 0.47-0.52 at 15,
-#: 0.53-0.59 at 18, 0.55-0.61 at 20, 0.54-0.62 at 21.9 eV
+#: 0.53-0.59 at 18, 0.55-0.61 at 20, 0.54-0.62 at 21.9 eV. The mean over all nine (0.473, 0.499, 0.564, 0.585, 0.582)
+#: matches the nodes to <= 0.015; the 13.6 eV node is set to 0.46 to join PHOTOELECTRON_PARTITION (the data give 0.47)
 PARTITION_NODES = ((13.6, 0.46), (15.0, 0.49), (18.0, 0.56), (20.0, 0.58), (21.9, 0.58))
 
 

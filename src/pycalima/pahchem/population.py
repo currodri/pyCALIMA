@@ -193,7 +193,9 @@ def _run_jobs(build, jobs, workers, keep):
                 keep(job, r)
 
 #: above this every state ionises (or detaches) on absorption: the lab yields reach ~1 by 15-20 eV, of neutrals
-#: (Jochims+96) and of cations (Zhen+16 0.8-0.9 at 18 eV; Wenzel+20 0.87-0.98 at 20 eV). Below it the lab laws hold.
+#: (Jochims+96; Verstraete+90's unity near 17.7 eV is a normalisation, sigma_ion = sigma_abs at the maximum, not a
+#: measurement) and of cations (Zhen+16 0.8-0.9 at 18 eV; Wenzel+20 0.87-0.98 at 20 eV: branching ratios, upper bounds
+#: on the yield). Nothing is measured at Z >= +2. Below it the lab laws hold.
 #: Not WDB06: their eq. 15 (a <= 6 A) restores WD01's y0 only and keeps the Coulomb-escape factor y2, which the cation
 #: yields exceed ~2x. A state whose threshold lies above it (highly charged) ionises from its threshold on, not below
 #: (``_yield``); no yield above +1 -> +2 has been measured.
@@ -660,10 +662,13 @@ def _chain_fractions(ups, down, live):
 K_IONISATION_EV = 291.0
 #: per K vacancy (docs/physics/pah-photophysics/open-questions.md): the fluorescence yield of C (Krause 1979, JPCRD 8, 307,
 #: Table 3: 2.8e-3), and the share of the Auger decays that eject two electrons, 9 % (range 7-12 %): the C 1s hydrocarbons of
-#: Sci. Rep. 8, 16405 (2018), Table 1 (CH4 6.3, C2H2 8.2, C2H4 8.5, C2H6 8.8 %), at an aromatic carbon's valence-electron count
+#: Sci. Rep. 8, 16405 (2018, Hult Roos+18), Table 1 (CH4 6.3, C2H2 8.2, C2H4 8.5, C2H6 8.8 %), at an aromatic carbon's
+#: valence-electron count. Their own fit, DA = 0.415 N_ve + 5.46 %, gives 11-12 % for aromatic C (N_ve 13-16) but
+#: over-predicts the measured hydrocarbons (10.4 against 8.5 % for C2H4): 9 % sits in the lower half of 7-12 %
 K_FLUORESCENCE, K_DOUBLE_AUGER = 2.8e-3, 0.09
 #: the doubly charged ion's mean excitation after a C KVV Auger decay [eV]: ``impact.K_AUGER_EXCITATION_EV`` (17.3 eV,
-#: Huo+23), its one owner, for the photoabsorptions here and the collisions there
+#: Huo+23's mean over the benzene Auger spectrum of Carniato+20, Fig. 3b, who state no mean themselves; no PAH Auger
+#: spectrum exists), its one owner, for the photoabsorptions here and the collisions there
 K_AUGER_EXCITATION_EV = impact.K_AUGER_EXCITATION_EV
 #: energies above K_AUGER_EXCITATION_EV [eV] on which a C 1s product's extra heat from its outgoing electrons is held: each
 #: has its ``deposit_response``, and ``impact.escape_outcomes``' E* is split between neighbouring nodes keeping its mean
@@ -1293,7 +1298,8 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
     removal of a valence electron too. Any grid works, also below 5 eV, where the photons above the EA detach too.
 
     - Prompt: the WD01 photodetachment cross section (eq. 20, ``shared_physics.photodetachment_cross_section_vec``,
-      threshold EA), as a share of the absorption (``absorption_sigma``, at least that cross section); the electron takes
+      threshold EA; WD01 fitted it roughly to C6F6- (Christophorou+94), not to a PAH: no absolute PAH-anion
+      photodetachment cross section is measured), as a share of the absorption (``absorption_sigma``, at least that cross section); the electron takes
       E - EA.
     - Valence (``valence``): of the other absorptions, a share y_v leaves promptly with a valence electron, the
       neutral left excited: WD01's valence-band photoemission of a negative grain (their eq. 2 and Sect. 2), with
@@ -1304,7 +1310,8 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
     - Delayed: every other absorption converts internally and the anion, at internal energy E, autodetaches with
       the detailed-balance probability P_det(E) before IR emission takes it below EA (``attachment``,
       ``Attachment.delayed_detachment``); the electron leaves with the autodetachment spectrum's mean energy, a
-      few 0.1 eV (thermionic; Bull+15 for UV-excited PAH anions). The rest stays as vibrational energy.
+      few 0.1 eV (thermionic; "Bull+15 for UV-excited PAH anions" was cited here, a reference not identified: unsourced).
+      The rest stays as vibrational energy.
     """
     grid = np.asarray(energy_ev, dtype=float)
     f_att = attachment_fraction(mol, params)
