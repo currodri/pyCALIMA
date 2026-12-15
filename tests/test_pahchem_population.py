@@ -1186,6 +1186,9 @@ def test_dissociative_recombination_strips_in_x_rays_and_leaves_plain_chains_alo
     plain = pdr.g0 * np.einsum("szk,szkb->sb", W, chain._hydrogenation_bands(population.field_shape(pdr)))
     assert np.all(F >= plain) and np.allclose(F, plain, rtol=2e-2)
     monkeypatch.setattr(population.Population, "_capture_energy", lambda self, t: np.zeros((1, len(self.zs))))
+    # and without associative detachment, which takes the dehydrogenated anions out by a step the bases do not hold:
+    # their attachments then exceed their photodetachments (clean-up topic 5a, D1 and review R1)
+    monkeypatch.setattr(population, "ASSOCIATIVE_DETACHMENT", 0.0)
     chain = population.Population([mol], WINDOWS, params=Params(ionisation_heating=False, fission=False))
     plain = pdr.g0 * np.einsum("szk,szkb->sb", chain.emission_weights(pdr),
                                chain._hydrogenation_bands(population.field_shape(pdr)))
@@ -1209,6 +1212,13 @@ def test_deposit_spectra_carry_the_deposits_and_vanish_in_plain_chains(monkeypat
     assert ke.sum() > 0.0 and full.sum() > ke.sum()
     with monkeypatch.context() as m:
         m.setattr(population.Population, "_capture_energy", lambda self, t: np.zeros((1, len(self.zs))))
+        # associative detachment takes the dehydrogenated anions out by a step the bases do not hold: their attachments
+        # (onto z = -1, at f_deh) are then the only deposits left (clean-up topic 5a, D1 and review R1); without it none
+        chain = population.Population([mol], WINDOWS, params=plain)
+        assert chain._two_solves(pdr)
+        assert not chain._differing_flows(pdr)
+        assert [fl[1:3] for fl in chain._differing_flows(pdr, chain._charge_deh(pdr))] == [(-1, "rec")]
+        m.setattr(population, "ASSOCIATIVE_DETACHMENT", 0.0)
         assert not population.Population([mol], WINDOWS, params=plain).deposit_spectra(pdr, nu).any()
     xray = Environment("xdr", 1e4, 1e4, 1e-2, 1e3, None, field_e_min_ev=300.0, field_e_max_ev=1e4, field_powerlaw=1.0)
     h = pop.emission_weights(xray).sum(axis=1)
