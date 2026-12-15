@@ -86,6 +86,20 @@ def test_h_added_equals_h_lost_plus_twice_the_h2(chains, cell):
         assert abs(added - lost) <= 1e-10 * max(added, lost, 1e-300), (cell, nh0, added, lost)
 
 
+@pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse"])
+def test_hydrogen_tracking_chains_carry_the_populations_rates(chains, cell):
+    """``hydrogen_tracking.population_chains`` builds its networks from ``Population._chain_terms``, the rates the
+    population's own chain solves: the same H loss, H2 loss and addition, bitwise."""
+    from pycalima.pahchem import hydrogen_tracking as ht
+
+    pop, _, caps = chains[cell]
+    for net, (nh0, solo, lh, lh2, k_add, per_mol, per_h) in zip(ht.population_chains(pop, CELLS[cell]), caps):
+        kH, kH2 = P._chain_rates(nh0, solo, lh, lh2, per_mol, per_h)
+        rate = {p.name: p.rate[0] for p in net.processes}
+        assert np.array_equal(rate["H loss"], kH) and np.array_equal(rate["H2 loss"], kH2)
+        assert np.array_equal(rate["H addition"], np.where(np.arange(nh0 + 1) < nh0, k_add, 0.0))
+
+
 # -- each deposit counted once --------------------------------------------------------------------------------------------
 def _by_type(pop, env, f):
     """{type: _deposit_losses(by_state=True)} with ``_flow_terms`` filtered to one deposit type: "rec" (captures),

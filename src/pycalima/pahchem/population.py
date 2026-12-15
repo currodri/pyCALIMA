@@ -4779,19 +4779,14 @@ class Population:
         out = np.where(z > 0, self.p.addition_cation, neutral) * env.n_h
         return np.where(z < 0, 0.0, out) if self.p.anion_h_addition == "none" else out
 
-    def _chain_distributions(self, env, f=None, deposit_losses=None):
-        """[f(N_H), N_H = 0 ... N_H0] of every molecule: the chain, its rates averaged over the charge fractions (``f``, by
-        default ``charge_matrix``'s). Those of the last CHAIN_MEMO environments are kept: a spectral fit asks for each
-        cell's several times, scan after scan (not those of a given ``f``, ``charge_matrix``'s iterations, which pass their
-        ``_deposit_losses`` too)."""
-        given = f is not None
-        if self._joint_on():                                 # the N_H marginal of the joint chain, N_H0 + superh_levels long
-            if given or deposit_losses is not None:
-                raise ValueError("the joint chain takes no charge fractions or deposit losses: it solves them itself")
-            return [F.sum(axis=0) for _, F, *_ in self._joint_distributions(env)]
-        if not given and env in self._chains:
-            return self._chains[env]
-        f = self.charge_matrix(env) if not given else f
+    def _chain_terms(self, env, f=None, deposit_losses=None):
+        """(lh[s, k], lh2[s, k], k_add[s], per_mol[s], per_h[s]): the rates of the charge-averaged hydrogenation chain of
+        every molecule (``_chain_rates`` maps them onto N_H = 0 ... N_H0): the H loss (protons included) and H2 loss of
+        N_H0 ... N_H0-3 from the photon tables and the deposits (``deposit_losses``, by default ``_deposit_losses`` at
+        ``f``), the H addition below N_H0, and the H losses of every H-bearing state per molecule and per H atom. All of
+        them averaged over the charge fractions ``f`` (``charge_matrix``'s by default). The one builder of
+        ``_chain_distributions`` and ``hydrogen_tracking.population_chains``."""
+        f = self.charge_matrix(env) if f is None else f
         shape = field_shape(env)
         tab_h, tab_h2, _, tab_hp = self._ladders(shape)
         # charge-averaged loss rates; a proton emitted is an H lost (its charge step is the charge chain's)
@@ -4807,6 +4802,21 @@ class Population:
                    if routed.any() else np.zeros(len(self.library)))
         hot = self._hot_rates(env)
         per_h = (f * hot["knockout_h"]).sum(axis=1) if hot is not None else np.zeros(len(self.library))
+        return lh, lh2, k_add, per_mol, per_h
+
+    def _chain_distributions(self, env, f=None, deposit_losses=None):
+        """[f(N_H), N_H = 0 ... N_H0] of every molecule: the chain, its rates averaged over the charge fractions (``f``, by
+        default ``charge_matrix``'s). Those of the last CHAIN_MEMO environments are kept: a spectral fit asks for each
+        cell's several times, scan after scan (not those of a given ``f``, ``charge_matrix``'s iterations, which pass their
+        ``_deposit_losses`` too)."""
+        given = f is not None
+        if self._joint_on():                                 # the N_H marginal of the joint chain, N_H0 + superh_levels long
+            if given or deposit_losses is not None:
+                raise ValueError("the joint chain takes no charge fractions or deposit losses: it solves them itself")
+            return [F.sum(axis=0) for _, F, *_ in self._joint_distributions(env)]
+        if not given and env in self._chains:
+            return self._chains[env]
+        lh, lh2, k_add, per_mol, per_h = self._chain_terms(env, f, deposit_losses)
         out = [_chain_distribution(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], k_add[s], per_mol[s], per_h[s])
                for s, mol in enumerate(self.library)]
         if given:
