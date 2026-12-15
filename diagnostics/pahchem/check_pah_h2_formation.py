@@ -21,10 +21,10 @@ Definitions used here (all explicit, per target):
 - Le Bourlot+12 k_ER(T) = 2.8e-17 T^1/2 a e^(-300/T) / (1 + a e^(-300/T)), a = 1/(1 + (T/464)^1.5) [cm^3 s^-1];
 - Thi+20 eq. C.2, R_max ~ 1e-16 f_PAH (sigma/10 A^2)(T/100)^1/2 (xbar/10) "s^-1", from sigma v_th x_PAH xbar with
   x_PAH = 3e-7 f_PAH (50/N_C);
-- D3 bound (h2_formation.md): every H2 needs two H from the gas, 2 h2 <= H-addition flux (incl. associative detachment)
-  + Eley-Rideal flux (each abstraction takes one gas H; the H it removes comes back by addition). Before 2026-11-26
-  the Eley-Rideal term was missing, so the ratio passed 1 wherever abstraction outran photo-H loss (1.015 at C54,
-  500 K, G0 1e3, n(H) 1e7).
+- D3 bound (docs/physics/pah-photophysics/hydrogenation.md): every H2 needs two H from the gas, 2 h2 <= H-addition
+  flux (incl. associative detachment) + Eley-Rideal flux (each abstraction takes one gas H; the H it removes comes
+  back by addition). Before 2026-11-26 the Eley-Rideal term was missing, so the ratio passed 1 wherever abstraction
+  outran photo-H loss (1.015 at C54, 500 K, G0 1e3, n(H) 1e7).
 
 Result (2026-10-25; R_PAH at x_PAH = 2.5e-5/N_C, n(H) = n_H, x_e = 1.6e-4; ~1 min, 1 core):
 - ER constant: 0.9995 x 8.7e-13 (T/100)^1/2 (passes). D3: 2 h2 / H-addition flux <= 0.974 (passes); with the
@@ -33,11 +33,11 @@ Result (2026-10-25; R_PAH at x_PAH = 2.5e-5/N_C, n(H) = n_H, x_e = 1.6e-4; ~1 mi
   (50 K) for anions, size-independent: < 1 % (passes), and identical to ``Andrews16Model`` at G0/n(H) <= 1e-2.
   Super-H sets in at a ~3x higher G0/n(H) than theirs (f(super-H) 0.5-1.0 at 1e-2). xi_photo of normal C54 <
   1e-4 for G0/n(H) <= 1 (passes); neutral coronene at G0 = 10 reaches 1.1-2.3e-2 against their < 1e-2.
-- eq. 13, NGC 7023 NW (f_C 0.15): R_PAH 6.4e-20 (C54) and 3.3e-20 (C96) against "a few 1e-19" for N_C ~ 40 at
-  xi = 1 % (their C54/C96 lower still); grains 6e-18.
-- Castellanos+18b xi (1-2 % at every G0): coronene+ 0.30 at the peak (cation-only chain; 0.07 in the full chain),
-  15-30x too high, its peak at the bare skeleton; circumcoronene+ 9e-4 (G0 = 1) to 3e-2 (1e5), only near 1-2 %
-  for G0 >= 1e4, the peak at G0/n(H) = 50-1000 and N_H 14-18, not at N_H0 - 6 (fails).
+- eq. 13, NGC 7023 NW (f_C 0.15): R_PAH 7.8e-20 (C54) and 5.0e-20 (C96; clean-up topic 5a rerun, 2026-12-14; 6.4e-20
+  and 3.3e-20 on 2026-10-25) against "a few 1e-19" for N_C ~ 40 at xi = 1 % (their C54/C96 lower still); grains 6e-18.
+- Castellanos+18b xi (1-2 % at every G0): coronene+ 0.354 at the peak (2026-12-14; 0.30 on 2026-10-25; cation-only
+  chain; 0.07 in the full chain), 15-30x too high, its peak at the bare skeleton; circumcoronene+ 9e-4 (G0 = 1) to
+  3e-2 (1e5), only near 1-2 % for G0 >= 1e4, the peak at G0/n(H) = 50-1000 and N_H 14-18, not at N_H0 - 6 (fails).
 - Boschman+15 Table A.2 (C24, per G0): normal neutral H/H2 1.3/1.4x, cation 3.2/3.6x, dehydrogenated H 2.0-2.4x,
   super-H H 0.74-0.89x; pahchem has no H2 loss from odd-N_H or super-H states (their 1.2e-9 and 4.9e-9).
   Their Fig. 3 (R vs A_V) needs their PDR profile: not reproducible; their peak "a few 1e-16" is >= 100x pahchem's
@@ -281,7 +281,8 @@ def main():
             lb[(p, g)] = rr
             print(f"  {p} G0 = {g:g}: " + ", ".join(f"T {t:4.0f}: {r:.1e} ({r / le_bourlot12(t):.1e} x LB12)"
                                                     for t, r in zip(ts, rr)))
-    print("  LB12: " + ", ".join(f"{le_bourlot12(t):.2e}" for t in ts) + " (h2_formation.md: 1.2e-17 at 100 K, 1.3e-16 at 500 K)")
+    print("  LB12: " + ", ".join(f"{le_bourlot12(t):.2e}" for t in ts)
+          + " (Le Bourlot+12: 1.2e-17 at 100 K, 1.3e-16 at 500 K)")
 
     print("\nThi+20 R_max (eq. C.2) at T = 100 K, N_C = 54 (x_PAH = 3e-7 (50/54) for f_PAH = 1):")
     xp_thi = 3e-7 * 50.0 / 54.0

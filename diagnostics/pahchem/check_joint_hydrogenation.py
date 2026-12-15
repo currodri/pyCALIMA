@@ -6,7 +6,7 @@ n_e = 1.4e-4 n_H (the GSD session's T1 conditions). It prints <N_H>/N_H0, the su
 ladder's top ("at_cap": where it is more than a few per cent, the cap sets the answer), the cation share and the H2
 released, for:
 - the joint default;
-- the inputs the 2026-11-08 literature check flagged (docs/physics/pahchem-gas-coupling.md, section 2.2h): super-H
+- the inputs the 2026-11-08 literature check flagged (docs/physics/pah-photophysics/hydrogenation.md): super-H
   dS 12 -> 55.6 J/K/mol, Eley-Rideal sigma x7 (Foley+18's gas-phase lower bound), super-H cation addition 1e-12
   (Montillaud+13, Murga+20);
 - the anion options: no H addition to anions, associative detachment on every anion (Andrews+16);

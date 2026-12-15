@@ -43,11 +43,13 @@ the molecules' abundances are fitted. In outline:
   H addition, solved in steady state at each environment; f(N_H0) is the
   intact fraction. The baseline's rules apply:
 
-  - H loss uses West+18 even-H (E0, dS) with degeneracy N_H for even N_H, and
-    the odd-H radical values with degeneracy 1;
-  - H2 loss (degeneracy 2) applies for even N_H above the solo count;
+  - H loss uses West+18's first-H (E0, dS) with degeneracy N_H after an even
+    number of H lost from the parent, and the odd-H radical values with
+    degeneracy 1 after an odd one (``_h_values``);
+  - H2 loss (degeneracy 2) applies to the members of the parent's parity class
+    (N_H0, N_H0-2, ...) above the solo count;
   - H addition is 1.4e-10 n_H for cations and 0.07 of the geometric rate for
-    neutrals.
+    neutrals and, with ``Params.anion_h_addition = "as_neutral"``, for anions.
 
   The rates are RRKM on the molecule's own modes for N_H0, and on
   ``PAHSpecies.stripped`` modes for N_H0-1 ... N_H0-3, each with its own

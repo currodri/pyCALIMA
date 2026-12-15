@@ -5,13 +5,14 @@ Runs pahchem.montillaud13 on a (G0, nH) grid at their Fig. 10 conditions
 (Mathis ISRF, T = 100 K, n(H) = 0.5 nH, n_e = 1.4e-4 nH) and prints, for each
 digitised contour point, log G0(ours) - log G0(theirs) at the same nH.
 
-Measured (2026-10-24), median offset (range):
+Measured, median offset (range): ``--modes parent`` rerun at clean-up topic 5a (2026-12-14; +1.5 / +1.2 / +1.0
+on 2026-10-24), ``--modes stripped`` on 2026-10-24:
 
 | Contour | ``--modes parent`` | ``--modes stripped`` |
 |---|---|---|
-| 10 % | +1.5 | +0.84 (+0.59 to +1.20) |
-| 50 % | +1.2 | +0.59 (-0.05 to +0.95) |
-| 90 % | +1.0 | +0.28 (-0.40 to +0.38) |
+| 10 % | +1.62 (+1.48 to +1.81) | +0.84 (+0.59 to +1.20) |
+| 50 % | +1.38 (+1.03 to +1.49) | +0.59 (-0.05 to +0.95) |
+| 90 % | +1.15 (+0.84 to +1.19) | +0.28 (-0.40 to +0.38) |
 
 Before the 2026-10-20 stripping fix (pahchem-audit, C1) the stripped variant gave +0.46 / +0.25 / -0.08, and
 +0.60 / +0.35 / +0.00 before the 2026-10-06 frequency fix.

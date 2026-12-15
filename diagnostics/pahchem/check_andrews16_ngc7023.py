@@ -13,7 +13,8 @@ k_IR along the cooling path to T_i):
 
 - **Charge:** right shape, but more neutral and anionic than theirs at every
   gamma. Ours resembles theirs at 2-3x lower gamma; for example at A_V = 0.05,
-  f(+1) is 0.35 against their 0.48, and f(-1) is 0.02 against 0.00.
+  f(+1) is 0.35 against their 0.48, and f(-1) is 0.02 against 0.00 (rerun at
+  clean-up topic 5a, 2026-12-14: 0.26 and 0.03).
 - **Hydrogenation:** C54H18 stays >= 97 % normally hydrogenated at every depth.
   Their N_H = 16 is 0.19 at the edge and 0.11 at A_V = 2. That needs an
   effective H2-loss rate of ~1e-9 s^-1 at A_V = 2, against 2e-11 from their

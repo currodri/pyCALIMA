@@ -19,7 +19,7 @@ paper leaves implicit:
 - **Ionising photons heat as well.** G(T, E) is built from all absorbed
   photons. With ionising photons removed from the heating, Table B is missed
   by -0.5 to -1.5 dex; with them included it is reproduced to ~0.5 dex
-  (pahchem-spec.md, M5).
+  (docs/physics/pah-photophysics/hydrogenation.md).
 - **k_IR in eq. 8.** In their thermal (Purcell) picture a molecule cools
   continuously from T_max(E) down to T_i, "the temperature T_peak at which
   dT/dt = r" (numerically, K s^-1 against s^-1). Along that path
