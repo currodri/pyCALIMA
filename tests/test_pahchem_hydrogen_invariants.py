@@ -1,0 +1,214 @@
+"""Invariants of the hydrogenation chain on the default (charge-averaged) path (clean-up topic 5a, A1): the H budget per
+molecule, the deposits counted once, the chain solvers against a dense solve of the chain's own rates, the energy
+closure of the loss cascade, and the H2 class of an odd parent; on PAHdb v4.00's C24H12, C54H18 and C96H24 on the
+cold-limit ladder.
+
+Ported from the topic's code-scan checks (results/pahchem/cleanup_2026-12/05-hydrogenation/code, c02, c04, c05, c11).
+The chain's inputs are captured where ``Population._chain_distributions`` hands them to ``_chain_distribution``.
+"""
+import numpy as np
+import pytest
+
+from pycalima.pahchem import population as P
+from pycalima.pahchem import rates
+from pycalima.pahchem.baseline import Environment, Params
+
+NAMES = ("C24H12 (18)", "C54H18 (37)", "C96H24 (108)")
+WINDOWS = {"all": (1.0, 1e4)}
+#: the topic's cells: c04's four, the C54 transition cell (Draine G0 2e3 without old stars, n_H 100, T 100 K,
+#: n_e 0.1 sqrt(G0)) and topic 4's dense C54 cell
+CELLS = {
+    "V14 diffuse": Environment("diffuse", 1.7, 50.0, 8e-3, 80.0, None, ions=(("C+", 7e-3), ("H+", 1e-3))),
+    "NGC7023 PDR": Environment("NGC7023 PDR", 2600.0, 2e4, 3.2, 500.0, None, ions=(("C+", 2.8),)),
+    "Orion Bar": Environment("Orion Bar", 3e4, 5e4, 7.0, 500.0, None, ions=(("C+", 7.0),), optical_isrf=0.0),
+    "translucent": Environment("t", 0.1, 500.0, 0.07, 50.0, None, ions=(("C+", 0.07), ("Mg+", 1e-3))),
+    "C54 transition": Environment("x", 2e3, 100.0, 0.1 * np.sqrt(2e3), 100.0, None, optical_isrf=0.0),
+    "dense (topic 4)": Environment("dense", 1e-2, 1e3, 1e-2, 50.0, None, ions=(("C+", 1e-2),)),
+}
+_CACHE = {}
+
+
+def _raw(names=NAMES):
+    if "lib" not in _CACHE:
+        import v400_records
+
+        _CACHE["lib"] = P.library_v400(v400_records.records())
+    return [m for m in _CACHE["lib"] if m.name in names]
+
+
+def _pop(params=Params()):
+    key = ("pop", params)
+    if key not in _CACHE:
+        _CACHE[key] = P.Population(_raw(), WINDOWS, params=params)
+    return _CACHE[key]
+
+
+def _captured(pop, env, monkeypatch):
+    """(distributions, [(nh0, n_solo, lh, lh2, k_add, per_mol, per_h)] per molecule) of the chain at ``env``, solved
+    afresh (not from the memo)."""
+    caps = []
+    orig = P._chain_distribution
+
+    def spy(*a):
+        caps.append(a)
+        return orig(*a)
+
+    pop.charge_matrix(env)                  # its fission iterations solve chains at trial fractions: not these
+    pop._chains.pop(env, None)
+    with monkeypatch.context() as m:
+        m.setattr(P, "_chain_distribution", spy)
+        dists = pop._chain_distributions(env)
+    assert len(caps) == len(pop.library)
+    return dists, caps
+
+
+@pytest.fixture(scope="module")
+def chains():
+    """{cell: (pop, distributions, captured inputs)} at the defaults."""
+    mp = pytest.MonkeyPatch()
+    pop = _pop()
+    out = {cell: (pop, *_captured(pop, env, mp)) for cell, env in CELLS.items()}
+    mp.undo()
+    return out
+
+
+# -- the H budget -------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("cell", list(CELLS))
+def test_h_added_equals_h_lost_plus_twice_the_h2(chains, cell):
+    """Per molecule in steady state: H added (sum over N_H < N_H0 of f k_add) = H lost as atoms (protons included) +
+    2 x H2 released, to 1e-10 of the larger side; the distribution sums to 1 and is >= 0."""
+    _, dists, caps = chains[cell]
+    for p, (nh0, solo, lh, lh2, k_add, per_mol, per_h) in zip(dists, caps):
+        assert p.sum() == pytest.approx(1.0, abs=1e-12) and np.all(p >= 0.0)
+        kH, kH2 = P._chain_rates(nh0, solo, lh, lh2, per_mol, per_h)
+        added = k_add * p[:nh0].sum()
+        lost = float(p @ kH) + 2.0 * float(p @ kH2)
+        assert abs(added - lost) <= 1e-10 * max(added, lost, 1e-300), (cell, nh0, added, lost)
+
+
+# -- each deposit counted once --------------------------------------------------------------------------------------------
+def _by_type(pop, env, f):
+    """{type: _deposit_losses(by_state=True)} with ``_flow_terms`` filtered to one deposit type: "rec" (captures),
+    "ion" (photoionisation products), "aug" (C 1s products), "heat" (charge-transfer heat and passages)."""
+    terms = pop._flow_terms(env)
+    keep = {"rec": lambda w: w == "rec", "ion": lambda w: isinstance(w, tuple) and w[0] == "ion",
+            "aug": lambda w: w == "aug", "heat": lambda w: w == "heat"}
+    out = {}
+    try:
+        for typ, k in keep.items():
+            pop._terms[env] = [(s, [t for t in plain if k(t[1])], passages if typ == "heat" else [])
+                               for s, plain, passages in terms]
+            pop._kernels.pop(env, None)
+            out[typ] = pop._deposit_losses(env, f, by_state=True)
+    finally:
+        pop._terms[env] = terms
+        pop._kernels.pop(env, None)
+    return out
+
+
+@pytest.mark.parametrize("cell", list(CELLS))
+def test_photon_and_deposit_sources_sum_to_the_chain_rates(chains, cell):
+    """The chain's charge-averaged H and H2 loss rates of N_H0 ... N_H0-3 are the photon tables (H + protons; H2) plus
+    the deposits of every type, each type once: the types sum to the total deposit, and photons + deposits to the
+    chain's rates, to 1e-10 of the largest."""
+    pop, _, caps = chains[cell]
+    env = CELLS[cell]
+    f = pop.charge_matrix(env)
+    shape = P.field_shape(env)
+    tab_h, tab_h2, _, tab_hp = pop._ladders(shape)
+    ph = np.einsum("sz,szk->sk", f, pop._interp_g0(tab_h, env.g0, shape) + pop._interp_g0(tab_hp, env.g0, shape))
+    ph2 = np.einsum("sz,szk->sk", f, pop._interp_g0(tab_h2, env.g0, shape))
+    total = pop._deposit_losses(env, f, by_state=True)
+    plain = pop._deposit_losses(env, f)
+    types = _by_type(pop, env, f)
+    for c in range(4):
+        summed = sum(t[c] for t in types.values())
+        assert np.allclose(summed, total[c], rtol=1e-10, atol=1e-10 * max(np.abs(total[c]).max(), 1e-300))
+        assert np.allclose(total[c].sum(axis=1), plain[c], rtol=1e-10, atol=1e-300)
+    for s, (_, _, lh, lh2, *_) in enumerate(caps):
+        src_h = ph[s] + plain[0][s] + plain[3][s]
+        src_h2 = ph2[s] + plain[1][s]
+        assert np.allclose(src_h, lh, rtol=1e-10, atol=1e-10 * max(np.abs(lh).max(), 1e-300)), (cell, s)
+        assert np.allclose(src_h2, lh2, rtol=1e-10, atol=1e-10 * max(np.abs(lh2).max(), 1e-300)), (cell, s)
+
+
+# -- the chain solve against a dense solve ---------------------------------------------------------------------------------
+def _dense(kH, kH2, k_add, digits=60):
+    """f(N_H) of the chain's generator in ``digits`` digits (mpmath null space, the diagonal the exact negative sum)."""
+    mp = pytest.importorskip("mpmath")
+    n = kH.size
+    with mp.workdps(digits):
+        Q = mp.zeros(n, n)
+        for m in range(n):
+            if m >= 1:
+                Q[m, m - 1] += mp.mpf(float(kH[m]))
+            if m >= 2:
+                Q[m, m - 2] += mp.mpf(float(kH2[m]))
+            if m < n - 1:
+                Q[m, m + 1] += mp.mpf(float(k_add))
+            Q[m, m] = -mp.fsum(Q[m, j] for j in range(n) if j != m)
+        A = Q.T
+        for j in range(n):
+            A[n - 1, j] = 1
+        b = mp.zeros(n, 1)
+        b[n - 1] = 1
+        x = mp.lu_solve(A, b)
+        return np.array([float(v) for v in x])
+
+
+@pytest.mark.parametrize("cell", list(CELLS))
+def test_chain_solvers_agree_with_a_dense_solve(chains, cell):
+    """The numba kernel, ``_chain_exact`` and a 60-digit dense solve of the same rates agree to 1e-10 in ln f wherever
+    f > 1e-300."""
+    _, dists, caps = chains[cell]
+    for p, (nh0, solo, lh, lh2, k_add, per_mol, per_h) in zip(dists, caps):
+        kH, kH2 = P._chain_rates(nh0, solo, lh, lh2, per_mol, per_h)
+        d = _dense(kH, kH2, k_add)
+        solvers = {"kernel": p}
+        if k_add > 0.0:
+            solvers["exact"] = P._chain_exact(kH, kH2, k_add)
+        on = d > 1e-300
+        for name, x in solvers.items():
+            ok = on & (x > 0.0)
+            assert np.array_equal(ok, on), (cell, nh0, name)
+            assert np.max(np.abs(np.log(x[on]) - np.log(d[on]))) <= 1e-10, (cell, nh0, name)
+
+
+# -- the loss cascade's energy ----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("name", ["C24H12 (18)", "C54H18 (37)"])
+def test_loss_cascade_conserves_energy(name):
+    """The multiphoton steady state of the intact cation with its H and H2 sinks (``energy_me``, cold re-injection):
+    absorbed power = radiated + what the sinks carry off (sum_j P_j k_out_j E_j), to 1e-12 of the absorbed, at G0 1 and
+    1e4 (Draine, no old stars). The sinks' share is printed (C24H12+: 0.29, the emission bases radiate it; topic 8)."""
+    p = Params()
+    pop = _pop()
+    mol = next(m for m in pop.library if m.name == name)
+    shape = ("draine",)
+    inp = P._basis_inputs(mol, 1, shape, 100.0, 21.5 * P.dos.CM_PER_EV, p)
+    field1 = P._unit_field(shape)
+    sigma = P.absorption_sigma(mol.nc, 1, P.E_PH, inp["uv_cross_section"], inp["sigma_scale"], inp.get("detach_ea"))
+    e_dep = P.deposit_grid(field1, sigma, inp["yield_"])
+    h = P.deposit_spectrum(field1, sigma, inp["yield_"], inp["threshold_ev"], False, None, e_dep)
+    freqs = np.asarray(inp["freqs"], float)
+    cm, E, counts, beta = P._loss_grid(freqs, inp["einstein_a"], P._loss_ceiling(e_dep, h))
+    pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
+    kh = P._h_loss_rate(freqs, E, counts, pick, mol.nh, p.h_even, p.h_odd, beta)
+    kh2 = rates.rrkm(E, counts, rates.transition_state_for_entropy(freqs, 3050.0, p.h2[1], n_scaled=5),
+                     p.h2[0] * P.dos.CM_PER_EV, degeneracy=2, beta=beta)[pick]
+    for g in (1.0, 1e4):
+        s = cm.steady_state(e_dep, g * h, {"H": kh, "H2": kh2})
+        sink = float(s.probability @ ((kh + kh2) * cm.energy_cm))
+        assert abs(s.absorbed_power - s.radiated_power - sink) <= 1e-12 * s.absorbed_power, (name, g)
+        print(f"{name}+ G0 {g:g}: sinks carry {sink / s.absorbed_power:.3f} of the absorbed power")
+
+
+# -- the H2 class -------------------------------------------------------------------------------------------------------
+def test_h2_loss_follows_the_parents_parity_class():
+    """H2 loss acts on the members of the parent's parity class above the solo count (N_H0, N_H0-2), whatever the parity
+    of N_H0: an odd parent (C27H13, a pi radical) has it on N_H 13 and 11, not on the even 12 and 10."""
+    import v400_records
+
+    lib = P.library_v400(v400_records.records(), min_nc=27, max_nc=27)
+    odd = next(m for m in lib if m.name == "C27H13 (66)")
+    inp = P._basis_inputs(P.calibrate_thresholds([odd])[0], 0, ("draine",), 100.0, 21.5 * P.dos.CM_PER_EV, Params())
+    assert [(n, ok) for _, _, n, ok in inp["ladder"]] == [(13, True), (12, False), (11, True), (10, False)]
