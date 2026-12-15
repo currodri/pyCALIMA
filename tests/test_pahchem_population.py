@@ -1535,7 +1535,7 @@ def test_bare_event_yields_agree_wherever_two_grid_tops_both_reach():
 
 def test_large_compact_pahs_stay_intact_in_the_orion_bar():
     """C96H24 stays intact at the Atomic most-ionising corner; C54H18, near threshold, does not (the network
-    gives 0.000 for C54H18 there); the chain never exceeds the single first-step ratio."""
+    gives 0.000 for C54H18 there)."""
     from pycalima.pahchem import conditions
 
     lib = _library()
@@ -1543,9 +1543,8 @@ def test_large_compact_pahs_stay_intact_in_the_orion_bar():
     c96 = next(m for m in lib if m.name == "C96H24 (108)")
     env = conditions.bracketing_environments("orion_bar", "Atomic")["most ionising"]
     pop = population.Population([c54, c96], WINDOWS)
-    chain, single = pop.intact_fractions(env), pop.intact_fractions(env, method="single")
+    chain = pop.intact_fractions(env)
     assert chain[1] > 0.9 and chain[0] < chain[1]
-    assert np.all(chain <= single + 1e-9)
 
 
 # -- PAHdb XML and the v4.00 library ----------------------------------------------------------------
@@ -1841,7 +1840,7 @@ def test_chain_reproduces_the_baseline_network_given_its_rates():
         k_add = sum(fz[z] * (1.4e-10 if z > 0 else neutral) * env.n_h for z in base.charges)
         f_net = net.hydrogenation_fractions(fss)[nh0]
         assert f_net == pytest.approx(expected, abs=0.01)
-        assert population._chain_intact(nh0, n_solo, lh, lh2, k_add) == pytest.approx(f_net, abs=0.02)
+        assert population._chain_distribution(nh0, n_solo, lh, lh2, k_add)[nh0] == pytest.approx(f_net, abs=0.02)
 
 
 def _hydrogenation_pair():

@@ -63,9 +63,9 @@ the molecules' abundances are fitted. In outline:
   topic 5a, D1, gated against the joint chain); charge and hydrogenation
   independent within each, no super-hydrogenated states. The
   single first-step ratio k_add / (k_add + k_H) of earlier versions
-  (``intact_fractions(method="single")``) misses the radical runaway near
-  threshold (review B: 0.87 against 0.00 for C54H18 at the Atomic
-  most-ionising corner).
+  (``intact_fractions(method="single")``, removed in clean-up topic 5a G1)
+  missed the radical runaway near threshold (review B: 0.87 against 0.00 for
+  C54H18 at the Atomic most-ionising corner).
 - **Joint hydrogenation** (``Params.hydrogen_chain = "joint"``, opt-in,
   2026-11-08; ``Population._joint_distributions``). One (Z, N_H) network per
   molecule, N_H = 0 ... N_H0 + ``superh_levels``, solved for its steady state
@@ -2831,8 +2831,8 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
     while True:
         cl, E, counts, beta = _loss_grid(freqs, einstein_a, e_loss, rf_levels)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
-        # k_h (``intact_fractions(method="single")``) takes the even-H values with degeneracy N_H for any N_H;
-        # ladder[0] the odd-H ones for odd N_H, so it shares this rate only for even N_H
+        # k_h (StateBasis.k_h; its one reader, the single first-step ratio, went in clean-up topic 5a G1) takes the even-H
+        # values with degeneracy N_H for any N_H; ladder[0] the odd-H ones for odd N_H, so it shares this rate only for even N_H
         k = rates.rrkm(E, counts, rates.transition_state_for_entropy(freqs, 3050.0, h_even[1], n_scaled=5),
                        h_even[0] * dos.CM_PER_EV, degeneracy=nh, beta=beta)[pick]
         states = [cl.steady_state(e_dep, g * h, {"H": k}) for g in g0_nodes(shape)]
@@ -4842,20 +4842,8 @@ class Population:
         # make the hydrogenation chain's rate ratios overflow
         return np.where((table[..., i - 1] == 0.0) & (table[..., i] == 0.0), 0.0, out)
 
-    def intact_fractions(self, env, method="chain"):
-        """f(N_H0) of every molecule at ``env`` (module docstring, Hydrogenation).
-
-        ``method="single"`` gives the old first-step ratio k_add / (k_add + k_H).
-        """
-        if method == "single":
-            f = self.charge_matrix(env)
-            shape = field_shape(env)
-            _, lkh, _ = self._stack(shape)
-            k_h = self._interp_g0(np.exp(lkh), env.g0, shape)
-            k_add_z = self._addition_rates(env)
-            return np.sum(f * k_add_z / (k_add_z + k_h), axis=1)
-        if method != "chain":
-            raise ValueError(f"method must be 'chain' or 'single', not {method!r}")
+    def intact_fractions(self, env):
+        """f(N_H0) of every molecule at ``env`` (module docstring, Hydrogenation)."""
         return np.array([p[mol.nh] for p, mol in zip(self._chain_distributions(env), self.library)])
 
     def _addition_rates(self, env):
@@ -5956,10 +5944,6 @@ def _chain_distribution(nh0, n_solo, lh, lh2, k_add, per_mol=0.0, per_h=0.0):
                                          float(per_h))
     return _chain_exact(*_chain_rates(nh0, n_solo, lh, lh2, per_mol, per_h), float(k_add))
 
-
-def _chain_intact(nh0, n_solo, lh, lh2, k_add):
-    """f(N_H0) of ``_chain_distribution``."""
-    return float(_chain_distribution(nh0, n_solo, lh, lh2, k_add)[nh0])
 
 # -- fitting -----------------------------------------------------------------------------------
 def fit_abundances(F, observed, reference, rel_err=0.15, floor=0.01, stiffness=1e4):
