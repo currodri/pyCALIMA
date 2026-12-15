@@ -226,3 +226,19 @@ def test_h2_loss_follows_the_parents_parity_class():
     odd = next(m for m in lib if m.name == "C27H13 (66)")
     inp = P._basis_inputs(P.calibrate_thresholds([odd])[0], 0, ("draine",), 100.0, 21.5 * P.dos.CM_PER_EV, Params())
     assert [(n, ok) for _, _, n, ok in inp["ladder"]] == [(13, True), (12, False), (11, True), (10, False)]
+
+
+# -- options Population does not read -------------------------------------------------------------------------------------
+def test_population_raises_on_rate_form_while_baseline_keeps_it():
+    """``Params.rate_form`` sets BaselineModel's rates only: a Population raises on anything but "rrkm" (before clean-up
+    topic 5a it ignored it silently), while BaselineModel still takes "arrhenius_te" (its k(E) changes)."""
+    from dataclasses import replace
+
+    from pycalima.pahchem.baseline import BaselineModel
+
+    with pytest.raises(ValueError, match="rate_form sets BaselineModel's rates only"):
+        P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=replace(Params(), rate_form="arrhenius_te"))
+    sp = _raw(("C24H12 (18)",))[0].species[0]
+    ka = BaselineModel("C24", sp, Params())._channel_rate(12, 1, "H")
+    kb = BaselineModel("C24", sp, replace(Params(), rate_form="arrhenius_te"))._channel_rate(12, 1, "H")
+    assert ka.shape == kb.shape and not np.allclose(ka, kb)

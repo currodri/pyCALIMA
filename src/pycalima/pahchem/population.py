@@ -3111,6 +3111,9 @@ class Population:
             raise ValueError(f"Params.de_cm ({params.de_cm:g}) and e_max_ev ({params.e_max_ev:g}) set BaselineModel's grid "
                              f"only: a Population's cascades take its constructor's de_cm and e_max_ev, its loss cascades "
                              f"population.LOSS_DE_CM and LOSS_E_MAX_EV")
+        if params.rate_form != "rrkm":                      # clean-up topic 5a, A3 (it was silently ignored)
+            raise ValueError(f"rate_form sets BaselineModel's rates only; Population's loss tables are RRKM (not "
+                             f"{params.rate_form!r})")
         if params.ionisation_heating and params.ionising_photons_heat:
             raise ValueError("ionisation_heating (the product's cascade) and ionising_photons_heat (the absorbing state's) "
                              "would count the energy an ionisation leaves twice: choose one")
