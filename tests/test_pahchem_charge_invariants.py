@@ -39,17 +39,19 @@ def _pop(params=Params()):
 @pytest.mark.parametrize("env", [DIFFUSE, DENSE], ids=["diffuse", "dense"])
 def test_electron_source_is_the_protons_less_the_ion_driven_up_flux(ad, env):
     """``gas_rates``: charge transfer and mutual neutralisation free no electron, so in steady state electron_source =
-    proton_source - (the ions' up-flux inside the chain), to 1e-12 of the capture flux; no net flux crosses any cut of
-    the chain (to 1e-12 of the larger of its two sides)."""
+    proton_source - (the ions' up-flux inside the chain), to 1e-12 of the capture flux, on the charge fractions the
+    budget is evaluated on (``f_mix``: the intact and the dehydrogenated molecules' weighted by the chain, clean-up
+    topic 5a D1, gate G-mix); no net flux crosses any cut of the intact chain (to 1e-12 of the larger of its two
+    sides)."""
     pop = _pop(Params(associative_detachment=ad))
     x = np.ones(len(pop.library))
     g = pop.gas_rates(env, x)
-    f = g["f"]
+    fm, f = g["f_mix"], g["f"]
     cap = pop._capture_rates(env.temperature_k) * env.n_e
     tops = np.array([max(m.charges) - pop.zmin for m in pop.library])
-    ion_flux = f * pop._ion_up(env)
+    ion_flux = fm * pop._ion_up(env)
     ion_in_chain = sum(ion_flux[s, :tops[s]].sum() for s in range(len(pop.library)))
-    capture_flux = (f * cap).sum()
+    capture_flux = (fm * cap).sum()
     assert abs(g["electron_source"] - (g["proton_source"] - ion_in_chain)) <= 1e-12 * capture_flux
     up = pop._single_up(env)
     down = cap + pop._proton_down(env, f)
@@ -59,6 +61,26 @@ def test_electron_source_is_the_protons_less_the_ion_driven_up_flux(ad, env):
             if live[s, i] and live[s, i + 1]:
                 a, b = f[s, i] * up[s, i], f[s, i + 1] * down[s, i + 1]
                 assert abs(a - b) <= 1e-12 * max(a, b), (pop.library[s].name, i)
+
+
+C24_TRANSITION = Environment("x", 0.3, 100.0, 0.1 * np.sqrt(0.3), 100.0, None, optical_isrf=0.0)
+
+
+@pytest.mark.parametrize("env", [DIFFUSE, DENSE, C24_TRANSITION], ids=["diffuse", "dense", "C24 transition"])
+def test_gas_heating_and_cooling_take_the_electron_budgets_fractions(env):
+    """``gas_rates``' gamma_pe and lambda_rec are on f_mix, the fractions of its electron budget (clean-up topic 5a,
+    D1b), to round-off; against charge_matrix's f they differ by <= 4 % for C24H12 and <= 1e-4 for C54H18."""
+    pop = _pop()
+    for s in range(len(pop.library)):
+        x = np.zeros(len(pop.library))
+        x[s] = 1.0
+        g = pop.gas_rates(env, x)
+        gm, lm = pop.photoelectric_heating(env, g["f_mix"])[0][s], pop.recombination_cooling(env, g["f_mix"])[0][s]
+        assert g["gamma_pe"] == pytest.approx(gm, rel=1e-14, abs=0.0)
+        assert g["lambda_rec"] == pytest.approx(lm, rel=1e-14, abs=0.0)
+        tol = 0.04 if pop.library[s].nc < 54 else 1e-4
+        assert abs(gm / pop.photoelectric_heating(env)[0][s] - 1.0) <= tol, (pop.library[s].name, env.name)
+        assert abs(lm / pop.recombination_cooling(env)[0][s] - 1.0) <= tol, (pop.library[s].name, env.name)
 
 
 # -- the charge solve against an exact dense solve --------------------------------------------------------------------

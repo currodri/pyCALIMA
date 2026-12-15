@@ -13,15 +13,19 @@ For C24H12, C54H18, C96H24, C150H30 and C216H36 (as ``check_charge_ladder``):
     n_H = 1e4, n_e = 1e-2, T = 1e3 K.
 Nothing is fitted.
 
-Result (2026-11-03; 3 min on 4 cores with the bases built, 1.9 GB):
-- Per capture into N_H0: coronene+ + e- -> coronene loses H with P = 2e-6 (non-dissociative, as Le Page's statistical model has
-  pyrene+ and larger); the loss grows with the deposit: C24 0.84 into +1 (11.2 eV), C54 0.32 at +5 and ~1 at +9, C96 5e-3 at +10
-  and ~1 at +18, C150 1e-3 at +20, C216 0.06 at its cold limit (70 eV). Per Auger decay: C24 ~1, C54 4e-3-3e-2, C96 up < 1e-8.
-- PDRs: no change (<H lost> <= +0.04, C24, stripped by the photons anyway). EUV: C96 f(N_H0) 0.980 -> 0.967 at psi = 1e5,
-  <H lost> 21.4 -> 23.5 at 1e6. X-rays only (photon-driven loss exactly 0), with the outgoing electrons' collisions (the C 1s
-  products keep 32-41 eV): at G0-equivalent 1e4 f(N_H0) of C24-C216 0.959, 0.900, 0.869, 0.895, 0.927 without dissociative
-  recombination, 0.889, 0.773, 0.820, 0.894, 0.927 with it (rerun 2026-11-04 with the escape tables' measured partition;
-  0.960 ... 0.931 and 0.889 ... 0.931 before; 11 min on 4 cores, 3.8 GB, the heat-node responses built).
+Result (at bc5d394, clean-up topic 5a, 2026-12-15; megatron, 4 workers, 50 s with the bases built; 3 workers and the pre-5a
+76f9754 give the same numbers):
+- Per capture into N_H0: coronene+ + e- -> coronene loses H with P = 1.8e-6 (non-dissociative, as Le Page's statistical
+  model has pyrene+ and larger); the loss grows with the deposit: C24 0.30 (H) + 0.28 (H2) into +1 (IP 10.9 eV), C54 0.15
+  at +5 (20.5 eV), C96 1.3e-4 at +10 (28.2 eV), C150 4e-11 at +20, C216 4e-11 at +20. Per Auger decay (17.3 eV): C24 0.36 +
+  0.64, C54 2e-3-2e-2, C96 < 1e-8.
+- PDRs (G0 1e3-1e5): no change (<H lost> <= +0.04, C24, stripped by the photons anyway).
+- EUV: C54 <H lost> 17.42 -> 17.52 at psi 1e4; C96 f(N_H0) 0.856 -> 0.050 at psi 1e5; C150 0.325 -> 0.038 (<Z> 11.09) at
+  psi 1e6.
+- X-rays only (photon-driven loss exactly 0), with the outgoing electrons' collisions: at G0-equivalent 1e4 f(N_H0) of
+  C24-C216 0.961, 0.907, 0.887, 0.897, 0.919 without dissociative recombination, 0.901, 0.874, 0.874, 0.893, 0.918 with it.
+- The 2026-11-03/04 numbers (C24 0.84 into +1 at 11.2 eV, C96 0.980 -> 0.967 at psi 1e5, ...) were on the ladders before
+  clean-up topic 3 (IP(+1 -> +2) of C24 11.2 against 10.9 eV now).
 
     check_dissociative_recombination.py [--workers 4]
 """

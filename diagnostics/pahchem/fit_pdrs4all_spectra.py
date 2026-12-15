@@ -71,8 +71,9 @@ BROAD_START = spectral_fit.BandShape(shift_ch=-28.0, shift_cc=16.0, shift_oop=-3
 #: 10: the charge shares count the deposits, on the state that emits them, and e_deposits is stored; 2026-11-26.
 #: The key also holds population.CALIBRATED_SHIFTS and the yield rule above 20 eV (Params.yield_euv), which it lacked
 #: until clean-up topic 3 (B1, C1). 11: the lab_cold cation sticking fitted to the photo-ion (FlAPI) points only, clean-up
-#: topic 4 C1; 2026-12-14)
-RESULT_VERSION = 11
+#: topic 4 C1; 2026-12-14. 12: associative detachment of the dehydrogenated anions in the charge-averaged chain, its
+#: charge fractions below N_H0 their own, clean-up topic 5a D1; 2026-12-14)
+RESULT_VERSION = 12
 
 
 def _charge_shares(pop, env, w, W, emitted, zs):

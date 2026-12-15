@@ -1186,6 +1186,9 @@ def test_dissociative_recombination_strips_in_x_rays_and_leaves_plain_chains_alo
     plain = pdr.g0 * np.einsum("szk,szkb->sb", W, chain._hydrogenation_bands(population.field_shape(pdr)))
     assert np.all(F >= plain) and np.allclose(F, plain, rtol=2e-2)
     monkeypatch.setattr(population.Population, "_capture_energy", lambda self, t: np.zeros((1, len(self.zs))))
+    # and without associative detachment, which takes the dehydrogenated anions out by a step the bases do not hold:
+    # their attachments then exceed their photodetachments (clean-up topic 5a, D1 and review R1)
+    monkeypatch.setattr(population, "ASSOCIATIVE_DETACHMENT", 0.0)
     chain = population.Population([mol], WINDOWS, params=Params(ionisation_heating=False, fission=False))
     plain = pdr.g0 * np.einsum("szk,szkb->sb", chain.emission_weights(pdr),
                                chain._hydrogenation_bands(population.field_shape(pdr)))
@@ -1209,6 +1212,13 @@ def test_deposit_spectra_carry_the_deposits_and_vanish_in_plain_chains(monkeypat
     assert ke.sum() > 0.0 and full.sum() > ke.sum()
     with monkeypatch.context() as m:
         m.setattr(population.Population, "_capture_energy", lambda self, t: np.zeros((1, len(self.zs))))
+        # associative detachment takes the dehydrogenated anions out by a step the bases do not hold: their attachments
+        # (onto z = -1, at f_deh) are then the only deposits left (clean-up topic 5a, D1 and review R1); without it none
+        chain = population.Population([mol], WINDOWS, params=plain)
+        assert chain._two_solves(pdr)
+        assert not chain._differing_flows(pdr)
+        assert [fl[1:3] for fl in chain._differing_flows(pdr, chain._charge_deh(pdr))] == [(-1, "rec")]
+        m.setattr(population, "ASSOCIATIVE_DETACHMENT", 0.0)
         assert not population.Population([mol], WINDOWS, params=plain).deposit_spectra(pdr, nu).any()
     xray = Environment("xdr", 1e4, 1e4, 1e-2, 1e3, None, field_e_min_ev=300.0, field_e_max_ev=1e4, field_powerlaw=1.0)
     h = pop.emission_weights(xray).sum(axis=1)
@@ -1535,7 +1545,7 @@ def test_bare_event_yields_agree_wherever_two_grid_tops_both_reach():
 
 def test_large_compact_pahs_stay_intact_in_the_orion_bar():
     """C96H24 stays intact at the Atomic most-ionising corner; C54H18, near threshold, does not (the network
-    gives 0.000 for C54H18 there); the chain never exceeds the single first-step ratio."""
+    gives 0.000 for C54H18 there)."""
     from pycalima.pahchem import conditions
 
     lib = _library()
@@ -1543,9 +1553,8 @@ def test_large_compact_pahs_stay_intact_in_the_orion_bar():
     c96 = next(m for m in lib if m.name == "C96H24 (108)")
     env = conditions.bracketing_environments("orion_bar", "Atomic")["most ionising"]
     pop = population.Population([c54, c96], WINDOWS)
-    chain, single = pop.intact_fractions(env), pop.intact_fractions(env, method="single")
+    chain = pop.intact_fractions(env)
     assert chain[1] > 0.9 and chain[0] < chain[1]
-    assert np.all(chain <= single + 1e-9)
 
 
 # -- PAHdb XML and the v4.00 library ----------------------------------------------------------------
@@ -1841,7 +1850,7 @@ def test_chain_reproduces_the_baseline_network_given_its_rates():
         k_add = sum(fz[z] * (1.4e-10 if z > 0 else neutral) * env.n_h for z in base.charges)
         f_net = net.hydrogenation_fractions(fss)[nh0]
         assert f_net == pytest.approx(expected, abs=0.01)
-        assert population._chain_intact(nh0, n_solo, lh, lh2, k_add) == pytest.approx(f_net, abs=0.02)
+        assert population._chain_distribution(nh0, n_solo, lh, lh2, k_add)[nh0] == pytest.approx(f_net, abs=0.02)
 
 
 def _hydrogenation_pair():
@@ -2214,10 +2223,11 @@ def test_joint_chain_of_a_single_charge_is_the_charge_averaged_chain():
 def test_joint_chain_is_the_charge_averaged_one_where_charge_is_fast():
     """With no super-hydrogenated states and no threshold shift, the joint chain's marginals are the charge-averaged
     chain's where charge exchange is much faster than the hydrogen chemistry (G0 = n_H = 1e3, coronene stripped,
-    circumcoronene intact): f(Z | N_H) is then the intact molecule's. The one process the averaged chain cannot hold,
-    associative detachment of the dehydrogenated anions (Demarais+12), is the measured difference: it raises the
-    effective H addition, by 15 % at circumcoronene's transition (G0 1e4, n_H 1e3), which moves its intact share there
-    from 0.41 to 0.56."""
+    circumcoronene intact): f(Z | N_H) is then the intact molecule's. Both hold associative detachment of the
+    dehydrogenated anions (Demarais+12; the averaged chain since clean-up topic 5a D1, through its dehydrogenated charge
+    fractions). At circumcoronene's transition (G0 1e4, n_H 1e3) that moved the averaged chain's intact share from
+    0.524 to 0.550, against the joint chain's 0.555; the rest is the joint chain's "as_neutral" addition to the
+    dehydrogenated anions, which the averaged chain does not have (0.552 without it)."""
     lib = _v400_parents()
     env = Environment("lit", 1e3, 1e3, 3.0, 100.0, None)
     avg = population.Population(lib, WINDOWS)
@@ -2225,6 +2235,9 @@ def test_joint_chain_is_the_charge_averaged_one_where_charge_is_fast():
     assert np.allclose(joint.charge_matrix(env), avg.charge_matrix(env), atol=1e-3)
     for pa, pj in zip(avg._chain_distributions(env), joint._chain_distributions(env)):
         assert pj.size == pa.size and np.allclose(pj, pa, atol=1e-3)
+    edge = Environment("lit", 1e4, 1e3, 3.0, 100.0, None)
+    pa, pj = avg._chain_distributions(edge)[1], joint._chain_distributions(edge)[1]
+    assert np.allclose(pj, pa, atol=1e-2)
 
 
 def test_joint_chain_is_a_normalised_steady_state_with_consistent_marginals():
@@ -2383,8 +2396,8 @@ def test_super_hydrogenated_states_fill_in_shielded_gas_and_empty_under_uv():
     assert np.all(shielded["superh"] > 10.0 * lit["superh"]) and np.all(shielded["x"] > 1.0)
     assert np.all(lit["x"] <= 1.0 + 1e-3) and np.all(lit["superh"] < 1e-2)
     assert np.all(shielded["h2"] > 0.0)
-    assert np.all(np.isnan(population.Population(lib, WINDOWS).hydrogenation_summary(
-        Environment("pdr", 1e4, 1e4, 1.4, 100.0, None))["h2"]))
+    avg = population.Population(lib, WINDOWS).hydrogenation_summary(Environment("pdr", 1e4, 1e4, 1.4, 100.0, None))
+    assert np.all(np.isfinite(avg["h2"])) and np.all(avg["h2"] >= 0.0)        # photolytic H2 (clean-up topic 5a, E1)
 
 
 def test_andrews_ip_shift_lowers_the_cation_share_of_the_dehydrogenated_states_only():

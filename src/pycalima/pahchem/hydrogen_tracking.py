@@ -153,27 +153,20 @@ def settling_time(times, y, frac=0.9, y_inf=None):
 def population_chains(pop, env):
     """[PAHNetwork] of the hydrogenation chain of every molecule of ``pop`` (a ``population.Population``) at ``env``.
 
-    The chain is the population's own (``Population._chain_distributions``): N_H = 0 ... N_H0 at Z = 0 only, its
-    H and H2 loss and H addition averaged over the intact molecule's charge fractions, with the deposits, the
-    protons past an emission-limited ladder top and the hot ions' knock-outs. Its steady state is the population's
-    (tests/test_pahchem_hydrogen_tracking.py). It has no super-hydrogenated states, and its charge is the intact
-    molecule's at every N_H. ``Population.joint_networks`` (``Params.hydrogen_chain = "joint"``) gives the joint
-    (Z, N_H) networks instead, with super-hydrogenated states and a charge per N_H."""
+    The chain is the population's own (``Population._chain_distributions``, its rates from ``Population._chain_terms``):
+    N_H = 0 ... N_H0 at Z = 0 only, N_H0's H and H2 loss averaged over the intact molecule's charge fractions and the rest
+    (H addition included) over the dehydrogenated molecules' (``Population._charge_deh``, clean-up topic 5a D1), with
+    the deposits, the protons past an emission-limited ladder top and the hot ions' knock-outs. Its steady state is the
+    population's (tests/test_pahchem_hydrogen_tracking.py). It has no super-hydrogenated states, and one set of charge
+    fractions below N_H0. ``Population.joint_networks`` (``Params.hydrogen_chain = "joint"``) gives the joint
+    (Z, N_H) networks instead, with super-hydrogenated states and a charge per N_H. Not with ``Params.loss_products =
+    "sequential"`` (raises): PAHNetwork has no -n jumps."""
     from pycalima.pahchem import population as P
 
-    f = pop.charge_matrix(env)
-    shape = P.field_shape(env)
-    tab_h, tab_h2, _, tab_hp = pop._ladders(shape)
-    lh = np.einsum("sz,szk->sk", f, pop._interp_g0(tab_h, env.g0, shape) + pop._interp_g0(tab_hp, env.g0, shape))
-    lh2 = np.einsum("sz,szk->sk", f, pop._interp_g0(tab_h2, env.g0, shape))
-    dlh, dlh2, _, dlhp = pop._deposit_losses(env, f)
-    lh, lh2 = lh + dlh + dlhp, lh2 + dlh2
-    k_add = np.einsum("sz,sz->s", f, pop._addition_rates(env))
-    routed = pop._routed()
-    per_mol = (np.where(routed, (f * pop._past_top(env, pop._single_up(env))[1]).sum(axis=1), 0.0)
-               if routed.any() else np.zeros(len(pop.library)))
-    hot = pop._hot_rates(env)
-    per_h = (f * hot["knockout_h"]).sum(axis=1) if hot is not None else np.zeros(len(pop.library))
+    if pop.p.loss_products != "cold":
+        raise NotImplementedError("population_chains with loss_products='sequential': its -n jumps are not built "
+                                  "(clean-up topic 5a, F1)")
+    lh, lh2, k_add, per_mol, per_h = pop._chain_terms(env)
     out = []
     for s, mol in enumerate(pop.library):
         kH, kH2 = P._chain_rates(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], per_mol[s], per_h[s])

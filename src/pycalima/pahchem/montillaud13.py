@@ -21,7 +21,7 @@ used. The physics is pahchem's own:
 - "stripped": ``PAHSpecies.stripped``, a pahchem sensitivity variant, not
   Montillaud's model.
 
-The choice moves the even-N_H rates by ~100x (pahchem-spec.md, M5).
+The choice moves the even-N_H rates by ~100x (docs/physics/pah-photophysics/hydrogenation.md).
 
 ``hydrogenation_grid`` computes the quantity of their Fig. 10: the fraction of
 a parent that is totally dehydrogenated, on a (G0, nH) grid at their

@@ -19,9 +19,11 @@ modes = "parent PAHdb v4 modes for every state (variant: PAHSpecies.stripped)"
 
 [dissociation]
 rate_form = "RRKM; TS = reactant minus one C-H stretch, 5 lowest modes scaled to dS(1000 K) (West+18 convention)"
-h_loss_even = { E_act = 4.41, dS_J_K_mol = 12.0, source = "West+18 Table 1, R20 coronene+ (+-0.83 eV, +-44)", confidence = "A" }
-h_loss_odd = { E_act = 3.16, dS_J_K_mol = 10.0, source = "West+18 abstract: second H loss ~3.16 eV on average; dS chosen", confidence = "B" }
-h2_loss = { E_act = 4.58, dS_J_K_mol = 40.0, source = "West+18 Table 1, R15 perylene+ (+-1.3 eV, +-69)", confidence = "B" }
+h_loss_even = { E_act = 4.41, dS_J_K_mol = 12.0, source = "West+18 Table 1, R20 coronene+ (+-0.83 eV, +-44 J/K/mol at 1000 K)", confidence = "A" }
+h_loss_odd = { E_act = 3.16, dS_J_K_mol = 10.0, source = "E0: West+18 abstract and sect. 4.2, the average of the sp2 second-H losses with earlier published data included (Table 1's six sp2 radicals R10, R12, R16, R18, R23, R25 give 3.06 eV, all eight second-H entries 3.36); dS chosen, ~ the mean of Table 1's eight (10.6, scatter 28)", confidence = "B" }
+h2_loss = { E_act = 4.58, dS_J_K_mol = 40.0, source = "West+18 Table 1, R15 perylene+ (+-1.3 eV, +-69); R22 DB[a,e]P 4.46, 56; the direct channel only (Castellanos+18a: H2 through aliphatic isomers dominates for N_C >= 32, not modelled)", confidence = "B" }
+charge_and_size = "measured on cations, applied to every charge and size. DFT coronene cation first H 4.86-5.2 eV (Holm+11, Paris+14, Castellanos+18a) against the lab's 4.41; neutrals 0.1-0.5 eV below cations; the dication's sign disputed (Holm -0.5, Paris +0.34 eV); no anion data"
+units_note = "Ling+95 and Ling & Lifshitz 98 print dS in eu: Andrews+16 Table 2 (44.8 / 55.6 / -53.1) are Ling's x 4.184; West+18's literature column prints Ling's eu under J/K/mol (mislabelled)"
 h_loss_superh_Zle0 = { E_act = 1.40, dS_J_K_mol = 12.0, source = "Andrews+16 Table 2 (Bauschlicher & Ricca 2014); dS chosen", confidence = "C" }
 h_loss_superh_Zgt0 = { E_act = 1.55, dS_J_K_mol = 12.0, source = "Andrews+16 Table 2; dS chosen", confidence = "C" }
 degeneracy = "N_H for aromatic H loss, 1 for the odd-H radical, 2 for H2, N_H - N_H0 for super-H (West+18 ESI k(E): sigma = 12 coronene+, 10 fluoranthene+, 1 for second H)"
@@ -49,8 +51,8 @@ sticking_cation = { value = "lab_cold", source = "chemistry.lab_sticking (Params
 sticking_neutral = { value = "statistical", source = "f x s_e. f: the size logistic of population.attachment_fraction (Params.attachment_model = size, since 2026-11-02), set by its anchors in the 0.82 convention: anthracene ~0.002 (Canosa+94, Moustefaoui+98), coronene f s_e ~0.005 within x10 (Denifl+05; the model 1.2e-3 at 300 K), C60 0.72 / 0.47 at 400 / 625 K (Viggiano+10, x3); Carelli+13 an upper bound (disputed by Flower & Pineau des Forets 2026); nothing measured for N_C 24-60. s_e: pahchem.attachment, detailed-balance autodetachment against harmonic IR stabilisation, PAHdb parent and anion modes, EA of Andrews+16 Table A.1, the neutral at its radiative P(E) at G0 = 1 (the population: its ground state)", confidence = "C" }
 
 [hydrogen]
-cation_addition = { value = 1.4e-10, unit = "cm^3 s^-1", source = "Betts+06 coronene+ (as Andrews+16)", confidence = "A" }
-neutral_addition = "geometric 35.7 A^2 x N_C/24 with Rauls & Hornekaer barriers; 7 % for dehydrogenated (Andrews+16)"
+cation_addition = { value = 1.4e-10, unit = "cm^3 s^-1", source = "Betts+06 coronene+ at 298 K, +-50 % (as Andrews+16); normal cations C10-C24 1.4-1.9e-10, size-independent (Betts+06, Le Page+97/99); held flat in T (none measured), size and N_H; dehydrogenated cations go by spin state: closed-shell C10H7+ <= 5e-11, triplet C16H9+ ~1.6e-10 (Le Page+99a/b)", confidence = "A" }
+neutral_addition = "geometric 35.7 A^2 x N_C/24 with Rauls & Hornekaer barriers; 7 % for dehydrogenated (Andrews+16 p. 10: Demarais's 7 % of the Langevin rate for cations, applied to the geometric rate; an assumption). No gas-phase H + neutral PAH rate or cross section is measured (Rauls & Hornekaer 08: DFT barriers only, intact coronene, 60 / 0 / 30 meV for the first three H); films 0.7-13 A^2 per molecule (Thrower+12, Mennella+12) against 2.5"
 associative_detachment = { value = 7.8e-10, unit = "cm^3 s^-1", source = "Demarais+12, measured on dehydrogenated anions: N_H < N_H0 only since 2026-10-26 (Params.associative_detachment; \"all\" for every anion, as Andrews+16)", confidence = "D" }
 eley_rideal = { value = 0.06, unit = "A^2", source = "Mennella+12", confidence = "A" }
 
