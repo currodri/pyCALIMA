@@ -53,7 +53,8 @@ are:
 | Inner-shell ionisation | `kshell = "auger"` | {doc}`photoionisation` |
 | Photoelectrons | `photoelectron_partition = 0.46`, `photoelectron_reference = "neutral"`, `ionisation_heating = True` | {doc}`photoionisation` |
 | Anion photodetachment | `detachment = "valence"` | {doc}`photoionisation` |
-| Electron capture and attachment | `capture_model = "lab_cold"`, `attachment_model = "size"` | {doc}`charge-balance` |
+| Electron capture and attachment | `capture_model = "lab_cold"` (cation sticking fitted to four photo-ion rates), `attachment_model = "size"` (a logistic in $N_{\rm C}$ with `attachment_f_low = 0.003`, `attachment_nc_half = 50`, `attachment_nc_power = 10`), `sticking_neutral = "statistical"` | {doc}`charge-balance` |
+| Ion collisions | `ion_neutral_efficiency = 0.9`, `mn_efficiency = 0.58`, `associative_detachment = "dehydrogenated"`, `metal_adducts = False` | {doc}`charge-balance` |
 | Recombination | `recombination_heating = True`, `recombination_dissociation = True` | {doc}`charge-balance` |
 | H and H₂ loss | `rate_form = "rrkm"` | {doc}`hydrogenation` |
 | Hydrogenation chain | `hydrogen_chain = "charge_averaged"`, `superh_chemistry = "andrews16"` | {doc}`hydrogenation` |

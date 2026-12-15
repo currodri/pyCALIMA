@@ -41,9 +41,33 @@ gives the details.
 
 ## Physics resting on extrapolations
 
-- **Electron capture and attachment** are measured only for small molecules:
-  C₁₆–C₅₄ for cations and C₂₄–C₆₀ for attachment. They are extrapolated beyond
-  those sizes. ({doc}`charge-balance`)
+- **Cation recombination beyond $N_{\rm C}$ = 16.** The sticking of electrons on cations rests on four photo-ion rates
+  of 10 to 16 carbon atoms (azulene, acenaphthene, anthracene, pyrene), which reach $s = 0.37$. The rise to $s = 1$ by
+  about 40 carbon atoms is the shape of $1 - \exp[-(N_{\rm C}/N_s)^b]$, not a measurement. The measurements disagree
+  by up to a factor 3 between ions made by photoionisation and by charge transfer (acenaphthene, and the two
+  naphthalene values), so the shape is not robust: adding the charge-transfer ions moves $s$ at 24 carbon atoms by
+  0.03, and counting one naphthalene value as a photo-ion would move it by 0.17. Gatchell et al.'s (2024) model of
+  C$_{60}^+$ lies at 0.44 of the curve. The same $s$ is used for every positive charge. Photo-ion recombination rates
+  of cations of 24 or more carbon atoms, or of C$_{60}^+$, would settle it. ({doc}`charge-balance`)
+- **Attachment share between 24 and 60 carbon atoms, and whether it follows size or electron affinity.** The
+  logistic in $N_{\rm C}$ rests on two ends: anthracene and coronene, which give $f \approx 0.002$ to 0.005 (coronene's
+  $f\,s_e$ is 0.005 within a factor 10 against 1.2$\times10^{-3}$ in the model), and C$_{60}$, which gives
+  $f \approx 0.5$ to 0.7, or above 1 with the cage radius, with the scale uncertain by 3. Pentacene$^-$ needs
+  $f \approx 0.009$ to 0.08 against the logistic's 0.0033. WD01's logistic centred at 20 carbon atoms fits the
+  same low-mass data, and the logistic in electron affinity (opt-in) gives 0.05 for pentacene. No attachment
+  measurement exists between 24 and 60 carbon atoms. Thermal attachment rates of PAHs of 24 to 60 carbon atoms with
+  known electron affinities, and pentacene$^-$ modes, would settle it. ({doc}`charge-balance`)
+- **Intact PAH$^-$ + H.** Associative detachment is measured only on dehydrogenated anions (Demarais et al. 2012,
+  $7.8\times10^{-10}$ cm$^3$ s$^{-1}$, $\pm$ 50 %), and the default applies it to those alone. For an intact
+  anion it decides the anion fraction of dense gas wherever $7.8\times10^{-10}\,n({\rm H})$ exceeds the photodetachment
+  rate, from $n({\rm H})$ = 9 to 84 cm$^{-3}$ with old-star light and from 0.03 to 0.05 cm$^{-3}$ without. At $10^4$ cm$^{-3}$
+  the anion fraction of C$_{24}$H$_{12}$ to C$_{96}$H$_{24}$ is $4\times10^{-5}$ to 0.24 with the default and $3\times10^{-7}$ to $3\times10^{-4}$ if
+  it applies to every anion (with old-star light). A measurement or a calculation of PAH$^-$ + H for an intact
+  anion would settle it. ({doc}`charge-balance`)
+- **Where the energy of ion reactions goes.** A charge transfer onto a neutral deposits all of IP(X) $-$ IP(0) in the
+  cation, an upper bound, and a mutual neutralisation deposits nothing, its energy going to the atom's excitation.
+  In a translucent cloud the mutual neutralisation releases 160 times the charge-transfer energy. Product-state
+  resolved charge transfer and mutual neutralisation on PAHs would settle it. ({doc}`charge-balance`)
 - **Absorption below 1 eV.** The low-lying bands of ions are TD-LDA's, and no measurement constrains them below
   about 0.5 eV. They carry up to 9.5 % of the energy the ions absorb in the Draine field with old stars, and up
   to 19 % of the photodetachment of coronene$^-$. Near-infrared strengths of large cations and anions, and
@@ -117,7 +141,9 @@ gives the details.
 - Barriers for H and H₂ loss.
 - UV cross sections of each charge and hydrogenation state, and gas-phase spectra of compact neutral PAHs of
   54 or more carbon atoms to test the band positions.
-- The recombination rates of large cations (none measured above C₁₆).
+- Photo-ion recombination rates of cations of 24 or more carbon atoms or of C₆₀⁺ (none measured above C₁₆), and
+  thermal attachment rates of PAHs of 24 to 60 carbon atoms with known electron affinities.
+- The rate of PAH⁻ + H for an intact anion, and product-state-resolved charge transfer and mutual neutralisation on PAHs.
 - EUV ionisation yields of PAH ions above +1, and absolute C 1s ion yields; measured Auger spectra of a PAH.
 - The products of dissociative recombination of PAH cations.
 - Photoelectron spectra of PAH cations, and photodetachment yields of anions.
