@@ -1,8 +1,8 @@
 """Equilibrium tables of the PAH hydrogenation state, per molecular bin, from pahchem's joint (Z, N_H) chain.
 
-RAMSES tabulates the hydrogenation of the molecular bins rather than tracking it (the user's decision of 2026-11-15,
-after the literature review in results/carbon_plan/pah_hydrogenation_review/; docs/physics/pah-hydrogen.md). A bin is
-a set of PAHdb molecules with weights (``group_tables.nc_range_weights``, or any other). At each node of the
+No RAMSES reader since 2026-11-24: RAMSES solves the PAH hydrogenation in equilibrium per cell (the charge-averaged
+chain), superseding the tables of the 2026-11-15 decision. Kept for the paused GSD side (``gsd/pah_kernels.py`` uses
+the joint APIs; its test uses ``library()``) and diagnostics. A bin is a set of PAHdb molecules with weights (``group_tables.nc_range_weights``, or any other). At each node of the
 pahchem-nd v1 axes (``export_pah_tables``: log10 G0 [Habing], log10 n_H [cm^-3], log10 T [K], log10 x_e = n_e / n_H),
 every molecule's joint chain is solved for its steady state (``Params.hydrogen_chain = "joint"``), and the observables
 of ``hydrogen_observables`` are averaged over the bin with the weights, per molecule:
@@ -15,10 +15,22 @@ of ``hydrogen_observables`` are averaged over the bin with the weights, per mole
   erg s^-1, shares), the axes, the weights' mean N_C and N_H0, and the build settings.
 
 The field is the Draine (1978) shape scaled by G0, plus ``optical_isrf`` times the solar circle's old-star light
-(unscaled; ``OPTICAL_ISRF`` = 1 by default, ``Environment``'s, docs/physics/pah-photophysics/absorption.md, "The field shapes", since
+(not scaled by G0; ``OPTICAL_ISRF`` = 1 by default, ``Environment``'s, docs/physics/pah-photophysics/absorption.md, "The field shapes", since
 2026-11-25; until then 0, as ``check_pah_bins_hydrogen.py`` still has: ``--optical-isrf 0`` gives those tables). n(H) is the atomic H density. The tables hold
 what the chain holds: super-hydrogenation to N_H0 + ``Params.superh_levels``, with ``Params.superh_chemistry``. The npz's
 at_cap share flags the nodes where that cap, not the chemistry, sets the super-hydrogenated share.
+
+Where the UV is weak, the old-star light sets the super-hydrogenated share (its photons, above the extra H's 1.40 eV
+E0, drive their loss; clean-up topic 5b, F-6, the user's D6): in a shielded node (G0 1e-2, n_H 1e2, 100 K, 4 levels;
+the code scan's c05, before the defaults of D1 and D2) C24H12 0.996 with ``optical_isrf`` 0 against 0.039 with 1,
+C54H18 1.000 against 0.014; deep, 24 levels, C54H18 <N_H>/N_H0 2.21 against 1.00. The tables cannot know a node's attenuation:
+conditions are inputs, so the caller passes the shielded cell's optical field (``--optical-isrf``), and the stamp
+records it.
+
+Every written table carries a stamp (``STAMP_VERSION``; ``stamp``): the .dat header line ``# pahchem-hydrogen v2;
+pycalima <version>; params <hash>`` and the npz keys ``stamp_version``, ``params_hash`` and ``params_repr`` (the Params
+fields that differ from the defaults, SUPERH_VERSION and the threshold calibration, hashed). ``read_bin`` raises on a
+missing or older stamp, or a hash that is not the caller's Params' (clean-up topic 5b, F-1).
 
     python -m pycalima.pahchem.hydrogen_tables --bin 20 42 --workers 16 --out results/carbon_plan/hydrogen_tables
 """
@@ -36,6 +48,54 @@ AXES = ("log_g0", "log_nh", "log_t", "log_xe")
 FLOOR = -100.0
 #: the old-star light below 5 eV, x the solar circle's: ``Environment.optical_isrf``'s default (pahchem audit 2026-11-25)
 OPTICAL_ISRF = 1.0
+#: the stamp's version (clean-up topic 5b, F-1): 2, the first stamped tables (v1: the unstamped ones before)
+STAMP_VERSION = 2
+
+
+def default_params(**over):
+    """The Params the tables are built with: ``Params.hydrogen_chain = "joint"`` and ``over``."""
+    from pycalima.pahchem.baseline import Params
+
+    return Params(hydrogen_chain="joint", **over)
+
+
+def stamp(params):
+    """(header line, {"stamp_version", "params_hash", "params_repr"}) of tables built with ``params``: the code version
+    (the git commit of the source tree, else the installed version) and the sha1 (16 hex digits) of every Params field,
+    SUPERH_VERSION and the threshold calibration (CALIBRATED_SHIFTS); params_repr lists the fields that differ from the
+    defaults, for the reader. Every field is hashed, so a changed default (clean-up topic 5b D2's super-H dS) changes
+    the hash too."""
+    import hashlib
+    import subprocess
+    from dataclasses import fields
+
+    import pycalima
+    from pycalima.pahchem import population
+
+    full = f"{params!r}; SUPERH_VERSION {population.SUPERH_VERSION}; CALIBRATED_SHIFTS {population.CALIBRATED_SHIFTS!r}"
+    h = hashlib.sha1(full.encode()).hexdigest()[:16]
+    default = type(params)()
+    diff = {f.name: getattr(params, f.name) for f in fields(params) if getattr(params, f.name) != getattr(default, f.name)}
+    try:
+        code = subprocess.run(["git", "rev-parse", "--short=12", "HEAD"], cwd=Path(pycalima.__file__).parent,
+                              capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        code = pycalima.__version__
+    return (f"# pahchem-hydrogen v{STAMP_VERSION}; pycalima {code}; params {h}",
+            {"stamp_version": STAMP_VERSION, "params_hash": h, "params_repr": repr(diff)})
+
+
+def read_bin(path, params):
+    """{key: array} of a ``write_bin`` npz, after checking its stamp against ``params`` (the Params the caller would
+    build them with, ``default_params``): raises ValueError on a missing or older stamp, or another params hash."""
+    with np.load(path) as d:
+        out = {k: d[k] for k in d.files}
+    if "stamp_version" not in out or int(out["stamp_version"]) < STAMP_VERSION:
+        raise ValueError(f"{path}: no pahchem-hydrogen v{STAMP_VERSION} stamp (an older table: rebuild it)")
+    want = stamp(params)[1]["params_hash"]
+    if str(out["params_hash"]) != want:
+        raise ValueError(f"{path}: built with params {out['params_hash']} ({out['params_repr']}), not {want}: rebuild it")
+    return out
 
 
 def default_axes():
@@ -74,8 +134,7 @@ def molecule_grid(job):
 
     lib = {m.name: m for m in library()}
     mols = [lib[n] for n in names]
-    pop = population.Population(mols, {"all": (1.0, 1e4)}, cache_dir=cache_dir,
-                                params=population.Params(hydrogen_chain="joint", **params_kw))
+    pop = population.Population(mols, {"all": (1.0, 1e4)}, cache_dir=cache_dir, params=default_params(**params_kw))
     shape = tuple(len(axes[a]) for a in AXES)
     out = np.zeros(shape + (len(mols), len(ho.OBSERVABLES)))
     prepared = set()
@@ -98,8 +157,9 @@ def bin_tables(per_mol, weights):
     return {k: mean[..., i] for i, k in enumerate(ho.OBSERVABLES)}
 
 
-def write_bin(out, label, axes, tables, mols, weights, settings):
-    """``<label>_carbon.dat`` and ``<label>.npz`` (module docstring)."""
+def write_bin(out, label, axes, tables, mols, weights, settings, params=None):
+    """``<label>_carbon.dat`` and ``<label>.npz`` (module docstring), stamped with ``params`` (``default_params()`` if
+    None): ``stamp``."""
     from pycalima.pahchem.export_pah_tables import write_nd_table
 
     out = Path(out)
@@ -108,7 +168,8 @@ def write_bin(out, label, axes, tables, mols, weights, settings):
     nc, nh0 = float(w @ [m.nc for m in mols]), float(w @ [m.nh for m in mols])
     k = 0.5 * tables["carbon"]
     log_k = np.where(k > 10.0 ** FLOOR, np.log10(np.maximum(k, 1e-300)), FLOOR)
-    header = [f"# pahchem joint-chain carbon-loss rate per molecule, bin {label}: {len(mols)} PAHdb v4.00 molecules, "
+    line, keys = stamp(default_params() if params is None else params)
+    header = [line, f"# pahchem joint-chain carbon-loss rate per molecule, bin {label}: {len(mols)} PAHdb v4.00 molecules, "
               f"N_C {min(m.nc for m in mols)}-{max(m.nc for m in mols)} (weighted mean {nc:.1f}, N_H0 {nh0:.1f})",
               "# Source: pycalima.pahchem.hydrogen_tables (Population, Params.hydrogen_chain = 'joint'; "
               + ", ".join(f"{a} = {b}" for a, b in settings.items()) + ")",
@@ -117,7 +178,7 @@ def write_bin(out, label, axes, tables, mols, weights, settings):
     write_nd_table(out / f"{label}_carbon.dat", axes, log_k, header)
     np.savez_compressed(out / f"{label}.npz", **{a: axes[a] for a in AXES}, **tables,
                         names=np.array([m.name for m in mols]), weights=w, nc_mean=nc, nh0_mean=nh0,
-                        settings=np.array(repr(settings)))
+                        settings=np.array(repr(settings)), **keys)
 
 
 def main(argv=None):
@@ -170,7 +231,7 @@ def main(argv=None):
         w = G.nc_range_weights(sel, lo, hi)
         tables = bin_tables(np.stack([per[m.name] for m in sel], axis=-2), w)
         label = f"bin_nc{lo:.0f}-{hi:.0f}"
-        write_bin(args.out, label, axes, tables, sel, w, settings)
+        write_bin(args.out, label, axes, tables, sel, w, settings, default_params(**params_kw))
         print(f"wrote {args.out}/{label}_carbon.dat, .npz ({len(sel)} molecules)")
 
 
