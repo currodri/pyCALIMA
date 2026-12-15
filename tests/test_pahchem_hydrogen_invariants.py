@@ -303,8 +303,9 @@ def test_no_atomic_h_no_anion_or_ad_all_keep_one_charge_solve():
 @pytest.mark.parametrize("cell", list(CELLS))
 def test_h2_and_h_sink_close_the_chains_h_budget(chains, cell):
     """``hydrogenation_summary``'s "h2" is the chain's H2 release, sum f kH2 of the rates it solves (to 1e-12), and
-    "h_uptake" its H addition; ``gas_rates``' h_sink = 2 h2_source + the H-bearing states' protons (gate G-H2, to 1e-12
-    of the H uptake: h_sink is a difference of near-equal fluxes where the molecules are bare)."""
+    "h_uptake" its H addition; ``gas_rates``' h_sink (2 h2_source + the H-bearing states' protons, review R3) equals the
+    H uptake less the neutral H atoms released (gate G-H2, to 1e-12 of the uptake: that difference cancels where the
+    molecules are bare)."""
     pop, dists, caps = chains[cell]
     env = CELLS[cell]
     summ = pop.hydrogenation_summary(env)
@@ -315,7 +316,8 @@ def test_h2_and_h_sink_close_the_chains_h_budget(chains, cell):
     x = np.array([1e-7, 3e-7, 2e-7])
     g = pop.gas_rates(env, x)
     flows = pop._chain_h_flows(env)
-    want = 2.0 * g["h2_source"] + float(x @ flows["protons"])
+    want = float(x @ (flows["h_uptake"] - flows["h_atoms"]))
+    assert g["h_sink"] >= 0.0
     assert abs(g["h_sink"] - want) <= 1e-12 * float(x @ flows["h_uptake"]), (cell, g["h_sink"], want)
 
 
@@ -465,3 +467,35 @@ def test_deposit_emission_of_dehydrogenated_members_takes_their_charge_fractions
     b0, b1 = pop._deposit_bands(env, h0), pop._deposit_bands(env, h1)
     assert np.array_equal(a0, b0)
     assert np.abs(a1[0] - b1[0]).max() > 1e-6 * np.abs(b1[0]).max()          # C24H12, whose f_deh differs
+
+
+def _proton_mismatch(pop, env, x):
+    """|chain protons - proton_source| / proton_source (review R2): the protons h_sink holds (``_chain_h_flows``, h_sink
+    = 2 h2_source + them) against ``gas_rates``' proton_source, and proton_source."""
+    g = pop.gas_rates(env, x)
+    chain = float(x @ pop._chain_h_flows(env)["protons"])
+    return abs(chain - g["proton_source"]) / g["proton_source"], g["proton_source"]
+
+
+@pytest.mark.parametrize("cell", ["translucent", "dense (topic 4)"])
+def test_h_sink_holds_proton_source_to_proton_downs_approximation(chains, cell):
+    """Review R2: h_sink - 2 h2_source (the chain's H-bearing protons) is ``proton_source`` to the approximation of
+    ``_proton_down`` (its deposits on f for every N_H, the chain's N_H0-1 ... on f_deh), within 1e-3 (5.5e-4 in the
+    translucent cell, 8e-6 dense)."""
+    pop = chains[cell][0]
+    r, ps = _proton_mismatch(pop, CELLS[cell], np.array([1e-7, 3e-7, 2e-7]))
+    assert ps > 0.0 and r <= 1e-3, (cell, r)
+
+
+@pytest.mark.slow
+def test_h_sink_holds_proton_source_with_a_routed_top():
+    """Review R2 with a routed top (``_routed``: C150H30, C216H36), the 100 eV field of ``check_charge_ladder_euv`` at psi
+    1e6: the past-top protons are weighted (1 - f(N_H = 0)) f_mix in proton_source, over the chain's H-bearing states in
+    h_sink; within 1e-2."""
+    names = ("C24H12 (18)", "C150H30 (612)", "C216H36 (615)")
+    pop = P.Population(_raw(names), WINDOWS)
+    assert pop._routed().any()
+    ne = 1e4 * 100 / 1e6
+    env = Environment("euv", 1e4, 1e3, ne, 1e4, 40000, field_e_max_ev=100.0, ions=(("H+", ne),))
+    r, ps = _proton_mismatch(pop, env, np.array([1e-7, 1e-7, 1e-7]))
+    assert ps > 0.0 and r <= 1e-2, r

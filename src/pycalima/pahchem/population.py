@@ -4980,7 +4980,10 @@ class Population:
           minus those captured (in steady state it equals the protons emitted, ``proton_source``, minus the ion-driven
           up-flux: PAHs pass the ions' charge to electrons, and theirs to protons);
         - ``proton_source`` [s^-1]: protons hot ions emit (``Params.fission``; ``_proton_down`` at ``f``, and past a
-          emission-limited top, ``_routed``), an H+ source; ``carbon_ion_source`` [s^-1]: the C+ the bare skeletons emit past
+          emission-limited top, ``_routed``), an H+ source. It is the chain's protons (``_chain_h_flows``) to the
+          approximation of ``_proton_down``, whose deposits per molecule are on charge_matrix's f for every N_H while the
+          chain's N_H0-1 ... take f_deh's, and whose past-top protons are weighted (1 - f(N_H = 0)) f_mix rather than over
+          the chain's H-bearing states (clean-up topic 5a, review R2: 5.5e-4 in the translucent cell); ``carbon_ion_source`` [s^-1]: the C+ the bare skeletons emit past
           an emission-limited top (``_routed``); ``electron_overflow`` [s^-1]: the electrons freed by the steps past the
           top that the chain does not follow (the explosions and the bare skeletons' C+ emissions; ionisation events
           before 2026-11-05);
@@ -5000,8 +5003,10 @@ class Population:
 
         - ``h2_source`` [s^-1]: the H2 the chain releases, sum_s x_s "h2" of ``hydrogenation_summary`` (photolytic H2
           only, a lower limit: no Eley-Rideal, no isomer-mediated H2); ``h_sink`` [s^-1]: the H atoms it takes less the
-          neutral H atoms it releases (``_chain_h_flows``). In steady state h_sink = 2 h2_source + the protons of the
-          H-bearing states, which ``proton_source`` already holds (clean-up topic 5a, E1).
+          neutral H atoms it releases, in steady state 2 h2_source + the protons of the chain's H-bearing states
+          (``_chain_h_flows``), returned in that form (exact and >= 0; clean-up topic 5a, E1 and review R3: the difference
+          of the uptake and the release cancelled where the molecules are bare). ``proton_source`` holds those protons
+          (to its approximation, above).
 
         Do not add h2_source to an H2 formation rate that already holds the PAHs: a grain-surface rate whose surface
         integrates PAH sizes (``models/dust_chemistry/dust_h2_formation.py``, Cazaux & Tielens, depending on the size
@@ -5074,7 +5079,7 @@ class Population:
             lam_coll = (f * (hot["power"] + work + cool)).sum(axis=1) * chemistry.EV_ERG
         flows = self._chain_h_flows(env)
         return {"alpha_mn": alpha_mn, "alpha_ct": alpha_ct, "alpha_ct_cations": alpha_cat, "proton_source": float(x @ protons),
-                "h2_source": float(x @ flows["h2"]), "h_sink": float(x @ (flows["h_uptake"] - flows["h_atoms"])),
+                "h2_source": float(x @ flows["h2"]), "h_sink": float(x @ (2.0 * flows["h2"] + flows["protons"])),
                 "carbon_accretion": 0.4 * alpha_ct.get("C+", 0.0),
                 "electron_source": float(x @ ((f * photo_up).sum(axis=1) - (f * capture).sum(axis=1) + stay * freed + ad_deh)),
                 "electron_overflow": float(x @ ((1.0 - stay) * freed)), "carbon_ion_source": float(x @ cplus),
