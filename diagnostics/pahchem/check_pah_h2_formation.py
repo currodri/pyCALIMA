@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """H2 formation on PAHs: pahchem's baseline against the literature targets (validation V11).
 
+Validates ``baseline.BaselineModel`` (and ``andrews16.Andrews16Model``), a comparison model, not the default path
+(``population.Population``, whose H2 is photolytic only: ``hydrogenation_summary``'s "h2"; clean-up topic 5a, B3).
+
 pahchem's H2 per PAH is ``baseline.BaselineModel(...).network(...).h2_formation_rate(f)``: the sum over the
 hydrogenation x charge chain of photolytic H2 loss (RRKM, West+18 E0 = 4.58 eV, even N_H <= N_H0 above the solo
 count) and Eley-Rideal abstraction (0.06 A^2 v_H n(H) once per superhydrogenated molecule, N_H0 < N_H <= N_H0+4).

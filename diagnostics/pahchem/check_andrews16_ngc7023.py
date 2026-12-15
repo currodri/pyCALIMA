@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Andrews+16 Figs. 7-8: C54H18 hydrogenation and charge in NGC 7023 NW.
 
+Validates ``andrews16.Andrews16Model`` (their model run through pahchem), not the default path
+(``population.Population``; clean-up topic 5a, B3).
+
 Runs pahchem.andrews16.Andrews16Model for circumcoronene along the digitised
 Meudon PDR profile (``external_data/NWPDR_NGC7023``: G0/n(H), n(H), n_e, T
 against A_V). G0 = (G0/n(H)) n(H); this reproduces their gamma profile

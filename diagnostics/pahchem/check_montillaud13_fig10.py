@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Montillaud+13 Fig. 10 for C54H18: where 10/50/90 % is totally dehydrogenated.
 
+Validates the ``montillaud13`` module (their model run through pahchem), not the default path (clean-up topic 5a, B3).
+
 Runs pahchem.montillaud13 on a (G0, nH) grid at their Fig. 10 conditions
 (Mathis ISRF, T = 100 K, n(H) = 0.5 nH, n_e = 1.4e-4 nH) and prints, for each
 digitised contour point, log G0(ours) - log G0(theirs) at the same nH.

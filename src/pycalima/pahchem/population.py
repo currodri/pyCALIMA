@@ -4776,8 +4776,13 @@ class Population:
         return np.array([p[mol.nh] for p, mol in zip(self._chain_distributions(env), self.library)])
 
     def _addition_rates(self, env):
-        """H addition rate of every state [s^-1], (s, slot): 1.4e-10 n(H) for cations, 0.07 geometric for the rest (anions
-        none with ``Params.anion_h_addition = "none"``)."""
+        """H addition rate of every state [s^-1], (s, slot): ``Params.addition_cation`` n(H) for cations (1.4 +- 0.7e-10,
+        Betts+06 coronene+ at 298 K, held flat in T, size and N_H; Montillaud+13 scale it by y/x and take 5e-11 for odd
+        states), 0.07 of the geometric rate (35.7 A^2 x N_C / 24, ``chemistry.cross_section_rate``) times
+        ``Params.addition_neutral_scale`` for the rest (anions none with ``Params.anion_h_addition = "none"``). The 0.07 is
+        Andrews+16 p. 10's assumption, Demarais's 7 % of the Langevin rate for cations transferred to the geometric rate:
+        nothing is measured for H + a neutral (dehydrogenated) PAH (films: 0.7-13 A^2 per molecule, Thrower+12, Mennella+12,
+        against 2.5 here; Montillaud+13 0, or 3e-13 / 3e-11). Params has the sources (clean-up topic 5a, B2)."""
         z = np.array(self.zs)[None, :]
         neutral = 0.07 * self.p.addition_neutral_scale * chemistry.cross_section_rate(
             env.temperature_k, CORONENE_GEOMETRIC_A2 * self.nc[:, None] / 24.0)

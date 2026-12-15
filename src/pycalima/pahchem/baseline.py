@@ -82,13 +82,29 @@ def scaled_einstein_a(sp, params):
 
 @dataclass(frozen=True)
 class Params:
-    # dissociation: (E0 [eV], dS(1000 K) [J/K/mol]); West+18 coronene+, mean 2nd-H, perylene+ H2
+    # dissociation: (E0 [eV], dS(1000 K) [J/K/mol]), RRKM with West+18's transition-state convention (clean-up topic 5a, B1).
+    # Measured on cations (iPEPICO); applied to every charge and size. DFT puts the coronene cation's first H at 4.86-5.2 eV
+    # (Holm+11, Paris+14, Castellanos+18a), above the lab's 4.41, and the neutral 0.1-0.5 eV below the cation; the
+    # dication's sign is disputed (Holm -0.5, Paris +0.34 eV against the cation); no anion data. Ling+95 and Ling &
+    # Lifshitz 98 print dS in eu (Andrews+16's 44.8 / 55.6 / -53.1 are those x 4.184; West+18's "literature" column prints
+    # them under J/K/mol, mislabelled). The critical G0 is uncertain by orders of magnitude over West's own pairs
+    # (diagnostics/pahchem/check_hydrogenation_sensitivity.py), not by the +-0.2 eV of earlier statements.
+    # h_even: the first H, West+18 Table 1 R20 coronene+, 4.41 +- 0.83 eV, dS 12 +- 44 J/K/mol (1000 K)
     h_even: tuple = (4.41, 12.0)
+    # h_odd: the radical's second H. E0: West+18 sect. 4.2's average of the sp2 second-H losses, earlier published data
+    # included (Table 1's six sp2 radicals R10, R12, R16, R18, R23, R25 give 3.06 eV; all eight second-H entries 3.36).
+    # dS: chosen, ~ the mean of Table 1's eight (10.6, scatter 28); not a West number
     h_odd: tuple = (3.16, 10.0)
+    # h2: West+18 Table 1 R15 perylene+, 4.58 +- 1.3 eV, dS 40 +- 69 (R22 DB[a,e]P: 4.46, 56); the direct channel only
+    # (Castellanos+18a: H2 through aliphatic isomers dominates for N_C >= 32, not modelled)
     h2: tuple = (4.58, 40.0)
     h_superh_e0: tuple = (1.40, 1.55)        # Z <= 0, Z > 0
     h_superh_ds: float = 12.0
-    rate_form: str = "rrkm"                  # or "arrhenius_te" (Andrews+16 Table 2)
+    # BaselineModel only (a Population raises on anything but "rrkm"): "rrkm", or "arrhenius_te", Andrews+16's "RRKM in
+    # the Arrhenius form (Tielens 2005)" with their Table 2 values: the 2005 book's eqs 6.73-6.80 with the canonical T(E)
+    # in place of the microcanonical Tm (rate x0.5-0.8 for coronene); the book warns of an order-of-magnitude error at
+    # low E; Andrews+16 print no T_e formula. A comparison only
+    rate_form: str = "rrkm"
     # BaselineModel only: "parent" (every N_H on the parent's modes) or "stripped" (PAHSpecies.stripped per N_H).
     # Population always strips N_H0-1 ... N_H0-3, i.e. "stripped", whatever this says
     modes: str = "parent"
@@ -223,8 +239,17 @@ class Params:
     mn_efficiency: float = 0.58
     ion_neutral_efficiency: float = 0.9
     metal_adducts: bool = False              # [M-PAH]+ of Na+, Mg+, Fe+, Si+ below the charge-transfer threshold
-    # hydrogen chemistry
-    addition_cation: float = 1.4e-10         # cm^3 s^-1
+    # hydrogen chemistry (clean-up topic 5a, B2). Cation H addition [cm^3 s^-1]: 1.4 +- 0.7e-10, Betts+06 coronene+ at
+    # 298 K (Demarais thesis Table 3.1); normal cations C10-C24 give 1.4-1.9e-10, size-independent (Betts+06, Le Page+97/99).
+    # Held flat in T (none measured), size and N_H. The dehydrogenated cations go by spin state, not N_H parity: the
+    # closed-shell C10H7+ <= 5e-11, the triplet C16H9+ ~1.6e-10 (Le Page+99a/b); Montillaud+13 scale by y/x and take
+    # 5e-11 for odd states
+    addition_cation: float = 1.4e-10
+    # ad hoc sensitivity factor on the neutral (and "as_neutral" anion) addition, 0.07 of the geometric rate
+    # (``population.Population._addition_rates``): Andrews+16 p. 10's assumption, Demarais's 7 % of the Langevin rate for
+    # cations applied to the geometric one. No gas-phase H + neutral PAH rate or cross section is measured (Rauls &
+    # Hornekaer 08 give DFT barriers only, on intact coronene: 60 meV for the first H, 0 the second, 30 meV the third);
+    # films 0.7-13 A^2 per molecule (Thrower+12, Mennella+12) against the code's 2.5; Montillaud+13 0, or 3e-13 / 3e-11
     addition_neutral_scale: float = 1.0
     eley_rideal_a2: float = 0.06
     # population only: how charge and hydrogenation are solved. "charge_averaged" (the default): the intact molecule's
@@ -236,7 +261,9 @@ class Params:
     superh_levels: int = 4
     # population only: H addition to anions: "as_neutral" (the neutral's rates; Population's convention) or "none" (only
     # associative detachment, as BaselineModel and Andrews+16). Nothing is measured for H + an intact PAH anion
-    # (2026-11-08); a bracket, not a settled choice
+    # (2026-11-08); a bracket, not a settled choice. It does not reach the charge-averaged chain, which adds H below N_H0
+    # only, where the anions take associative detachment alone (Demarais+12; clean-up topic 5a, D1): it sets the joint
+    # chain's intact and super-hydrogenated anions
     anion_h_addition: str = "as_neutral"
     # population "joint" only: H addition to super-hydrogenated cations [cm^3 s^-1]; None: addition_cation at every step
     # (Andrews+16). A bracket: Montillaud+13 and Murga+20 take 1e-12
@@ -376,7 +403,11 @@ ORION_BAR_ATOMIC = Environment("Orion Bar atomic PDR", 2.0e4, 5.0e4, 7.0, 500.0,
 
 
 class BaselineModel:
-    """pahchem baseline for one parent ("C24", "C54" or "C96").
+    """pahchem baseline for one parent ("C24", "C54" or "C96"): a comparison model for hydrogenation, not the default
+    path (``population.Population``). Parent modes for every N_H by default (``Params.modes``), recurrent fluorescence
+    on (Malloci levels, ``RF_SPECTRA``), a field of 5-13.6 eV scaled by G0, and associative detachment as the only H
+    uptake of anions. V11 (``check_pah_h2_formation``) and the Andrews+16 checks validate this model (and
+    ``Andrews16Model``), not Population (clean-up topic 5a, B3).
 
     ``anion`` is the parent anion's PAHSpecies, needed by the statistical
     neutral sticking (``Params.sticking_neutral = "statistical"``).
