@@ -3035,7 +3035,9 @@ def seq_slot(n, h):
 
 
 def seq_outcomes():
-    """(n[o], h[o]) of every outcome slot o, SEQ_OVER counted as (SEQ_N_MAX, 0)."""
+    """(n[o], h[o]) of every outcome slot o, SEQ_OVER counted as (SEQ_N_MAX, 0): an over-budget event's H2 are counted as
+    H atoms and it removes SEQ_N_MAX H (H2 then H, H, H: 4 H atoms, no H2), within its share (warned above
+    SEQ_OVER_WARN; review S3)."""
     n = np.array([o // (SEQ_H_MAX + 1) for o in range(SEQ_OVER)] + [SEQ_N_MAX])
     h = np.array([o % (SEQ_H_MAX + 1) for o in range(SEQ_OVER)] + [0])
     return n, h
@@ -4558,7 +4560,8 @@ class Population:
             self._seq_warned = True
             s, k = np.unravel_index(np.argmax(share), share.shape)
             warnings.warn(f"sequential losses: {share[s, k]:.2e} of the events of {self.library[s].name} N_H0-{k} would "
-                          f"remove more than {SEQ_N_MAX} H (counted as {SEQ_N_MAX}) at G0 {env.g0:g}", stacklevel=3)
+                          f"remove more than {SEQ_N_MAX} H (counted as {SEQ_N_MAX} H atoms, no H2) at G0 {env.g0:g}",
+                          stacklevel=3)
         return [_chain_jump_rates(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], jh[s], jh2[s], per_mol[s], per_h[s])
                 for s, mol in enumerate(self.library)]
 
