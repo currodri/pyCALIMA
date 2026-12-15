@@ -539,3 +539,36 @@ def test_h_sink_holds_proton_source_with_a_routed_top():
     env = Environment("euv", 1e4, 1e3, ne, 1e4, 40000, field_e_max_ev=100.0, ions=(("H+", ne),))
     r, ps = _proton_mismatch(pop, env, np.array([1e-7, 1e-7, 1e-7]))
     assert ps > 0.0 and r <= 1e-2, r
+
+
+# -- second review (S1-S4) ------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("cell", ["translucent", "hot"])
+def test_loss_rates_protons_are_the_chains_weighted_by_member(cell):
+    """Review S4: ``loss_rates``' "Hp" is the chain's own proton emission (``_chain_terms``' lhp: N_H0 on charge_matrix's
+    fractions, N_H0-1 ... on ``_charge_deh``'s) weighted by the hydrogenation fractions, to 1e-12 (before: its deposits
+    all on f, 5.5e-5 off for C54H18 in the hot cell)."""
+    pop, env = (_pop(Params(hot_gas=True)), HOT) if cell == "hot" else (_pop(), CELLS[cell])
+    assert pop._two_solves(env)
+    h = pop.emission_weights(env).sum(axis=1)
+    want = (h * pop._chain_terms(env, protons=True)[5]).sum(axis=1)
+    np.testing.assert_allclose(pop.loss_rates(env)["Hp"], want, rtol=1e-12, atol=0.0)
+
+
+def test_bare_skeleton_destruction_takes_the_dehydrogenated_fractions(monkeypatch):
+    """Review S4: ``destruction_rates`` takes the bare skeleton's deposits at ``_charge_deh``'s fractions (before:
+    charge_matrix's), and its events move when those are replaced by charge_matrix's (C54H18 in the translucent cell:
+    x3.1 in "C", 6.5e-116 -> 2.0e-115 s^-1)."""
+    env = CELLS["translucent"]
+    pop = P.Population(_raw(), WINDOWS)
+    assert pop._two_solves(env)
+    seen, flows = [], pop._deposit_flows
+
+    def spy(e, f=None):
+        seen.append(f)
+        return flows(e, f)
+    monkeypatch.setattr(pop, "_deposit_flows", spy)
+    a = pop.destruction_rates(env)
+    assert any(f is not None and np.array_equal(f, pop._charge_deh(env)) for f in seen)
+    monkeypatch.setattr(pop, "_charge_deh", pop.charge_matrix)
+    b = pop.destruction_rates(env)
+    assert a["C"][1] > 2.0 * b["C"][1]

@@ -5172,9 +5172,9 @@ class Population:
 
     def destruction_rates(self, env):
         """Per molecule at ``env`` [s^-1]: {"fold", "C", "C2", "C3", ...: the bare skeleton's destruction events (its
-        share f(N_H = 0) of the chain, photon-driven from ``_bare_stack`` and after the deposits the tables do not hold,
-        ``bare_event_yields``), "C2H2" (``loss_rates``), "explosions" (``chain_overflow`` past a thermodynamic or fracture
-        top), "Cp" (``chain_overflow`` past an emission-limited top, ``_routed``: the bare skeleton's C+ emissions) and
+        share f(N_H = 0) of the chain on the dehydrogenated charge fractions ``_charge_deh``, photon-driven from
+        ``_bare_stack`` and after the deposits the tables do not hold, ``bare_event_yields``), "C2H2" (``loss_rates``),
+        "explosions" (``chain_overflow`` past a thermodynamic or fracture top), "Cp" (``chain_overflow`` past an emission-limited top, ``_routed``: the bare skeleton's C+ emissions) and
         "Cp_atoms" (the C+ ions they emit, one per charge past the top), "cr_beyond" (``cr_beyond``), "hot_beyond"
         (``hot_beyond``), "knockout" (thermal ions' C knock-outs, ``_hot_rates``; one C each), "events": their sum (not
         "Cp_atoms"), the rate at which the molecule leaves the library, and "carbon": the C atoms lost per second (a whole
@@ -5186,11 +5186,12 @@ class Population:
             return self._joint_sums(W, env, [k for k in W[0] if k not in ("Hp", "h2")])
         shape = field_shape(env)
         f = self.charge_matrix(env)
+        f_deh = self._charge_deh(env)     # the bare skeleton is a dehydrogenated member (review S4: before, on f)
         p0 = np.array([float(c[0]) for c in self._chain_distributions(env)])
         out = {}
         for c, tab in self._bare_stack(shape).items():
-            out[c] = p0 * np.einsum("sz,sz->s", f, self._interp_g0(tab, env.g0, shape))
-        flows = [fl for fl in self._deposit_flows(env)
+            out[c] = p0 * np.einsum("sz,sz->s", f_deh, self._interp_g0(tab, env.g0, shape))
+        flows = [fl for fl in self._deposit_flows(env, f_deh)
                  if p0[fl[0]] > 0.0 and (fl[2] != "rec" or self.p.recombination_dissociation)]
         top = {}       # one loss grid per molecule, to its largest deposit: a yield depends on the bins below it only
         for s, z, which, *_ in flows:
@@ -5214,7 +5215,7 @@ class Population:
         hot = self._hot_rates(env)
         out["knockout"] = (f * hot["knockout_c"]).sum(axis=1) if hot is not None else np.zeros(len(self.library))
         # one C+ per charge carried past the top (a +j step from below can carry more than one)
-        cp_atoms = (np.where(routed, p0 * (f * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
+        cp_atoms = (np.where(routed, p0 * (f_deh * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
                     if routed.any() else np.zeros(len(self.library)))
         nc_lost = {name: n for m in self.library for name, n, *_ in bare_channels(m, self.p)}
         carbon = sum(nc_lost.get(c, 0) * v for c, v in out.items()) + 2.0 * out["C2H2"] + out["knockout"] \
@@ -5226,7 +5227,8 @@ class Population:
 
     def loss_rates(self, env):
         """{"C2H2": C2H2 losses, "Hp": proton emissions} [s^-1 per molecule] at ``env``: the loss tables at its G0 and the
-        deposits (``_deposit_losses``), weighted over charge and the emitting hydrogenation states N_H0 ... N_H0-3
+        deposits (``_deposit_losses``; N_H0's on ``charge_matrix``'s fractions, the others on ``_charge_deh``'s), weighted
+        over charge and the emitting hydrogenation states N_H0 ... N_H0-3
         (``emission_weights``; the deeper states and the bare skeleton are not in them). A C2H2 loss destroys the molecule
         as the library holds it (C_{N-2}H_{N_H-2} is another). With ``Params.hydrogen_chain = "joint"`` each deposit's losses
         are taken in its source state's own share (``_joint_weights``), not in the product of the charge and hydrogenation
@@ -5237,6 +5239,10 @@ class Population:
         shape = field_shape(env)
         _, _, tab_c, tab_hp = self._ladders(shape)
         _, _, dlc, dlhp = self._deposit_losses(env)
+        if self._two_solves(env):         # N_H0-1 ... on their own charge fractions, as emission_weights (review S4)
+            _, _, dc, dhp = self._deposit_losses(env, self._charge_deh(env))
+            dlc = np.concatenate([dlc[:, :1], dc[:, 1:]], axis=1)
+            dlhp = np.concatenate([dlhp[:, :1], dhp[:, 1:]], axis=1)
         h = W.sum(axis=1)
         return {"C2H2": np.einsum("szk,szk->s", W, self._interp_g0(tab_c, env.g0, shape)) + (h * dlc).sum(axis=1),
                 "Hp": np.einsum("szk,szk->s", W, self._interp_g0(tab_hp, env.g0, shape)) + (h * dlhp).sum(axis=1)}
