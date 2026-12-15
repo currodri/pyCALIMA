@@ -4871,10 +4871,11 @@ class Population:
             self._arrays[key] = out
         return self._arrays[key]
 
-    def photoelectric_heating(self, env):
+    def photoelectric_heating(self, env, f=None):
         """Gas heating by photoelectrons at ``env``: (Gamma[s] [erg s^-1 per molecule], Gamma_z[s, slot], eps[s]).
 
-        Gamma_z = G0 f(z) int sigma Y F gamma (E - IP_z) dE over the charge distribution of ``charge_matrix``,
+        Gamma_z = G0 f(z) int sigma Y F gamma (E - IP_z) dE over the charge fractions ``f`` [s, slot] (by default
+        ``charge_matrix``'s; ``gas_rates`` passes its f_mix, clean-up topic 5a D1b),
         gamma = ``Params.photoelectron_partition`` for Z >= 0 below 13.6 eV and ``photo.photoelectron_energy`` above, and 1
         for detachment at every energy (``electron_energy``); with ``Params.detachment = "statistical"`` or ``"valence"`` the anion's electrons take the energies of
         ``statistical_detachment`` (prompt E - EA, valence the photoelectron share above
@@ -4887,6 +4888,8 @@ class Population:
         ``joint_state_observables``' weights over the joint steady state: each N_H with its own threshold (``_joint_pe``).
         """
         if self._joint_on():
+            if f is not None:
+                raise ValueError("photoelectric_heating takes no charge fractions with hydrogen_chain='joint'")
             gz, absorbed = np.zeros((len(self.library), len(self.zs))), np.zeros(len(self.library))
             for s, ((lo, F, *_), w) in enumerate(zip(self._joint_distributions(env), self._joint_charge_weights(env))):
                 gz[s, lo:lo + F.shape[0]] = (w["heating"] * F).sum(axis=1)
@@ -4894,7 +4897,7 @@ class Population:
             gamma = gz.sum(axis=1)
             return gamma, gz, np.divide(gamma, absorbed, out=np.zeros_like(gamma), where=absorbed > 0)
         G, A = self._pe_stack(field_shape(env))
-        f = self.charge_matrix(env)
+        f = self.charge_matrix(env) if f is None else f
         gz = env.g0 * f * G * chemistry.EV_ERG
         gamma = gz.sum(axis=1)
         absorbed = env.g0 * (f * A).sum(axis=1) * chemistry.EV_ERG
@@ -4920,10 +4923,11 @@ class Population:
             self._capture[key] = E
         return self._capture[key]
 
-    def recombination_cooling(self, env):
+    def recombination_cooling(self, env, f=None):
         """Gas cooling by electron capture at ``env``: (Lambda[s] [erg s^-1 per molecule], Lambda_z[s, slot]).
 
-        Lambda_z = n_e f(z) alpha(z) <E>(z): the capture rate of ``charge_matrix`` (BT94/DS87 capture, the
+        Lambda_z = n_e f(z) alpha(z) <E>(z): the capture rate at the charge fractions ``f`` [s, slot] (by default
+        ``charge_matrix``'s; ``gas_rates`` passes its f_mix, clean-up topic 5a D1b; BT94/DS87 capture, the
         statistical sticking on neutrals, ``Params.capture_model``) times the kinetic energy each captured electron
         takes, ``_capture_energy`` (~kT on cations, 1.5-2 kT on neutrals). For neutrals the DS87 flux-weighted
         energy is used for the stuck electrons as well (their energy-dependent sticking is not followed). With
@@ -4931,11 +4935,13 @@ class Population:
         (the neutral's attachment per N_H).
         """
         if self._joint_on():
+            if f is not None:
+                raise ValueError("recombination_cooling takes no charge fractions with hydrogen_chain='joint'")
             lz = np.zeros((len(self.library), len(self.zs)))
             for s, ((lo, F, *_), w) in enumerate(zip(self._joint_distributions(env), self._joint_charge_weights(env))):
                 lz[s, lo:lo + F.shape[0]] = (w["cooling"] * F).sum(axis=1)
             return lz.sum(axis=1), lz
-        f = self.charge_matrix(env)
+        f = self.charge_matrix(env) if f is None else f
         lz = env.n_e * f * self._capture_rates(env.temperature_k) * self._capture_energy(env.temperature_k) * chemistry.EV_ERG
         return lz.sum(axis=1), lz
 
@@ -4969,8 +4975,8 @@ class Population:
           ``f_deh``: the dehydrogenated molecules' (``_charge_deh``), ``f_mix``: the two weighted by the chain,
           f(N_H0) f + (1 - f(N_H0)) f_deh, on which every charge term above is evaluated (each solve closes its own
           electron budget, so the mixture does; the dehydrogenated anions' associative detachment frees its electron
-          in electron_source). ``gamma_pe`` and ``lambda_rec`` stay on ``f`` (clean-up topic 5a, D1: an approximation
-          where f_deh differs, the anion share below N_H0 only).
+          in electron_source), ``gamma_pe`` and ``lambda_rec`` included (clean-up topic 5a, D1b: until then they stayed
+          on f; the change is <= 4 % for C24H12 near its transition and <= 1e-4 for C54H18 and larger).
 
         - ``h2_source`` [s^-1]: the H2 the chain releases, sum_s x_s "h2" of ``hydrogenation_summary`` (photolytic H2
           only, a lower limit: no Eley-Rideal, no isomer-mediated H2); ``h_sink`` [s^-1]: the H atoms it takes less the
@@ -5021,8 +5027,8 @@ class Population:
             cat = np.array([sum(f[s, z - self.zmin] * ion_up_rate(m, z, unit, self.p) for z in m.charges if z >= 1)
                             for s, m in enumerate(self.library)])
             alpha_mn[ion], alpha_ct[ion], alpha_cat[ion] = float(x @ mn), float(x @ ct), float(x @ cat)
-        gamma = self.photoelectric_heating(env)[0]
-        lam = self.recombination_cooling(env)[0]
+        gamma = self.photoelectric_heating(env, f)[0]
+        lam = self.recombination_cooling(env, f)[0]
         protons = (f * self._proton_down(env, f_int)).sum(axis=1) if self.p.fission else np.zeros(len(self.library))
         # the steps past the top: the H-bearing share of an emission-limited top's lands on it (``_routed``), freeing its
         # electrons and emitting its charges past the top as protons; the rest leave the chain (chain_overflow)
