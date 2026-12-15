@@ -17,13 +17,17 @@ implied at sigma = N_H (the reactant's H count) and at sigma = 1, and the share 
 dS builder against West's TS) carry. No code changes follow from it: if the first-H sigma = N_H is not West's
 convention, that is a question for the user.
 
-Measured 2026-12-14 (vibrations only; the rotor variants worsen every clean fit, so the ESI's k(E) are vibrational):
+Measured 2026-12-14 (vibrations only). That the ESI's k(E) are vibrational rests mainly on R20's exact integer sigma
+12.00 at rms 0.000: a 2D rotor also fits R20 (sigma 12.17, rms 0.001), and the rotors worsen the other clean fits only
+slightly. Per reaction:
 the ESI k(E) of R1, R4, R5, R7, R16, R25 fit sigma 1, R10 sigma 5, R18 sigma 2, R24 (first H, N_H 14) sigma 2 and R20
 (coronene+, first H) sigma 12 = N_H, all with rms ~0. R8, R11, R14, R15, R17, R19 fit no constant sigma (rms 0.16-0.5);
 R12, R21, R22, R23 give sigma ~0 (a mismatched TS column, presumably). So sigma = N_H holds for coronene+, where the 12 H
 are equivalent; elsewhere the ESI's sigma is per site, and the second H is not always 1. Coronene+'s E(k = 1e4): ESI
-13.275 eV, code 13.653 eV; of the +0.378 eV gap the TS builder carries -0.010, PAHdb modes +0.104 and the ESI's own E0
-(4.339 eV implied, Table 1 4.41) +0.284: the factor 1.65 is an E0 offset, not a degeneracy.
+13.275 eV, code 13.653 eV; of the +0.378 eV gap the ESI's own E0 (4.339 eV implied, Table 1 4.41) carries +0.284 eV
+(~75 %), PAHdb's modes against West's +0.104 and the TS builder -0.010: the factor 1.65 is an E0 offset, not a
+degeneracy. The per-reaction sigma and E0 above are the output's "Summary" lines (for the docs; per-site sigma is a later
+study, UNRESOLVED).
 
 Run (needs the west2018-esi dataset: ``calima-fetch-data import west2018-esi ...``); ~10 min (the grid search).
 """
@@ -175,6 +179,11 @@ def main():
     v = rows[20][2]
     print(f"  the ESI's own k(E) imply E0 {v[0]:.3f} eV and sigma {v[1]:.2f} (Table 1: {e0} eV); at sigma 12, "
           f"E0 {rows[20][5][0]:.3f} eV")
+    print(f"  of the gap, the ESI's own E0 carries {b - a:+.3f} eV ({(b - a) / (d - a):.0%}) and PAHdb's modes against West's "
+          f"{d - cc:+.3f} eV: an E0 offset, not a degeneracy")
+    r2 = rows[20][3]
+    print(f"  vibrations only rests mainly on R20's integer sigma {v[1]:.2f} (rms {v[2]:.3f}); a 2D rotor fits it too "
+          f"(sigma {r2[1]:.2f}, rms {r2[2]:.3f})")
 
 
 if __name__ == "__main__":
