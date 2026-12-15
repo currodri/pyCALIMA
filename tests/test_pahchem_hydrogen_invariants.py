@@ -127,7 +127,28 @@ def test_photon_and_deposit_sources_sum_to_the_chain_rates(chains, cell):
     chain's rates, to 1e-10 of the largest; N_H0's on the intact charge fractions, the others on the dehydrogenated
     ones (``_charge_deh``, D1)."""
     pop, _, caps = chains[cell]
-    env = CELLS[cell]
+    for s, (_, _, lh, lh2, _, per_mol, per_h) in enumerate(caps):
+        assert per_mol == 0.0 and per_h == 0.0                    # no routed top, no hot gas in these cells
+    _check_sources(pop, CELLS[cell], caps, cell)
+
+
+#: review R5: hot gas (``Params.hot_gas``, thermal ions' H knock-outs, per_h ~2.6e-13 s^-1 per H atom) with atomic H and
+#: anions: T 3e4 K, G0 0.01, n_H 1e4, n_e = n(H+) 0.1, where f and f_deh differ by up to 0.89 (the largest split of a
+#: scan over T 3e4-3e5 K, G0 0.01-1, n_H 1e2-1e4)
+HOT = Environment("hot", 1e-2, 1e4, 0.1, 3e4, None, ions=(("H+", 0.1),))
+
+
+def test_photon_and_deposit_sources_sum_to_the_chain_rates_in_hot_gas_with_anions(monkeypatch):
+    """Review R5: ``test_photon_and_deposit_sources_sum_to_the_chain_rates`` where per_h > 0 and f, f_deh split (``HOT``):
+    the intact molecule's per_h difference folded into lh[:, 0] is N_H0 (per_h(f) - per_h(f_deh))."""
+    pop = _pop(Params(hot_gas=True))
+    _, caps = _captured(pop, HOT, monkeypatch)
+    assert np.abs(pop.charge_matrix(HOT) - pop._charge_deh(HOT)).max() > 0.5
+    assert all(c[6] > 0.0 for c in caps)
+    _check_sources(pop, HOT, caps, "hot")
+
+
+def _check_sources(pop, env, caps, cell):
     shape = P.field_shape(env)
     tab_h, tab_h2, _, tab_hp = pop._ladders(shape)
     src = {}
@@ -142,10 +163,14 @@ def test_photon_and_deposit_sources_sum_to_the_chain_rates(chains, cell):
             assert np.allclose(summed, total[c], rtol=1e-10, atol=1e-10 * max(np.abs(total[c]).max(), 1e-300))
             assert np.allclose(total[c].sum(axis=1), plain[c], rtol=1e-10, atol=1e-300)
         src[which] = (ph + plain[0] + plain[3], ph2 + plain[1])
-    for s, (_, _, lh, lh2, _, per_mol, per_h) in enumerate(caps):
-        assert per_mol == 0.0 and per_h == 0.0                    # no routed top, no hot gas in these cells
-        for got, (a, b) in ((lh, (src["int"][0][s], src["deh"][0][s])), (lh2, (src["int"][1][s], src["deh"][1][s]))):
-            want = np.concatenate([a[:1], b[1:]])
+    hot = pop._hot_rates(env)
+    ko = {w: ((f * hot["knockout_h"]).sum(axis=1) if hot is not None else np.zeros(len(pop.library)))
+          for w, f in (("int", pop.charge_matrix(env)), ("deh", pop._charge_deh(env)))}
+    for s, (nh0, _, lh, lh2, _, per_mol, per_h) in enumerate(caps):
+        fold = nh0 * (ko["int"][s] - ko["deh"][s])                 # the intact molecule's per_h difference
+        for got, (a, b), extra in ((lh, (src["int"][0][s], src["deh"][0][s]), fold),
+                                   (lh2, (src["int"][1][s], src["deh"][1][s]), 0.0)):
+            want = np.concatenate([a[:1] + extra, b[1:]])
             assert np.allclose(want, got, rtol=1e-10, atol=1e-10 * max(np.abs(got).max(), 1e-300)), (cell, s)
 
 
