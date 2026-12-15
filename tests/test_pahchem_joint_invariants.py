@@ -199,7 +199,7 @@ def test_joint_superh_matches_baseline_by_process(cell):
     first four steps as Andrews' (``superh_cation_kept = "andrews16"``)."""
     from pycalima.pahchem.baseline import BaselineModel
 
-    p = replace(Params(), hydrogen_chain="joint")
+    p = replace(Params(), hydrogen_chain="joint", superh_cation_kept="andrews16")
     pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS, params=p)
     mol = pop.library[0]
     env = CELLS[cell]
@@ -215,3 +215,149 @@ def test_joint_superh_matches_baseline_by_process(cell):
             rb = sum((q.rate[ib] for q in nb.processes if q.name in bn), np.zeros(len(nb.nh_values)))[cols]
             rj = sum((q.rate[ij] for q in nj.processes if q.name in jn), np.zeros(len(nj.nh_values)))[cols]
             assert np.allclose(rj, rb, rtol=1e-12, atol=0.0), (z, key)
+
+
+# -- super-H chemistry options (clean-up topic 5b, C2-C4; the user's D2-D4) ----------------------------------------------
+def test_superh_loss_takes_andrews_entropy_and_perturbations_bracket_it():
+    """D2: dS of the extra H's loss is Andrews+16 Table 2's 55.6 J/K/mol (Ling+95's odd H) in both models; the
+    PERTURBATIONS bracket it with the value before (12, ad hoc) and Boschman+15's 20.9, changing nothing else."""
+    from pycalima.pahchem.baseline import PERTURBATIONS
+
+    assert Params().h_superh_ds == 55.6 and Params().h_superh_e0 == (1.40, 1.55)
+    lo, hi = PERTURBATIONS["superH dS 55.6 -> 12 / 20.9"]
+    assert lo == {"h_superh_ds": 12.0} and hi == {"h_superh_ds": 20.9}
+
+
+def test_cation_kept_barriers_follow_the_option():
+    """D3: the cation's first four extra H take ``superh_cation_kept``'s barriers on steps j = 1 and 3 (after an odd
+    parent's shift), in both super-H chemistries: Boschman+12's measured 72 / 43 meV by default, Boschman+15's 28 / 46,
+    or Andrews' none; the neutral's barriers, the deep steps (j >= 4) and the anions (unless they take the cation's
+    pattern) do not move. Unknown values are refused."""
+    for chem in ({}, {"superh_chemistry": "deep", "superh_levels": 24}):
+        ref = Params(hydrogen_chain="joint", superh_cation_kept="andrews16", **chem)
+        for name, want in (("boschman12", {1: 0.072, 3: 0.043}), ("boschman15", {1: 0.028, 3: 0.046}),
+                           ("andrews16", {})):
+            q = replace(ref, superh_cation_kept=name)
+            for odd in (False, True):
+                for j in range(20):
+                    b = lambda pp, z: P.superh_addition_barrier(j, z, pp, odd)        # noqa: E731
+                    jj = j + int(odd)
+                    assert b(q, 1) == (want.get(jj, 0.0) if jj < 4 else b(ref, 1))
+                    assert b(q, 0) == b(ref, 0) and b(q, -1) == b(ref, -1)
+                    assert b(replace(q, superh_anion_barriers="cation"), -1) == b(q, 1)
+    assert Params().superh_cation_kept == "boschman12"
+    with pytest.raises(ValueError, match="superh_cation_kept"):
+        P.superh_addition_barrier(1, 1, Params(hydrogen_chain="joint", superh_cation_kept="cazaux16"))
+
+
+def test_superh_disk_key_ignores_the_addition_options():
+    """G-cache: the super-H loss tables on disk are keyed by ``superh_loss_table``'s inputs alone, so the anion rule, the
+    cation barriers and the Eley-Rideal normalisation (which enter the network, not the tables) leave the key alone,
+    while dS (D2) moves it."""
+    mol = P.calibrate_thresholds(_raw(("C54H18 (37)",)))[0]
+    shape = ("draine",)
+    key = lambda q: P._superh_key(P._superh_inputs(mol, 1, shape, 100.0, 21.5 * P.dos.CM_PER_EV, q))   # noqa: E731
+    base = Params(hydrogen_chain="joint")
+    for over in ({"superh_cation_kept": "andrews16"}, {"superh_cation_kept": "boschman15"},
+                 {"anion_h_addition": "as_neutral"}, {"anion_h_addition": "scaled"},
+                 {"eley_rideal_norm": "aliphatic_site"}):
+        assert key(replace(base, **over)) == key(base), over
+    assert key(replace(base, h_superh_ds=12.0)) != key(base)
+
+
+def test_er_normalisation_scales_with_the_site_count():
+    """D4: with ``eley_rideal_norm = "aliphatic_site"`` the abstraction of N_H0 + j runs 2j times the once-per-molecule
+    rate (Mennella+12's per-site cross section), the rest of the network unchanged, and the H budget still closes with
+    Eley-Rideal counted once per H2; "deep" refuses it (it takes j sites)."""
+    env = CELLS["dense (topic 4)"]
+    one = _pop(replace(Params(), hydrogen_chain="joint")).joint_networks(env)
+    site = _pop(replace(Params(), hydrogen_chain="joint", eley_rideal_norm="aliphatic_site")).joint_networks(env)
+    for mol, n1, n2 in zip(_raw(), one, site):
+        extra = np.maximum(np.arange(len(n1.nh_values)) - mol.nh, 0)
+        er1, er2 = _process(n1, "Eley-Rideal abstraction"), _process(n2, "Eley-Rideal abstraction")
+        assert np.any(er1 > 0.0)
+        assert np.allclose(er2, er1 * 2 * extra[None, :], rtol=1e-14, atol=0.0)
+        for p, q in zip(n1.processes, n2.processes):
+            if p.name != "Eley-Rideal abstraction":
+                assert np.array_equal(p.rate, q.rate), p.name
+        F = n2.steady_state_closed()
+        b = h_budget(n2, F)
+        assert b["atoms"] + b["protons"] + 2.0 * b["h2"] + b["er"] == pytest.approx(b["uptake"], rel=1e-12)
+    with pytest.raises(ValueError, match="eley_rideal_norm"):
+        P.Population(_raw(), WINDOWS, params=replace(Params(), hydrogen_chain="joint", superh_chemistry="deep",
+                                                      superh_levels=8, eley_rideal_norm="aliphatic_site"))
+
+
+def test_loss_rates_hp_equals_the_networks_proton_flux_joint():
+    """C5: in the joint chain ``loss_rates``' "Hp" is the network's own proton flux ("proton loss" and the deposits'
+    "a proton lost" over the steady state), so super-hydrogenated states take none of the parent's proton table and the
+    states below N_H0 - 3 keep theirs; coronene in an EUV field to 100 eV at 1e4 K (fission on, the default)."""
+    env = Environment("euv", 1e3, 1e2, 1.0, 1e4, 15000, field_e_max_ev=100.0)
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=replace(Params(), hydrogen_chain="joint"))
+    net, = pop.joint_networks(env)
+    F = net.steady_state_closed()
+    flux = sum(float((F * q.rate).sum()) for q in net.processes
+               if q.name == "proton loss" or q.name.endswith("a proton lost"))
+    assert flux > 0.0
+    assert pop.loss_rates(env)["Hp"][0] == pytest.approx(flux, rel=1e-12)
+
+
+@pytest.mark.parametrize("chain", list(CHAINS))
+def test_joint_h_uptake_equals_observables(chain):
+    """E1: ``hydrogenation_summary`` in the joint chain gives "h_uptake" (NaN before) equal to the observables' weights,
+    "er" the Eley-Rideal H2 (with the photolytic H2 it makes up "h2") and "h_sink" = h_uptake + er - the H atoms
+    released (G-H); the charge-averaged chain has "er" 0 and the same h_sink as ``gas_rates``."""
+    env = CELLS["translucent"]
+    pop = _pop(replace(Params(), **CHAINS[chain]))
+    sm, o = pop.hydrogenation_summary(env), ho.steady_observables(pop, env)
+    assert np.all(sm["h_uptake"] > 0.0) and np.all(sm["er"] > 0.0)
+    assert sm["h_uptake"] == pytest.approx(o["h_uptake"], rel=1e-12)
+    for s, net in enumerate(pop.joint_networks(env)):
+        b = h_budget(net, net.steady_state_closed())
+        assert sm["er"][s] == pytest.approx(b["er"], rel=1e-12)
+        assert sm["h2"][s] == pytest.approx(b["h2"] + b["er"], rel=1e-12)
+        assert sm["h_sink"][s] == pytest.approx(b["uptake"] + b["er"] - b["atoms"], rel=1e-12)
+    ca = _pop(Params())
+    sc = ca.hydrogenation_summary(env)
+    x = np.full(len(ca.library), 1e-7)
+    assert np.all(sc["er"] == 0.0)
+    assert float(x @ sc["h_sink"]) == pytest.approx(ca.gas_rates(env, x)["h_sink"], rel=1e-12)
+
+
+def test_joint_build_memo_is_bitwise():
+    """F-3: ``_joint_build`` is memoised per environment; the memo is bitwise a fresh build for its three consumers
+    (``joint_networks``, ``_joint_distributions``, ``_joint_weights``), and ``joint_networks`` hands out copies, so a
+    caller that scales a rate (the GSD closure does) leaves the next call alone."""
+    env = CELLS["NGC7023 PDR"]
+    pop = P.Population(_raw(), WINDOWS, params=replace(Params(), hydrogen_chain="joint"))
+    fresh = P.Population(_raw(), WINDOWS, params=replace(Params(), hydrogen_chain="joint"))
+    nets = pop.joint_networks(env)
+    for p in nets[0].processes:
+        p.rate = 3.0 * p.rate
+    again = pop.joint_networks(env)
+    assert pop._joint_build(env) is pop._joint_build(env)
+    built = fresh._joint_build_new(env)
+    for n1, (_, n2, d2, *_) in zip(again, built):
+        assert [p.name for p in n1.processes] == [p.name for p in n2.processes]
+        for p, q in zip(n1.processes, n2.processes):
+            assert np.array_equal(p.rate, q.rate), p.name
+    for (lo, F, h2, d), (lo2, F2, h22, d2) in zip(pop._joint_distributions(env), fresh._joint_distributions(env)):
+        assert lo == lo2 and np.array_equal(F, F2) and h2 == h22 and np.array_equal(d, d2)
+    for w1, w2 in zip(pop._joint_weights(env), fresh._joint_weights(env)):
+        assert set(w1) == set(w2) and all(np.array_equal(w1[k], w2[k]) for k in w1)
+
+
+def test_population_warns_on_aliphatic_records():
+    """G1 (the user's D8): a PAHdb record with aliphatic H (``library_v400(include_superh=True)``) makes Population warn
+    that its CH2 H take the aromatic loss energetics (U35); a pure aromatic library does not, and nothing else moves."""
+    import warnings
+
+    import v400_records
+
+    wide = P.library_v400(v400_records.records(), include_superh=True)
+    aliph = next(m for m in wide if m.edges.get("aliphatic", 0) > 0 and m.nc == 54)
+    with pytest.warns(UserWarning, match="aliphatic H"):
+        P.Population([aliph] + _raw(("C54H18 (37)",)), WINDOWS)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        P.Population(_raw(), WINDOWS)

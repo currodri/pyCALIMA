@@ -26,9 +26,10 @@ the molecules' abundances are fitted. In outline:
   - BT94 electron capture, with the cation sticking of ``Params.capture_model``
     (``lab_cold`` by default) and the statistical s_e of ``attachment`` for
     neutrals;
-  - associative detachment of anions with H only with ``Params.associative_detachment = "all"``
-    (``anion_associative_detachment``: measured on dehydrogenated anions, and the chain holds N_H0); by default
-    the dehydrogenated molecules' charge fractions have it (``_charge_deh``, Hydrogenation below).
+  - associative detachment of anions with H: in the intact molecule's chain only with
+    ``Params.associative_detachment = "all"`` (``anion_associative_detachment``: measured on dehydrogenated anions,
+    and the chain holds N_H0); the dehydrogenated molecules' charge fractions have it under both values (``_charge_deh``,
+    Hydrogenation below), as the joint chain's dehydrogenated anions do.
 
   The chain runs to the cold Coulomb limit floor(0.2 N_C) (``extend_ladder``,
   ``Params.charge_ladder``). The states above the highest computed charge are
@@ -80,16 +81,32 @@ the molecules' abundances are fitted. In outline:
   molecule, N_H = 0 ... N_H0 + ``superh_levels``, solved for its steady state
   (``network.gth_banded``), as Montillaud+13, Boschman+15 and Andrews+16 do;
   no published model averages over charge. It adds the super-hydrogenated
-  states with BaselineModel's (Andrews+16) chemistry, every threshold of
-  each N_H shifted by the Delta-SCF ladders' size laws
-  (``threshold_shifts.law_shift``; the EA in detachment and attachment
-  alike; ``Params.threshold_shifts``), associative
-  detachment of dehydrogenated anions, and Eley-Rideal H2. Valid for PDR and
-  diffuse gas. In UV-shielded gas H addition outruns the photo-loss of the
-  extra H and the molecules climb to the ladder's top ("at_cap" of
-  ``hydrogenation_summary``), whose chemistry past +4 the literature
-  contradicts (alternating barriers, closed-shell cation barriers, abstraction
-  per CH2 site, skeleton loss from ~+6): not modelled yet.
+  states with BaselineModel's (Andrews+16) chemistry (``Params.superh_chemistry``
+  "andrews16"; "deep" continues it past +4 with Boschman+15's alternating
+  barriers, Cazaux+16's closed-shell cation steps, abstraction per extra H and
+  multi-H photo-loss, to +24), Eley-Rideal H2, and associative detachment as
+  the anions' only H uptake below N_H0 (above it ``Params.anion_h_addition``,
+  none by default; clean-up topic 5b, D1). With no super-hydrogenated states,
+  unshifted thresholds and that anion rule it is the charge-averaged chain to
+  ~2e-4 in f(N_H0) (gate G-AD).
+
+  Thresholds by N_H (``Params.threshold_shifts``, "dft_ladder" by default since
+  2026-11-10; the user's D5 of 2026-12-15): the joint chain shifts every
+  threshold of each N_H by the Delta-SCF ladders' size laws
+  (``threshold_shifts.law_shift``), the super-hydrogenated states' and the EA
+  (in detachment and attachment) included. The charge-averaged chain and its
+  dehydrogenated charge solve keep the intact thresholds at every N_H, so the
+  gap between the two chains at ``superh_levels = 0`` IS the threshold effect:
+  up to 0.16 in f(N_H0) (C54H18 at Draine G0 2e3, 0.54 -> 0.66) and 1.4 in
+  <N_H> (U33, topic 9). Sebree+10's 1-hydronaphthyl IP (1.5 eV below
+  naphthalene's) supports the ladder for super-H states; "andrews16" (+0.1 eV
+  per missing H on the IPs only) is Malloci+08's coronene-only number.
+
+  Valid for PDR and diffuse gas. In UV-shielded gas H addition can outrun the
+  photo-loss of the extra H and the molecules climb to the ladder's top
+  ("at_cap" of ``hydrogenation_summary``: where it holds more than a few per
+  cent the cap, not the chemistry, sets the super-hydrogenation; report it with
+  every super-H quantity). The deep chain still binds there at 24 levels.
 - **Emission** (``Population.band_fluxes``). The exact microcanonical cascade
   of each charge state for one absorbed photon (``emission.cascade_photons``),
   folded with that state's heating spectrum. Recurrent fluorescence (RF):
@@ -148,6 +165,7 @@ the molecules' abundances are fitted. In outline:
 
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 import logging
@@ -459,6 +477,10 @@ def library_v400(records=None, min_nc=21, max_nc=384, include_superh=False, cach
       tagged CH2/CH3: the tags miss the extra H of seven C96H25 isomers
       (UIDs 684-690). ``edges`` then also holds "aliphatic", the number of
       those H (vinyl H included), and "ch3", PAHdb's count of H in CH3 groups.
+      ``Population`` treats them as any record (it warns, ``ALIPHATIC_RECORD_WARNING``): their CH2 H take the
+      aromatic h_even / h_odd loss (4.41 / 3.16 eV), not the super-H E0, and the joint chain stacks its extra H on
+      top of the record's N_H (C54H18 (828), 2 aliphatic H, at NGC 7023: f(N_H0) 1.000 charge-averaged, while its
+      parent sheds them, super-H 0.124; clean-up topic 5b, G1; the physics is topic 8's, U35).
     - **Dropped.** Molecules whose thresholds do not rise with charge (three in
       v4.00: C127H31 and C277H45 with IP2 < IP1, C212H44 with EA > IP), and the
       1522 skeletons with a neutral and a dication but no cation, which the
@@ -2562,8 +2584,14 @@ SUPERH_VERSION = 5
 BOSCHMAN15_BARRIERS_EV = {0: 0.028, 2: 0.046, 4: 0.064, 6: 0.035, 8: 0.030, 10: 0.052, 12: 0.033, 14: 0.033, 16: 0.039,
                           18: 0.034, 20: 0.049, 22: 0.049}
 #: Cazaux+16 (Sci. Rep. 6, 19835, p. 4) MPW1K barriers [eV] of coronene's cation on its closed-shell (magic-number) steps
-#: +5 -> +6, +11 -> +12, +17 -> +18, 2-8x Boschman+15's there (``Params.superh_magic_barriers``)
+#: +5 -> +6, +11 -> +12, +17 -> +18, 2-8x Boschman+15's there (``Params.superh_magic_barriers``). Their zero-point
+#: convention is unclear (Table 1 has 0.01 against a parenthesised 0.06), so these may be ~0.05 eV low
 CAZAUX16_MAGIC_EV = {5: 0.11, 11: 0.17, 17: 0.32}
+#: ``Params.superh_cation_kept``: the cation's barriers [eV] on its first four extra H, step j (after an odd parent's
+#: shift) -> j + 1, the others none. "boschman12": Boschman+12 (ApJ 761, L33), coronene+ in an ion trap, 72 +- 6 meV on
+#: the second extra H and 40-43 (+- 8) meV on the fourth, the text after their eq. 6 (measured); "boschman15": Boschman+15
+#: Table A.1 one step on (the cations' pattern, "Boschman in prep."); "andrews16": none (Andrews+16's flat rate)
+SUPERH_CATION_KEPT_EV = {"boschman12": {1: 0.072, 3: 0.043}, "boschman15": {1: 0.028, 3: 0.046}, "andrews16": {}}
 #: the steps N_H0 + j -> N_H0 + j + 1 with j below this that "deep" keeps as BaselineModel has them (the user's choice
 #: of 2026-11-15): 0.06 / 0.035 eV on the neutral's first and third, none on the cation's
 SUPERH_KEPT_STEPS = 4
@@ -2572,7 +2600,8 @@ SUPERH_DEEP_MAX = 24
 #: Murga+22 (arXiv 2111.05583) Table 3: E0 = a + b x [eV] of the C2H2 loss of a super-hydrogenated state, x = N_H / N_H0,
 #: for Z < 0, Z = 0, Z > 0, with dS 10.0 cal K^-1 mol^-1. Fitted to Rapacioli+18's fragmentation of hydrogenated coronene:
 #: "a parameter describing the yield of destruction rather than the activation energy". Their ladder's top bin is
-#: centred on x = 1.74, which holds E0 above it (``Params.superh_carbon_loss = "murga22"``, a labelled bracket)
+#: centred on x = 1.74, which holds E0 above it (``Params.superh_carbon_loss = "murga22"``, a labelled bracket;
+#: MURGA22_X_TOP is our choice: Murga+22 fit to x = 2)
 MURGA22_C2H2_E0 = {-1: (7.3, -2.7), 0: (7.5, -2.9), 1: (7.2, -2.6)}
 MURGA22_C2H2_DS = 10.0 * 4.184
 MURGA22_X_TOP = 1.74
@@ -2580,9 +2609,12 @@ MURGA22_X_TOP = 1.74
 
 def _check_superh(params):
     for name, ok in (("superh_chemistry", ("andrews16", "deep")), ("superh_magic_barriers", ("cazaux16", "boschman15")),
-                     ("superh_carbon_loss", ("none", "murga22")), ("superh_anion_barriers", ("neutral", "cation"))):
+                     ("superh_carbon_loss", ("none", "murga22")), ("superh_anion_barriers", ("neutral", "cation")),
+                     ("superh_cation_kept", tuple(SUPERH_CATION_KEPT_EV)), ("eley_rideal_norm", ("molecule", "aliphatic_site"))):
         if getattr(params, name) not in ok:
             raise ValueError(f"{name} must be one of {ok}, not {getattr(params, name)!r}")
+    if params.superh_chemistry == "deep" and params.eley_rideal_norm != "molecule":
+        raise ValueError('superh_chemistry "deep" takes Eley-Rideal per extra H; eley_rideal_norm sets "andrews16" only')
     if params.superh_chemistry == "deep" and int(params.superh_levels) > SUPERH_DEEP_MAX:
         raise ValueError(f'superh_chemistry "deep" holds at most {SUPERH_DEEP_MAX} extra H (Boschman+15), '
                          f"not superh_levels = {params.superh_levels}")
@@ -2596,8 +2628,9 @@ def superh_e0(params, z):
 def superh_addition_barrier(j, z, params, parent_odd=False):
     """The barrier [eV] of the H addition N_H0 + j -> N_H0 + j + 1 at charge z (anions as neutrals, or as cations with
     ``Params.superh_anion_barriers = "cation"``), by
-    ``Params.superh_chemistry``: "andrews16", BaselineModel's (0.06 / 0.035 eV on the neutral's first and third extra H,
-    none on the cation's); "deep", those below SUPERH_KEPT_STEPS and above them Boschman+15's alternation
+    ``Params.superh_chemistry``: "andrews16", BaselineModel's on the neutral (0.06 / 0.035 eV on its first and third
+    extra H), the cation's ``Params.superh_cation_kept`` (SUPERH_CATION_KEPT_EV; BaselineModel's none with "andrews16");
+    "deep", those below SUPERH_KEPT_STEPS and above them Boschman+15's alternation
     (BOSCHMAN15_BARRIERS_EV), the cation's magic-number steps at ``Params.superh_magic_barriers``' ("cazaux16":
     CAZAUX16_MAGIC_EV; "boschman15": the table's). The pattern follows the electron count: an odd-N_H0 parent
     (``parent_odd``, a pi radical) is one step along it, so its first extra H closes the shell without a barrier
@@ -2607,7 +2640,7 @@ def superh_addition_barrier(j, z, params, parent_odd=False):
     if z < 0 and params.superh_anion_barriers == "cation":
         z = 1
     if params.superh_chemistry == "andrews16" or j < SUPERH_KEPT_STEPS:
-        return 0.0 if z > 0 else {0: 0.06, 2: 0.035}.get(j, 0.0)
+        return SUPERH_CATION_KEPT_EV[params.superh_cation_kept].get(j, 0.0) if z > 0 else {0: 0.06, 2: 0.035}.get(j, 0.0)
     if z > 0:
         if params.superh_magic_barriers == "cazaux16" and j in CAZAUX16_MAGIC_EV:
             return CAZAUX16_MAGIC_EV[j]
@@ -3392,6 +3425,10 @@ def _build_shares(inp):
 
 
 _NO_RF_WARNED = []
+#: ``Population``'s warning for PAHdb records with aliphatic (super-hydrogenating) H (``library_v400(include_superh=True)``)
+ALIPHATIC_RECORD_WARNING = ("{n} library molecule(s) with aliphatic H (e.g. {name}): their CH2 H take the aromatic "
+                            "h_even/h_odd loss (4.41/3.16 eV), not the super-H E0; in the joint chain extra H are "
+                            "stacked on top (clean-up topic 5b, G1; U35)")
 
 
 def _warn_no_rf():
@@ -3433,12 +3470,20 @@ class Population:
             raise ValueError(f"loss_products must be 'cold' or 'sequential', not {params.loss_products!r}")
         _seq_ker(params.loss_ker)
         if params.loss_products == "sequential" and params.hydrogen_chain == "joint":
-            raise NotImplementedError("loss_products='sequential' takes the charge-averaged chain (clean-up topic 5a, F1); "
-                                      "the joint chain's loss events are single steps")
+            raise NotImplementedError("loss_products='sequential' takes the charge-averaged chain (clean-up topic 5a, F1): "
+                                      "the joint chain's loss events are single steps; its -n jumps and the default "
+                                      "flip wait for clean-up topic 8 (U27)")
         if params.anion_h_addition not in ("none", "as_neutral", "scaled"):
             raise ValueError(f"anion_h_addition must be 'none', 'as_neutral' or 'scaled', not {params.anion_h_addition!r}")
         if not (isinstance(params.superh_levels, int) and params.superh_levels >= 0):
             raise ValueError(f"superh_levels must be an integer >= 0, not {params.superh_levels!r}")
+        if params.hydrogen_chain == "joint":
+            _check_superh(params)
+        aliphatic = [m for m in given if m.edges.get("aliphatic", 0) > 0]
+        if aliphatic:
+            import warnings
+
+            warnings.warn(ALIPHATIC_RECORD_WARNING.format(n=len(aliphatic), name=aliphatic[0].name), stacklevel=2)
         if (params.recurrent_fluorescence and params.rf_levels not in ("malloci07", "none")
                 and not any(rf_levels(m, z, params) for m in given for z in m.charges)):
             _warn_no_rf()
@@ -3485,6 +3530,7 @@ class Population:
         self._resp = {}                  # (id(mol), z) -> ``_response``
         self._joints = {}                # environment -> ``_joint_distributions``, the last CHAIN_MEMO of them
         self._joint_wts = {}             # (environment, bare) -> ``_joint_weights``, the last FLOW_MEMO of them
+        self._joint_builds = {}          # environment -> ``_joint_build``, the last FLOW_MEMO of them
 
     def _own(self, mol):
         """The population's copy of ``mol`` (its ladder extended, ``extend_ladder``), or ``mol`` if not in it."""
@@ -5045,12 +5091,14 @@ class Population:
 
         Not with ``Params.hydrogen_chain = "joint"`` (raises): its photo rates and captures would be the intact N_H0
         state's while f is the joint marginal, which breaks the electron budget (6 % of the capture flux in the V14
-        diffuse cell; with ``Params.fission`` it raised inside ``_proton_down``). The joint per-(Z, N_H) rates are
-        clean-up topic 5's.
+        diffuse cell; with ``Params.fission`` it raised inside ``_proton_down``). A joint version (the network's dZ
+        fluxes, Eley-Rideal H2, the H sink) has no consumer: RAMSES solves the charge-averaged chain per cell since
+        2026-11-24 and GSD is paused (the user's D10 of 2026-12-15; UNRESOLVED C16, topic 9).
         """
         if self._joint_on():
             raise NotImplementedError("gas_rates with hydrogen_chain='joint': its rates are the intact chain's, not the "
-                                      "joint (Z, N_H) chain's (clean-up topic 5)")
+                                      "joint (Z, N_H) chain's; a joint version has no consumer yet (UNRESOLVED C16, "
+                                      "clean-up topic 9)")
         x = np.asarray(abundance, dtype=float)
         f_int = self.charge_matrix(env)
         f_deh = self._charge_deh(env)
@@ -5362,7 +5410,9 @@ class Population:
         return np.where((table[..., i - 1] == 0.0) & (table[..., i] == 0.0), 0.0, out)
 
     def intact_fractions(self, env):
-        """f(N_H0) of every molecule at ``env`` (module docstring, Hydrogenation)."""
+        """f(N_H0) of every molecule at ``env`` (module docstring, Hydrogenation). With ``Params.hydrogen_chain = "joint"``
+        the share at N_H0 alone: the super-hydrogenated states are not in it, while ``hydrogenation_fractions`` folds
+        them into k = 0 (they emit as the parent)."""
         return np.array([p[mol.nh] for p, mol in zip(self._chain_distributions(env), self.library)])
 
     def _addition_rates(self, env, anions=True):
@@ -5740,6 +5790,15 @@ class Population:
         return self._arrays[key]
 
     def _joint_build(self, env):
+        """``_joint_build_new`` at ``env``, the last FLOW_MEMO environments kept (clean-up topic 5b, F-3: one table node
+        or GSD kernel asked for it three times, 93 % of its cost). Read-only: ``joint_networks`` hands out copies."""
+        if env not in self._joint_builds:
+            if len(self._joint_builds) >= FLOW_MEMO:
+                del self._joint_builds[next(iter(self._joint_builds))]
+            self._joint_builds[env] = self._joint_build_new(env)
+        return self._joint_builds[env]
+
+    def _joint_build_new(self, env):
         """[(lo, network.PAHNetwork, dropped[slot - lo, N_H], deposits, cplus)] of every molecule at ``env``: its (Z, N_H)
         network over its live charges (slots lo, lo + 1, ...) and N_H = 0 ... N_H0 + superh_levels, the one source of the
         joint chain's rates (``joint_networks``, ``_joint_distributions``, ``_joint_weights``); dropped, the rate of the
@@ -5759,9 +5818,10 @@ class Population:
           the super-hydrogenated states, by ``Params.superh_chemistry``: the photon-driven loss of their extra H
           (``_superh_stack``: one per photon, or with "deep" n = 1 ... j of them), H addition (cations
           ``Params.addition_cation``, neutrals the geometric rate, anions by ``Params.anion_h_addition``: none by default,
-          the brackets the geometric rate or 0.07 of it; each over the barrier of ``superh_addition_barrier``), Eley-Rideal abstraction (``Params.eley_rideal_a2``, one H2 each; once per
-          molecule, or per extra H with "deep"); associative detachment of anions below N_H0
-          (``Params.associative_detachment``: every anion below the top with "all").
+          the brackets the geometric rate or 0.07 of it; each over the barrier of ``superh_addition_barrier``),
+          Eley-Rideal abstraction (``Params.eley_rideal_a2``, one H2 each; once per molecule, per aliphatic H with
+          ``Params.eley_rideal_norm = "aliphatic_site"``, or per extra H with "deep"); associative detachment of anions
+          below N_H0 (``Params.associative_detachment``: every anion below the top with "all").
         - **Deposits** (``_flow_terms``: recombination, photoionisation products, C 1s products, passages): each event
           lands as its charge step does, and with its product's loss probabilities (``_response``; super-H states
           ``superh_event_yields``, n extra H with "deep") one or two H less, or a proton less: those shares of its
@@ -5853,9 +5913,12 @@ class Population:
                             scale = ANION_SCALED_ADDITION if z < 0 and p.anion_h_addition == "scaled" else 1.0
                             A[a, nh0 + j] = (scale * p.addition_neutral_scale * chemistry.cross_section_rate(T, sigma_geo, b)
                                              * n_h)
-            # Eley-Rideal: once per molecule ("andrews16"), or per extra H ("deep": abstraction per CH2 site)
+            # Eley-Rideal: once per molecule ("andrews16", Andrews+16 eq. 9), per aliphatic H with eley_rideal_norm
+            # "aliphatic_site" (2j, Mennella+12's definition), or per extra H ("deep": Boschman+15 per reactive C,
+            # approximated by j)
             extra = np.maximum(np.arange(nn) - nh0, 0)
-            ER = np.where(extra > 0, er * (extra if deep else 1.0), 0.0)[None, :] * np.ones((nz, 1))
+            sites = extra if deep else 2 * extra if p.eley_rideal_norm == "aliphatic_site" else 1.0
+            ER = np.where(extra > 0, er * sites, 0.0)[None, :] * np.ones((nz, 1))
             AD = np.zeros((nz, nn))
             if zc[0] == -1 and nz > 1:
                 top_m = nh0 if p.associative_detachment == "dehydrogenated" else nn - 1
@@ -6061,7 +6124,7 @@ class Population:
 
     def joint_networks(self, env):
         """[network.PAHNetwork] of every molecule at ``env`` with ``Params.hydrogen_chain = "joint"``: the joint chain's own
-        networks (``_joint_build``), built afresh on each call. ``joint_fractions`` is ``steady_state_closed()`` of each,
+        networks (``_joint_build``), fresh copies on each call (the caller may change them). ``joint_fractions`` is ``steady_state_closed()`` of each,
         and ``hydrogenation_summary``'s "h2" its ``h2_formation_rate`` of that state. Charges: the molecule's live ones (as
         ``joint_fractions``); nh_values: 0 ... N_H0 + superh_levels.
 
@@ -6084,7 +6147,7 @@ class Population:
         falls back to a sparse solve."""
         if not self._joint_on():
             raise ValueError('joint_networks needs Params.hydrogen_chain = "joint"')
-        return [net for _, net, *_ in self._joint_build(env)]
+        return [copy.deepcopy(net) for _, net, *_ in self._joint_build(env)]
 
     def joint_state_observables(self, env):
         """[{name: W[Z, N_H]}] of every molecule at ``env`` with ``Params.hydrogen_chain = "joint"``, on ``joint_networks``'
@@ -6212,9 +6275,10 @@ class Population:
 
     def _joint_weights(self, env, bare=True):
         """[{name: W[slot - lo, N_H]}] [s^-1 per molecule in the state] of every molecule at ``env``, from one
-        ``_joint_build``: "C2H2" and "Hp" of ``loss_rates`` (the ladders' tables of the emitting states N_H0 ... N_H0-3,
-        the super-hydrogenated states taking the parent's, or every state the parent's without
-        ``dehydrogenated_emission``, as ``emission_weights``; their deposits in the source state's own share), "explosions"
+        ``_joint_build``: "C2H2" of ``loss_rates`` (the ladders' tables of the emitting states N_H0 ... N_H0-3, or every
+        N_H <= N_H0 the parent's without ``dehydrogenated_emission``, as ``emission_weights``; their deposits in the source
+        state's own share; the super-hydrogenated states their own, ``Params.superh_carbon_loss``), "Hp" (the network's
+        proton steps, "proton loss" and the deposits' "a proton lost"; clean-up topic 5b, C5), "explosions"
         (the network's dropped steps; past an emission-limited top "Cp" and "Cp_atoms" instead), "cr_beyond", "hot_beyond",
         "knockout" (as ``destruction_rates``) and "h2" (the H2 of
         the network's processes); with ``bare``, also the bare skeleton's channels, "events" and "carbon"
@@ -6223,8 +6287,7 @@ class Population:
         if key in self._joint_wts:
             return self._joint_wts[key]
         shape = field_shape(env)
-        _, _, tab_c, tab_hp = self._ladders(shape)
-        lc, lhp = self._interp_g0(tab_c, env.g0, shape), self._interp_g0(tab_hp, env.g0, shape)
+        lc = self._interp_g0(self._ladders(shape)[2], env.g0, shape)
         cr, hot = self._cr_rates(env), self._hot_rates(env)
         tabs = {c: self._interp_g0(t, env.g0, shape) for c, t in self._bare_stack(shape).items()} if bare else {}
         K = int(self.p.superh_levels)
@@ -6240,19 +6303,26 @@ class Population:
                 kmax = min(N_EMITTING, nh0)
                 kmap[:nh0 + 1] = -1
                 kmap[nh0 - kmax + 1:nh0 + 1] = np.arange(kmax)[::-1]
-            on = kmap >= 0
+            # C2H2: the loss tables' and the deposits' of the states N_H <= N_H0, the super-hydrogenated states only
+            # their own (``Params.superh_carbon_loss``; clean-up topic 5b, C5: until then they also took the parent's
+            # table, built without their 1.4 eV H-loss sink)
+            on = (kmap >= 0) & (np.arange(nn) <= nh0)
             W = {}
-            for name, tab, row in (("C2H2", lc, 2), ("Hp", lhp, 3)):
-                w = np.zeros((nz, nn))
-                w[:, on] = tab[s, sl][:, kmap[on]]
-                for _, _, _, i_src, cm, pe, P in deposits:
-                    ok = on & (kmap < P.shape[1])
-                    w[i_src - lo, ok] += cm[ok] * P[row, kmap[ok]]
-                    if name == "C2H2":                 # the super-hydrogenated states' own (Params.superh_carbon_loss)
-                        w[i_src - lo] += cm * pe["C"]
-                W[name] = w
+            w = np.zeros((nz, nn))
+            w[:, on] = lc[s, sl][:, kmap[on]]
+            for _, _, _, i_src, cm, pe, P in deposits:
+                ok = on & (kmap < P.shape[1])
+                w[i_src - lo, ok] += cm[ok] * P[2, kmap[ok]]
+                w[i_src - lo] += cm * pe["C"]
+            W["C2H2"] = w
             if K:
                 W["C2H2"][:, nh0 + 1:] += sc[s, sl]
+            # Hp: the network's own protons (its "proton loss" and the deposits' "a proton lost"; C5: until then the
+            # parent's table on the super-hydrogenated states, which the network does not hold, and none on the states
+            # below N_H0 - 3, which it does)
+            W["Hp"] = sum((q.rate for q in net.processes
+                           if q.name == "proton loss" or q.name.endswith(JOINT_DEPOSIT_LOSS["Hp"] + " lost")),
+                          np.zeros((nz, nn)))
             zero = np.zeros((nz, nn))
             W["explosions"] = dropped if cplus is None else zero      # past an emission-limited top: C+, not explosions
             W["Cp"] = zero if cplus is None else dropped
@@ -6307,17 +6377,22 @@ class Population:
         """{name: [s]} of the hydrogenation at ``env``: "x" <N_H>/N_H0, the shares "intact" (N_H0), "superh" (> N_H0),
         "dehydrogenated" (< N_H0), "bare" (0) and "at_cap" (N_H0 + superh_levels, the top of the ladder: where it holds
         more than a few per cent, the cap, not the chemistry, sets the super-hydrogenation), "h2", the H2 released per
-        molecule per second, and "h_uptake", the H atoms it takes per second.
+        molecule per second, "h_uptake", the H atoms it takes per second, "er", its Eley-Rideal H2 per second, and
+        "h_sink", the gas H atoms it consumes per second, h_uptake + er - the neutral H atoms it releases (protons are
+        not returned as atoms).
 
         "h2": with "joint" the H2 loss and, with super-hydrogenated states, Eley-Rideal abstraction; on the
         charge-averaged chain (since clean-up topic 5a, E1; NaN before) the photolytic H2, direct H2 loss of the chain's
-        own rates (``_chain_h_flows``) only: no Eley-Rideal (no super-hydrogenated states), and the isomer-mediated H2 of
-        Castellanos+18a is not modelled, so it is a lower limit. "h_uptake": the charge-averaged chain's H addition
-        (associative detachment included); NaN with "joint" (clean-up topic 5b)."""
-        keys = ("x", "intact", "superh", "dehydrogenated", "bare", "at_cap", "h2", "h_uptake")
+        own rates (``_chain_h_flows``) only: no Eley-Rideal (no super-hydrogenated states, "er" 0), and the
+        isomer-mediated H2 of Castellanos+18a is not modelled, so it is a lower limit. "h_uptake": the H addition
+        (associative detachment included); with "joint" the network's sum of dN_H x flux over its steps with dN_H > 0
+        (clean-up topic 5b, E1; NaN before). In steady state the molecule's H budget closes as
+        h_uptake = H atoms + protons + 2 x photolytic H2 + 1 x er: an Eley-Rideal H2 takes one H of the molecule and one
+        of the gas."""
+        keys = ("x", "intact", "superh", "dehydrogenated", "bare", "at_cap", "h2", "h_uptake", "er", "h_sink")
         out = {k: np.zeros(len(self.library)) for k in keys}
         joint = self._joint_distributions(env) if self._joint_on() else None
-        flows = self._chain_h_flows(env) if joint is None else None
+        flows = self._chain_h_flows(env) if joint is None else self._joint_h_flows(env)
         for s, (pn, mol) in enumerate(zip(self._chain_distributions(env), self.library)):
             nh = np.arange(pn.size)
             out["x"][s] = float(pn @ nh) / mol.nh
@@ -6325,9 +6400,27 @@ class Population:
             out["superh"][s], out["dehydrogenated"][s] = pn[mol.nh + 1:].sum(), pn[:mol.nh].sum()
             out["at_cap"][s] = pn[-1] if self._joint_on() and self.p.superh_levels > 0 else 0.0
             out["h2"][s] = joint[s][2] if joint is not None else flows["h2"][s]
-            out["h_uptake"][s] = np.nan if joint is not None else flows["h_uptake"][s]
+        out["h_uptake"] = flows["h_uptake"]
+        out["er"] = flows["er"] if joint is not None else np.zeros(len(self.library))
+        out["h_sink"] = out["h_uptake"] + out["er"] - flows["h_atoms"]
         return out
 
+    def _joint_h_flows(self, env):
+        """{"h_uptake", "er", "h_atoms", "protons": [s]} [per molecule per s] of the joint chain's steady state at ``env``,
+        from its networks' processes: the H taken (dN_H > 0), the Eley-Rideal H2, the neutral H atoms released (dN_H < 0
+        steps that release no H2 and no proton) and the protons ("proton loss", the deposits' "a proton lost", the
+        landings past an emission-limited top)."""
+        out = {k: np.zeros(len(self.library)) for k in ("h_uptake", "er", "h_atoms", "protons")}
+        for s, ((_, net, *_), (_, F, *_)) in enumerate(zip(self._joint_build(env), self._joint_distributions(env))):
+            for q in net.processes:
+                flux = float((F * q.rate).sum())
+                if q.dnh > 0:
+                    out["h_uptake"][s] += q.dnh * flux
+                elif q.dnh < 0 and q.name.startswith("Eley-Rideal"):
+                    out["er"][s] += flux
+                elif q.dnh < 0 and not q.h2_released:
+                    out["protons" if "proton" in q.name else "h_atoms"][s] += -q.dnh * flux
+        return out
 
 
 def _chain_rates(nh0, n_solo, lh, lh2, per_mol=0.0, per_h=0.0):
