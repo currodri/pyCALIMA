@@ -299,6 +299,26 @@ def test_no_atomic_h_no_anion_or_ad_all_keep_one_charge_solve():
     assert np.array_equal(no_anion._chain_terms(env)[2], np.einsum("sz,sz->s", f, no_anion._addition_rates(env)))
 
 
+# -- H2 and H uptake (E1) ------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("cell", list(CELLS))
+def test_h2_and_h_sink_close_the_chains_h_budget(chains, cell):
+    """``hydrogenation_summary``'s "h2" is the chain's H2 release, sum f kH2 of the rates it solves (to 1e-12), and
+    "h_uptake" its H addition; ``gas_rates``' h_sink = 2 h2_source + the H-bearing states' protons (gate G-H2, to 1e-12
+    of the H uptake: h_sink is a difference of near-equal fluxes where the molecules are bare)."""
+    pop, dists, caps = chains[cell]
+    env = CELLS[cell]
+    summ = pop.hydrogenation_summary(env)
+    for s, (p, (nh0, solo, lh, lh2, k_add, per_mol, per_h)) in enumerate(zip(dists, caps)):
+        kH, kH2 = P._chain_rates(nh0, solo, lh, lh2, per_mol, per_h)
+        assert summ["h2"][s] == pytest.approx(float(p @ kH2), rel=1e-12, abs=1e-300)
+        assert summ["h_uptake"][s] == pytest.approx(k_add * float(p[:nh0].sum()), rel=1e-12, abs=1e-300)
+    x = np.array([1e-7, 3e-7, 2e-7])
+    g = pop.gas_rates(env, x)
+    flows = pop._chain_h_flows(env)
+    want = 2.0 * g["h2_source"] + float(x @ flows["protons"])
+    assert abs(g["h_sink"] - want) <= 1e-12 * float(x @ flows["h_uptake"]), (cell, g["h_sink"], want)
+
+
 def test_population_raises_on_rate_form_while_baseline_keeps_it():
     """``Params.rate_form`` sets BaselineModel's rates only: a Population raises on anything but "rrkm" (before clean-up
     topic 5a it ignored it silently), while BaselineModel still takes "arrhenius_te" (its k(E) changes)."""

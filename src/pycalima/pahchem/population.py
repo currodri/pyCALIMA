@@ -4520,7 +4520,15 @@ class Population:
           in electron_source). ``gamma_pe`` and ``lambda_rec`` stay on ``f`` (clean-up topic 5a, D1: an approximation
           where f_deh differs, the anion share below N_H0 only).
 
-        H2 formation on PAHs is not here: it needs the hydrogenation network (``network.PAHNetwork``).
+        - ``h2_source`` [s^-1]: the H2 the chain releases, sum_s x_s "h2" of ``hydrogenation_summary`` (photolytic H2
+          only, a lower limit: no Eley-Rideal, no isomer-mediated H2); ``h_sink`` [s^-1]: the H atoms it takes less the
+          neutral H atoms it releases (``_chain_h_flows``). In steady state h_sink = 2 h2_source + the protons of the
+          H-bearing states, which ``proton_source`` already holds (clean-up topic 5a, E1).
+
+        Do not add h2_source to an H2 formation rate that already holds the PAHs: a grain-surface rate whose surface
+        integrates PAH sizes (``models/dust_chemistry/dust_h2_formation.py``, Cazaux & Tielens, depending on the size
+        range it is fed), an empirical total R(H2) (Jura-type, 3e-17 cm^3 s^-1), which contains every channel, or
+        BaselineModel's ``h2_formation_rate`` (``export_pah_tables.py``), which adds Eley-Rideal on super-H states.
 
         Not with ``Params.hydrogen_chain = "joint"`` (raises): its photo rates and captures would be the intact N_H0
         state's while f is the joint marginal, which breaks the electron budget (6 % of the capture flux in the V14
@@ -4586,7 +4594,9 @@ class Population:
                 for z in mol.charges:
                     cool[s_, z - self.zmin] = transfer_cooling(mol, z, env, self.p)
             lam_coll = (f * (hot["power"] + work + cool)).sum(axis=1) * chemistry.EV_ERG
+        flows = self._chain_h_flows(env)
         return {"alpha_mn": alpha_mn, "alpha_ct": alpha_ct, "alpha_ct_cations": alpha_cat, "proton_source": float(x @ protons),
+                "h2_source": float(x @ flows["h2"]), "h_sink": float(x @ (flows["h_uptake"] - flows["h_atoms"])),
                 "carbon_accretion": 0.4 * alpha_ct.get("C+", 0.0),
                 "electron_source": float(x @ ((f * photo_up).sum(axis=1) - (f * capture).sum(axis=1) + stay * freed + ad_deh)),
                 "electron_overflow": float(x @ ((1.0 - stay) * freed)), "carbon_ion_source": float(x @ cplus),
@@ -4862,7 +4872,7 @@ class Population:
         out = np.where(z > 0, self.p.addition_cation, neutral) * env.n_h
         return np.where(z < 0, 0.0, out) if self.p.anion_h_addition == "none" else out
 
-    def _chain_terms(self, env, f=None, deposit_losses=None, f_deh=None):
+    def _chain_terms(self, env, f=None, deposit_losses=None, f_deh=None, protons=False):
         """(lh[s, k], lh2[s, k], k_add[s], per_mol[s], per_h[s]): the rates of the charge-averaged hydrogenation chain of
         every molecule (``_chain_rates`` maps them onto N_H = 0 ... N_H0): the H loss (protons included) and H2 loss of
         N_H0 ... N_H0-3 from the photon tables and the deposits (``deposit_losses``, by default ``_deposit_losses`` at
@@ -4875,7 +4885,8 @@ class Population:
         The addition of anions is associative detachment alone, ``ASSOCIATIVE_DETACHMENT`` n(H) (Demarais+12, measured on
         dehydrogenated anions; clean-up topic 5a, D1, under both ``Params.associative_detachment``): the chain adds H
         below N_H0 only. ``Params.anion_h_addition`` does not reach it. The one builder of ``_chain_distributions`` and
-        ``hydrogen_tracking.population_chains``."""
+        ``hydrogen_tracking.population_chains``. ``protons``: also lhp[s, k], the proton emission within lh (the tables'
+        and the deposits'), averaged alike (``_chain_h_flows``)."""
         given = f is not None
         f = self.charge_matrix(env) if f is None else f
         if f_deh is None:
@@ -4891,10 +4902,15 @@ class Population:
         lh2 = np.einsum("sz,szk->sk", f, rate_h2)
         dlh, dlh2, _, dlhp = self._deposit_losses(env, f) if deposit_losses is None else deposit_losses   # the deposits
         lh, lh2 = lh + dlh + dlhp, lh2 + dlh2
+        if protons:
+            rate_hp = self._interp_g0(tab_hp, env.g0, shape)
+            lhp = np.einsum("sz,szk->sk", f, rate_hp) + dlhp
         if f_deh is not f:                                   # N_H0-1 ... N_H0-3 on the dehydrogenated charge fractions
             dlh, dlh2, _, dlhp = self._deposit_losses(env, f_deh)
             lh[:, 1:] = (np.einsum("sz,szk->sk", f_deh, rate_h) + dlh + dlhp)[:, 1:]
             lh2[:, 1:] = (np.einsum("sz,szk->sk", f_deh, rate_h2) + dlh2)[:, 1:]
+            if protons:
+                lhp[:, 1:] = (np.einsum("sz,szk->sk", f_deh, rate_hp) + dlhp)[:, 1:]
         add = self._addition_rates(env)
         if self._ad_chain():
             add[:, 0] = ASSOCIATIVE_DETACHMENT * env.n_h     # slot 0 is the anion
@@ -4912,7 +4928,28 @@ class Population:
         if f_deh is not f:
             pm, ph = per(f)
             lh[:, 0] += (pm - per_mol) + np.array([m.nh for m in self.library]) * (ph - per_h)
+            if protons:
+                lhp[:, 0] += pm - per_mol
+        if protons:
+            return lh, lh2, k_add, per_mol, per_h, lhp
         return lh, lh2, k_add, per_mol, per_h
+
+    def _chain_h_flows(self, env):
+        """{name: [s]} [per molecule per s] of the charge-averaged chain's steady state at ``env``: "h2" the H2 released
+        (photolytic H2 loss), "h_uptake" the H atoms taken (addition, associative detachment included), "h_atoms" the
+        neutral H atoms released and "protons" the protons emitted by the H-bearing states (the tables', the deposits'
+        and those past an emission-limited top). In steady state h_uptake = h_atoms + protons + 2 h2."""
+        lh, lh2, k_add, per_mol, per_h, lhp = self._chain_terms(env, protons=True)
+        out = {k: np.zeros(len(self.library)) for k in ("h2", "h_uptake", "h_atoms", "protons")}
+        for s, (p, mol) in enumerate(zip(self._chain_distributions(env), self.library)):
+            solo = mol.edges.get("solo", 0)
+            kH, kH2 = _chain_rates(mol.nh, solo, lh[s], lh2[s], per_mol[s], per_h[s])
+            kHp, _ = _chain_rates(mol.nh, solo, lhp[s], np.zeros_like(lh2[s]), per_mol[s], 0.0)
+            out["h2"][s] = float(p @ kH2)
+            out["h_uptake"][s] = k_add[s] * float(p[:mol.nh].sum())
+            out["protons"][s] = float(p @ kHp)
+            out["h_atoms"][s] = float(p @ kH) - out["protons"][s]
+        return out
 
     def _chain_distributions(self, env, f=None, deposit_losses=None, f_deh=None):
         """[f(N_H), N_H = 0 ... N_H0] of every molecule: the chain, its rates averaged over the charge fractions (``f``, by
@@ -5731,17 +5768,26 @@ class Population:
     def hydrogenation_summary(self, env):
         """{name: [s]} of the hydrogenation at ``env``: "x" <N_H>/N_H0, the shares "intact" (N_H0), "superh" (> N_H0),
         "dehydrogenated" (< N_H0), "bare" (0) and "at_cap" (N_H0 + superh_levels, the top of the ladder: where it holds
-        more than a few per cent, the cap, not the chemistry, sets the super-hydrogenation), and "h2", the H2 released per
-        molecule per second (H2 loss and, with super-hydrogenated states, Eley-Rideal abstraction; "joint" only, else NaN)."""
-        out = {k: np.zeros(len(self.library)) for k in ("x", "intact", "superh", "dehydrogenated", "bare", "at_cap", "h2")}
+        more than a few per cent, the cap, not the chemistry, sets the super-hydrogenation), "h2", the H2 released per
+        molecule per second, and "h_uptake", the H atoms it takes per second.
+
+        "h2": with "joint" the H2 loss and, with super-hydrogenated states, Eley-Rideal abstraction; on the
+        charge-averaged chain (since clean-up topic 5a, E1; NaN before) the photolytic H2, direct H2 loss of the chain's
+        own rates (``_chain_h_flows``) only: no Eley-Rideal (no super-hydrogenated states), and the isomer-mediated H2 of
+        Castellanos+18a is not modelled, so it is a lower limit. "h_uptake": the charge-averaged chain's H addition
+        (associative detachment included); NaN with "joint" (clean-up topic 5b)."""
+        keys = ("x", "intact", "superh", "dehydrogenated", "bare", "at_cap", "h2", "h_uptake")
+        out = {k: np.zeros(len(self.library)) for k in keys}
         joint = self._joint_distributions(env) if self._joint_on() else None
+        flows = self._chain_h_flows(env) if joint is None else None
         for s, (pn, mol) in enumerate(zip(self._chain_distributions(env), self.library)):
             nh = np.arange(pn.size)
             out["x"][s] = float(pn @ nh) / mol.nh
             out["intact"][s], out["bare"][s] = pn[mol.nh], pn[0]
             out["superh"][s], out["dehydrogenated"][s] = pn[mol.nh + 1:].sum(), pn[:mol.nh].sum()
             out["at_cap"][s] = pn[-1] if self._joint_on() and self.p.superh_levels > 0 else 0.0
-            out["h2"][s] = joint[s][2] if joint is not None else np.nan
+            out["h2"][s] = joint[s][2] if joint is not None else flows["h2"][s]
+            out["h_uptake"][s] = np.nan if joint is not None else flows["h_uptake"][s]
         return out
 
 

@@ -2387,8 +2387,8 @@ def test_super_hydrogenated_states_fill_in_shielded_gas_and_empty_under_uv():
     assert np.all(shielded["superh"] > 10.0 * lit["superh"]) and np.all(shielded["x"] > 1.0)
     assert np.all(lit["x"] <= 1.0 + 1e-3) and np.all(lit["superh"] < 1e-2)
     assert np.all(shielded["h2"] > 0.0)
-    assert np.all(np.isnan(population.Population(lib, WINDOWS).hydrogenation_summary(
-        Environment("pdr", 1e4, 1e4, 1.4, 100.0, None))["h2"]))
+    avg = population.Population(lib, WINDOWS).hydrogenation_summary(Environment("pdr", 1e4, 1e4, 1.4, 100.0, None))
+    assert np.all(np.isfinite(avg["h2"])) and np.all(avg["h2"] >= 0.0)        # photolytic H2 (clean-up topic 5a, E1)
 
 
 def test_andrews_ip_shift_lowers_the_cation_share_of_the_dehydrogenated_states_only():
