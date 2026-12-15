@@ -9,9 +9,9 @@ PARENTS = ("C24", "C54", "C96")
 EA, IP0, IP1 = -1, 0, 1
 
 
-def test_ladder_covers_minus4_to_plus2_and_is_zero_at_the_parent():
+def test_ladder_covers_minus4_to_plus4_and_is_zero_at_the_parent():
     for parent in PARENTS:
-        assert sorted(ts.LADDER[parent]) == list(range(-4, 3))
+        assert sorted(ts.LADDER[parent]) == list(range(-4, 5))
         assert ts.LADDER[parent][0] == (0.0, 0.0, 0.0)
 
 
@@ -28,7 +28,7 @@ def test_lower_configuration_signs():
 def test_shifts_shrink_with_size():
     """The sigma-anion and CH2-radical steps fall towards the large-PAH limit, where the parent's own EA and IP catch
     up with them."""
-    for dnh, z in ((-1, EA), (-3, EA), (1, IP0), (1, EA), (-4, IP0)):
+    for dnh, z in ((-1, EA), (-3, EA), (1, IP0), (1, EA), (-4, IP0), (3, IP0), (4, IP0)):
         a, b, c = (abs(ts.ladder_shift(p, dnh, z)) for p in PARENTS)
         assert a > b > c
 
@@ -36,8 +36,8 @@ def test_shifts_shrink_with_size():
 def test_extension_beyond_the_ladder():
     for parent in PARENTS:
         for z in (EA, IP0, IP1, 2, 3):
-            assert ts.ladder_shift(parent, 3, z) == ts.ladder_shift(parent, 1, z)
-            assert ts.ladder_shift(parent, 4, z) == ts.ladder_shift(parent, 2, z)
+            assert ts.ladder_shift(parent, 5, z) == ts.ladder_shift(parent, 3, z)
+            assert ts.ladder_shift(parent, 6, z) == ts.ladder_shift(parent, 4, z)
         assert ts.ladder_shift(parent, -5, EA) == ts.ladder_shift(parent, -3, EA)
         assert ts.ladder_shift(parent, -6, EA) == ts.ladder_shift(parent, -4, EA)
         for z in (IP0, IP1):
@@ -62,9 +62,9 @@ def test_baseline_thresholds_follow_params():
 
 def test_size_laws_reproduce_the_ladder():
     """``law_shift`` at the ladder parents' own DFT thresholds gives ``LADDER`` to 0.07 eV (0.06 where C96 is estimated
-    or interpolated; the rest to 0.03)."""
+    or interpolated; the rest to 0.03; +3 / +4, the +1 / +2 law plus DRIFT, to 0.04)."""
     for parent, (nc, ip0, _, ea) in ts.LADDER_PARENTS.items():
-        for dnh in (-4, -3, -2, -1, 1, 2):
+        for dnh in (-4, -3, -2, -1, 1, 2, 3, 4):
             for z in (EA, IP0, IP1):
                 law = ts.law_shift(nc, dnh, z, ip0, ea - ts.DIFFUSE_EA_EV)
                 assert law == pytest.approx(ts.ladder_shift(parent, dnh, z), abs=0.07)
@@ -85,12 +85,13 @@ def test_lower_configuration_forms_depend_on_the_parent():
 def test_size_laws_outside_the_ladder():
     """Below N_C 24, C24's shifts; above 96 the shift forms hold their C96 value; the dN_H extensions as the ladder's."""
     for z in (EA, IP0, IP1):
-        for dnh in (-6, -1, 1, 3):
+        for dnh in (-6, -1, 1, 3, 4, 5):
             assert ts.law_shift(10, dnh, z, 8.1, -0.2) == ts.ladder_shift("C24", dnh, z)
     assert ts.law_shift(400, 2, IP0, 5.0, 2.5) == ts.law_shift(96, 2, IP0, 5.0, 2.5)
     assert ts.law_shift(400, -8, IP0, 5.0, 2.5) == pytest.approx(2.0 * ts.law_shift(96, -4, IP0, 5.0, 2.5))
     assert ts.law_shift(60, -7, EA, 6.0, 1.0) == ts.law_shift(60, -3, EA, 6.0, 1.0)
-    assert ts.law_shift(60, 4, IP1, 6.0, 1.0) == ts.law_shift(60, 2, IP1, 6.0, 1.0)
+    assert ts.law_shift(60, 6, IP1, 6.0, 1.0) == ts.law_shift(60, 4, IP1, 6.0, 1.0)
+    assert ts.law_shift(60, 5, EA, 6.0, 1.0) == ts.law_shift(60, 3, EA, 6.0, 1.0)
 
 
 def test_odd_parents_take_the_ladder_one_h_later():

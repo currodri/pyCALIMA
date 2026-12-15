@@ -1,13 +1,16 @@
 """Shifts of the EA and IPs of dehydrogenated and super-hydrogenated PAHs from Delta-SCF DFT (2026-11-10).
 
 ``LADDER`` holds, for BaselineModel's three parents (C24H12, C54H18, C96H24), the shift of each threshold of the state with
-N_H0 + dN_H hydrogens over the parent's, for dN_H = -4 ... +2: (EA, IP0, IP1) in eV.
+N_H0 + dN_H hydrogens over the parent's, for dN_H = -4 ... +4: (EA, IP0, IP1) in eV.
 
 How they were computed (``diagnostics/pahchem/dft_ladders``; results/pahchem/dft_ladders_2026-11-08):
 
 - adiabatic Delta-SCF, with each charge at its own optimised geometry, and the lowest spin kept;
 - B3LYP/6-31G* for the IPs; the EAs at 6-31+G*, as single points at the 6-31G* geometries;
-- the H removed from, or added to, the end of a duo edge.
+- the H removed from, or added to, the end of a duo edge; the 3rd and 4th extra H on the duo pair farthest from the
+  first (DIaL3 run dft_ladders_superh34_2026-11-26, branch feature/pahchem-even-superh-34 186aa00, run 2026-12-02,
+  all 27 jobs converged; results/pahchem/cleanup_2026-12/05b-joint-superh/dial3/; clean-up topic 5b, item H). One
+  isomer per count.
 
 What they show:
 
@@ -15,7 +18,10 @@ What they show:
   rising smoothly: it goes up to max(parent EA, sigma-anion EA ~1.7-2.1 eV), by +1.2 / +0.5 / +0.06 eV at -1 H. It
   alternates with the parity of N_H.
 - **Super-hydrogenation.** An odd extra H (a CH2 group, a pi radical) lowers IP0 by 1.29 / 0.68 / 0.27 eV and raises the
-  EA by 0.95 / 0.48 / 0.13 eV. An even count is close to the parent.
+  EA by 0.95 / 0.48 / 0.13 eV. An even count is close to the parent. The even ladders run from -4 to +4, +3/+4
+  measured on 2026-12-02: the parity holds (+3 is again a pi radical), and the EA is within 0.12 eV of the old
+  "+3 = +1, +4 = +2" extension, but the IPs fall further with each CH2 pair: IP0 at +4 is 0.38 / 0.15 / 0.07 eV below
+  the old "+4 = +2" (C24/C54/C96), scaling as 1/sqrt(N_C).
 
 Not computed, and filled in (all labelled assumptions):
 
@@ -25,7 +31,8 @@ Not computed, and filled in (all labelled assumptions):
 - **dN_H < -4 (extension).** The IPs grow at the -4 point's per-H slope, shift(-4) x m / 4 for m missing H. The EA
   holds its -3 value for odd m and its -4 value for even m, since the sigma-anion EA saturates. DFT fails for the bare
   skeletons: they are polyradicals, with <S^2> 4-9.
-- **dN_H > +2 (extension).** Odd counts take +1's shifts and even counts +2's, since an odd count is again a pi radical.
+- **dN_H > +4 (extension).** Odd counts take +3's shifts and even counts +4's, by parity. Not measured: the even states'
+  IP0 adds per pair up to +4 (shift(+4) ~ 2 shift(+2)), so past +4 this probably understates the fall.
 - **Z >= 2 thresholds** (C54's and C96's higher IPs) take IP1's shift.
 
 ``law_shift`` carries the ladder to any molecule (the population's "joint" chain), in two forms (``LAWS``):
@@ -34,6 +41,8 @@ Not computed, and filled in (all labelled assumptions):
   is beyond it: EA = max(EA_parent, ...) for the dehydrogenated and odd super-H anions, IP0 = min(IP_parent, ...) for
   the odd super-H neutral.
 - **Shift.** The others are shifts a + b/sqrt(N_C) over the parent's.
+- **+3 / +4.** The +1 / +2 law of the same z (same form) plus ``DRIFT[(dN_H, z)]`` = a + b/sqrt(min(N_C, 96)), fitted
+  to the DFT minus that law at C24/C54/C96 (residuals <= 0.033 eV).
 
 The fits are least squares to C24/C54/C96, or exact through C24/C54 where C96 is missing (-2 ... -4 EA, -3 IP1).
 
@@ -66,8 +75,8 @@ lowest isomer:
   is these three points' fit (residuals <= 0.04), N_C held at 24 below (fitted over N_C 27-43).
 - **+2 H, on a duo pair** (0.51-0.70 eV below the H after the radical site). The law's 0 holds to 0.12 eV in IP0 and
   0.21 eV in EA.
-- **Past +2, the extension misses a drift.** At +3 and +4 the EA sits 0.14 and 0.50 eV (means) below it. The even
-  ladders stop at +2, so the extension is untested there for every parent.
+- **Past +2, the extension misses a drift.** At +3 and +4 the EA sits 0.14 and 0.50 eV (means) below it (not
+  modelled).
 - **IP1 follows no law.** C27's drops to -1.06 eV at +4; C31's and C43's rise 0.15-0.41 eV, while the law gives
   -0.16 ... 0.
 - **Other +1 sites** (C31) are 0.6-1.3 eV higher. The trio gives +0.01 / -0.26, and the sites on the SOMO's nodes give
@@ -100,6 +109,11 @@ LAWS = {
 #: the sizes the laws were fitted over
 LAW_NC = (24, 96)
 
+#: {(dN_H, z): (a, b)}: at +3 / +4 (even parents) the shift is the +1 / +2 law plus a + b/sqrt(min(N_C, 96)), fitted to
+#: the DFT minus that law at C24/C54/C96 (residuals <= 0.033 eV; clean-up topic 5b, item H)
+DRIFT = {(3, -1): (0.033, -0.730), (3, 0): (0.042, -0.955), (3, 1): (0.360, -3.632),
+         (4, -1): (-0.132, 0.982), (4, 0): (0.248, -3.039), (4, 1): (0.296, -3.260)}
+
 #: odd-N_H0 parents: {z: (a, b)}, the shift a + b/sqrt(N_C) of an odd extra-H count (z = 1 for IP1 and above). EA and
 #: IP1 are LADDER[+2] - LADDER[+1] fitted to C24/C54/C96. IP0 is fitted to the odd parents' +1 H, C27H13, C31H15,
 #: C43H17 (2026-11-26); the ladder's fit (-0.384, 6.152) gave it 0.20 eV high
@@ -108,21 +122,24 @@ ODD_LAWS = {-1: (0.438, -6.362), 0: (-0.397, 5.092), 1: (0.460, -3.233)}
 #: {parent: {dN_H: (dEA, dIP0, dIP1)}} [eV]
 LADDER = {
     "C24": {-4: (1.06, 0.30, 0.48), -3: (1.34, 0.19, 0.29), -2: (0.88, 0.15, 0.24), -1: (1.19, 0.02, 0.08),
-            0: (0.0, 0.0, 0.0), 1: (0.95, -1.29, -0.11), 2: (0.11, -0.44, -0.32)},
+            0: (0.0, 0.0, 0.0), 1: (0.95, -1.29, -0.11), 2: (0.11, -0.44, -0.32), 3: (0.83, -1.44, -0.51),
+            4: (0.18, -0.82, -0.69)},
     "C54": {-4: (0.27, 0.18, 0.31), -3: (0.60, 0.13, 0.17), -2: (0.15, 0.14, 0.10), -1: (0.51, 0.02, 0.03),
-            0: (0.0, 0.0, 0.0), 1: (0.48, -0.68, -0.10), 2: (-0.01, -0.16, -0.05)},
+            0: (0.0, 0.0, 0.0), 1: (0.48, -0.68, -0.10), 2: (-0.01, -0.16, -0.05), 3: (0.42, -0.76, -0.20),
+            4: (-0.02, -0.31, -0.20)},
     # EA at -2 ... -4 estimated; IP1 at -3 interpolated
     "C96": {-4: (0.06, 0.13, 0.22), -3: (0.06, 0.09, 0.17), -2: (0.06, 0.06, 0.11), -1: (0.06, 0.02, 0.05),
-            0: (0.0, 0.0, 0.0), 1: (0.13, -0.27, -0.08), 2: (-0.04, -0.07, 0.03)},
+            0: (0.0, 0.0, 0.0), 1: (0.13, -0.27, -0.08), 2: (-0.04, -0.07, 0.03), 3: (0.09, -0.31, -0.12),
+            4: (-0.07, -0.14, 0.00)},
 }
 
 
 def _extend(dnh, z):
     """(dN_H, z, factor): the computed entry that state dN_H's threshold z takes, and the factor on its shift (the
-    module's extensions outside dN_H = -4 ... +2; z >= 2 as IP1)."""
+    module's extensions outside dN_H = -4 ... +4; z >= 2 as IP1)."""
     z = min(z, 1)
-    if dnh > 2:                                           # odd: as +1, even: as +2
-        return 2 - dnh % 2, z, 1.0
+    if dnh > 4:                                           # odd: as +3, even: as +4
+        return 4 - dnh % 2, z, 1.0
     if dnh < -4:
         if z == -1:                                       # the sigma-anion EA saturates, by parity
             return (-3 if dnh % 2 else -4), z, 1.0
@@ -132,7 +149,7 @@ def _extend(dnh, z):
 
 def ladder_shift(parent, dnh, z):
     """The shift [eV] of threshold z (Z -> Z+1; z = -1 is the EA) of ``parent`` with N_H0 + ``dnh`` hydrogens, over
-    the parent's, with the module's extensions outside dN_H = -4 ... +2."""
+    the parent's, with the module's extensions outside dN_H = -4 ... +4."""
     dnh, z, factor = _extend(dnh, z)
     return factor * LADDER[parent][dnh][z + 1]
 
@@ -154,11 +171,16 @@ def law_shift(nc, dnh, z, ip0, ea, parent_odd=False):
     dnh, z, factor = _extend(dnh, z)
     if nc < LAW_NC[0]:
         return factor * LADDER["C24"][dnh][z + 1]
+    drift = 0.0
+    if dnh in (3, 4):                                     # the +1 / +2 law plus the drift of each CH2 pair
+        a, b = DRIFT[(dnh, z)]
+        drift = a + b / sqrt(min(nc, LAW_NC[1]))
+        dnh -= 2
     form, a, b = LAWS[(dnh, z)]
     if form == "shift":
-        return factor * (a + b / sqrt(min(nc, LAW_NC[1])))
+        return factor * (a + b / sqrt(min(nc, LAW_NC[1]))) + drift
     x = a + b / sqrt(nc)
     if form == "max":
         parent = ea + DIFFUSE_EA_EV
-        return max(parent, x) - parent
-    return min(ip0, x) - ip0
+        return max(parent, x) - parent + drift
+    return min(ip0, x) - ip0 + drift
