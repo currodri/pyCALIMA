@@ -133,3 +133,85 @@ def test_joint_gth_matches_mpmath():
     ok = ref > 1e-300
     assert ref[ok].min() < 1e-100
     assert np.max(np.abs(np.log(got[ok]) - np.log(ref[ok]))) <= 1e-10
+
+
+# -- the anions' H uptake (clean-up topic 5b, B1 and B2; the user's D1) ------------------------------------------------
+def _process(net, name):
+    return next(p.rate for p in net.processes if p.name == name)
+
+
+def test_joint_anion_uptake_below_nh0_is_ad_only():
+    """Below N_H0 a joint-chain anion takes up H by associative detachment alone (Demarais+12; clean-up topic 5a D1, 5b
+    B1), under every ``anion_h_addition``: its row of "H addition" is 0 there and its dN_H = +1 rate is
+    ASSOCIATIVE_DETACHMENT n(H)."""
+    env = CELLS["NGC7023 PDR"]
+    for rule in ("none", "as_neutral", "scaled"):
+        pop = _pop(replace(Params(), hydrogen_chain="joint", anion_h_addition=rule))
+        for mol, net in zip(pop.library, pop.joint_networks(env)):
+            a = net.charges.index(-1)
+            up = sum((p.rate[a] for p in net.processes if p.dnh > 0), np.zeros(len(net.nh_values)))
+            assert np.all(_process(net, "H addition")[a, :mol.nh] == 0.0)
+            assert np.allclose(up[:mol.nh], P.ASSOCIATIVE_DETACHMENT * env.n_h, rtol=1e-14, atol=0.0)
+
+
+def test_joint_anion_rule_options():
+    """Above N_H0 the anions add H by ``anion_h_addition``: "none" (the default) not at all, "as_neutral" at the
+    neutral's rate over the neutral's barrier, "scaled" at ANION_SCALED_ADDITION (0.07) of it; the rest of the network
+    is the same under every value. Unknown values are refused."""
+    assert Params().anion_h_addition == "none"
+    env = CELLS["orion_shielded"]
+    nets = {rule: _pop(replace(Params(), hydrogen_chain="joint", anion_h_addition=rule)).joint_networks(env)
+            for rule in ("none", "as_neutral", "scaled")}
+    for s, mol in enumerate(_raw()):
+        net = nets["none"][s]
+        a, n, nh0 = net.charges.index(-1), net.charges.index(0), mol.nh
+        add = {rule: _process(v[s], "H addition") for rule, v in nets.items()}
+        assert np.all(add["none"][a, nh0:] == 0.0)
+        assert np.array_equal(add["as_neutral"][a, nh0:-1], add["as_neutral"][n, nh0:-1])
+        assert np.allclose(add["scaled"][a, nh0:], P.ANION_SCALED_ADDITION * add["as_neutral"][a, nh0:], rtol=1e-14)
+        for rule, v in nets.items():
+            other = np.delete(np.arange(len(net.charges)), a)
+            assert np.array_equal(add[rule][other], add["none"][other])
+            for p, q in zip(v[s].processes, net.processes):
+                assert p.name == q.name
+                if p.name != "H addition":
+                    assert np.array_equal(p.rate, q.rate), (rule, p.name)
+    with pytest.raises(ValueError, match="anion_h_addition"):
+        P.Population(_raw(), WINDOWS, params=replace(Params(), hydrogen_chain="joint", anion_h_addition="all"))
+
+
+def test_joint_anion_rules_are_bitwise_without_super_h():
+    """G-AD's strict part: with no super-hydrogenated states the anion rule has nothing to act on, so every value gives
+    the same joint chain, bitwise."""
+    env = CELLS["translucent"]
+    base = replace(Params(), hydrogen_chain="joint", superh_levels=0, threshold_shifts="none")
+    ref = _pop(base)._chain_distributions(env)
+    for rule in ("as_neutral", "scaled"):
+        for d, r in zip(_pop(replace(base, anion_h_addition=rule))._chain_distributions(env), ref):
+            assert np.array_equal(d, r)
+
+
+@pytest.mark.parametrize("cell", ["NGC7023 PDR", "orion_shielded"])
+def test_joint_superh_matches_baseline_by_process(cell):
+    """The joint chain's super-H network against BaselineModel's (Andrews+16), C54H18, process by process at N_H0 - 1
+    ... N_H0 + 4 (code scan c11): H addition of every charge, associative detachment and Eley-Rideal are the same rates,
+    the anions' addition included under the default rule "none" (BaselineModel gives anions none), with the cations'
+    first four steps as Andrews' (``superh_cation_kept = "andrews16"``)."""
+    from pycalima.pahchem.baseline import BaselineModel
+
+    p = replace(Params(), hydrogen_chain="joint")
+    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS, params=p)
+    mol = pop.library[0]
+    env = CELLS[cell]
+    bm = BaselineModel("C54", mol.species[0], p, mol.species[-1])
+    nb, nj = bm.network(bm.photo_rates(env), env), pop.joint_networks(env)[0]
+    cols = np.arange(mol.nh - 1, mol.nh + 5)
+    names = {"add": (("H addition, cations", "H addition, neutrals"), ("H addition",)),
+             "AD": (("associative detachment",), ("associative detachment",)),
+             "ER": (("Eley-Rideal",), ("Eley-Rideal abstraction",))}
+    for z in (-1, 0, 1):
+        ib, ij = nb.charges.index(z), nj.charges.index(z)
+        for key, (bn, jn) in names.items():
+            rb = sum((q.rate[ib] for q in nb.processes if q.name in bn), np.zeros(len(nb.nh_values)))[cols]
+            rj = sum((q.rate[ij] for q in nj.processes if q.name in jn), np.zeros(len(nj.nh_values)))[cols]
+            assert np.allclose(rj, rb, rtol=1e-12, atol=0.0), (z, key)

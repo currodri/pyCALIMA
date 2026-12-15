@@ -1792,6 +1792,11 @@ def env_field(env):
 
 #: PAH- + H -> PAH(0, N_H+1) + e- [cm^3 s^-1] (Demarais+12, measured on dehydrogenated anions)
 ASSOCIATIVE_DETACHMENT = 7.8e-10
+#: ``Params.anion_h_addition = "scaled"`` (a bracket, clean-up topic 5b D1): the joint chain's intact and
+#: super-hydrogenated anions add H at this share of the geometric rate over the neutral's barrier, the rule Andrews+16
+#: p. 10 gives the dehydrogenated neutrals (Demarais's 7 % of Langevin for cations); nothing is measured for H + an
+#: intact PAH anion
+ANION_SCALED_ADDITION = 0.07
 
 
 def anion_associative_detachment(params=Params()):
@@ -3430,8 +3435,8 @@ class Population:
         if params.loss_products == "sequential" and params.hydrogen_chain == "joint":
             raise NotImplementedError("loss_products='sequential' takes the charge-averaged chain (clean-up topic 5a, F1); "
                                       "the joint chain's loss events are single steps")
-        if params.anion_h_addition not in ("as_neutral", "none"):
-            raise ValueError(f"anion_h_addition must be 'as_neutral' or 'none', not {params.anion_h_addition!r}")
+        if params.anion_h_addition not in ("none", "as_neutral", "scaled"):
+            raise ValueError(f"anion_h_addition must be 'none', 'as_neutral' or 'scaled', not {params.anion_h_addition!r}")
         if not (isinstance(params.superh_levels, int) and params.superh_levels >= 0):
             raise ValueError(f"superh_levels must be an integer >= 0, not {params.superh_levels!r}")
         if (params.recurrent_fluorescence and params.rf_levels not in ("malloci07", "none")
@@ -5360,11 +5365,13 @@ class Population:
         """f(N_H0) of every molecule at ``env`` (module docstring, Hydrogenation)."""
         return np.array([p[mol.nh] for p, mol in zip(self._chain_distributions(env), self.library)])
 
-    def _addition_rates(self, env):
+    def _addition_rates(self, env, anions=True):
         """H addition rate of every state [s^-1], (s, slot): ``Params.addition_cation`` n(H) for cations (1.4 +- 0.7e-10,
         Betts+06 coronene+ at 298 K, held flat in T, size and N_H; Montillaud+13 scale it by y/x and take 5e-11 for odd
         states), 0.07 of the geometric rate (35.7 A^2 x N_C / 24, ``chemistry.cross_section_rate``) times
-        ``Params.addition_neutral_scale`` for the rest (anions none with ``Params.anion_h_addition = "none"``). The 0.07 is
+        ``Params.addition_neutral_scale`` for the rest (anions none with ``anions=False``: the joint chain's dehydrogenated
+        anions, which take associative detachment alone, clean-up topic 5a D1 and 5b B1; the charge-averaged chain
+        replaces the anion's entry with associative detachment itself, ``_chain_terms``). The 0.07 is
         Andrews+16 p. 10's assumption, Demarais's 7 % of the Langevin rate for cations transferred to the geometric rate:
         nothing is measured for H + a neutral (dehydrogenated) PAH (films: 0.7-13 A^2 per molecule, Thrower+12, Mennella+12,
         against 2.5 here; Montillaud+13 0, or 3e-13 / 3e-11). Params has the sources (clean-up topic 5a, B2)."""
@@ -5372,7 +5379,7 @@ class Population:
         neutral = 0.07 * self.p.addition_neutral_scale * chemistry.cross_section_rate(
             env.temperature_k, CORONENE_GEOMETRIC_A2 * self.nc[:, None] / 24.0)
         out = np.where(z > 0, self.p.addition_cation, neutral) * env.n_h
-        return np.where(z < 0, 0.0, out) if self.p.anion_h_addition == "none" else out
+        return out if anions else np.where(z < 0, 0.0, out)
 
     def _chain_terms(self, env, f=None, deposit_losses=None, f_deh=None, protons=False):
         """(lh[s, k], lh2[s, k], k_add[s], per_mol[s], per_h[s]): the rates of the charge-averaged hydrogenation chain of
@@ -5621,10 +5628,15 @@ class Population:
 
     def _ad_thermo(self, mol, nh0, top_m, T):
         """exp(-max(dH, 0) / kT) of PAH(N_H)- + H -> PAH(N_H + 1) + e-, N_H = N_H0 ... top_m - 1: dH = EA(N_H) - D, the EA
-        of ``_threshold_shift`` and D the extra H's binding in the neutral product (``superh_e0``, Z = 0, 1.40 eV by
-        default). Endothermic from EA > D: C54H18 +0.12, C96H24 +0.74, C150H30 +1.17 eV, most molecules from N_C ~ 20
-        (pahchem audit 2026-11-25). The dehydrogenated anions Demarais+12 measured bind the H by ~4.7 eV and are not
-        weighed."""
+        of ``_threshold_shift`` and D the binding of the extra H in the neutral product, taken as the loss E0
+        (``superh_e0``, Z = 0, 1.40 eV by default; the binding is E0 plus the reverse addition barrier, <= 0.06 eV, ~E0).
+        Endothermic from EA > D: C54H18 +0.12, C96H24 +0.74, C150H30 +1.17 eV, most molecules from N_C ~ 20 (pahchem
+        audit 2026-11-25). The dehydrogenated anions Demarais+12 measured bind the H by ~4.7 eV and are not weighed.
+
+        One D at every level is a LOWER BOUND on it (clean-up topic 5b, B3): 1.40 eV is the radical-forming steps'
+        (Andrews+16 Table 2), while an H that closes the shell (an odd N_H - N_H0 neutral product of an even parent) binds
+        by ~2.1-3.25 eV (Rauls & Hornekaer 08 3.25 eV for coronene's second H; Reitsma+14 2.1-2.7; Cazaux+16 >= 2.6 on
+        the cation), so this over-suppresses those steps. Opt-in ("all") only; U31."""
         d = superh_e0(self.p, 0)
         ea = float(mol.ionisation_ev[-1]) + np.array([self._threshold_shift(mol, m, -1) for m in range(nh0, top_m)])
         return np.exp(-np.maximum(ea - d, 0.0) / (chemistry.KB_EV * T))
@@ -5743,10 +5755,11 @@ class Population:
           or past an emission-limited top (``_routed``) land on it with an H less per charge carried past.
         - **H steps** per charge: the ladders' photon-driven H, H2 loss and protons (dZ = -1, dN_H = -1) of N_H0 ...
           N_H0-3, deeper states by ``_chain_rates``' mapping; the thermal ions' H knock-outs; H addition as
-          ``_addition_rates`` below N_H0. Above it the super-hydrogenated states, by ``Params.superh_chemistry``: the
-          photon-driven loss of their extra H (``_superh_stack``: one per photon, or with "deep" n = 1 ... j of them),
-          H addition (cations ``Params.addition_cation``, the others the geometric rate, each over the barrier of
-          ``superh_addition_barrier``), Eley-Rideal abstraction (``Params.eley_rideal_a2``, one H2 each; once per
+          ``_addition_rates`` below N_H0, none on anions (associative detachment alone; clean-up topic 5b, B1). Above it
+          the super-hydrogenated states, by ``Params.superh_chemistry``: the photon-driven loss of their extra H
+          (``_superh_stack``: one per photon, or with "deep" n = 1 ... j of them), H addition (cations
+          ``Params.addition_cation``, neutrals the geometric rate, anions by ``Params.anion_h_addition``: none by default,
+          the brackets the geometric rate or 0.07 of it; each over the barrier of ``superh_addition_barrier``), Eley-Rideal abstraction (``Params.eley_rideal_a2``, one H2 each; once per
           molecule, or per extra H with "deep"); associative detachment of anions below N_H0
           (``Params.associative_detachment``: every anion below the top with "all").
         - **Deposits** (``_flow_terms``: recombination, photoionisation products, C 1s products, passages): each event
@@ -5773,7 +5786,7 @@ class Population:
         lh, lh2, lhp = (self._interp_g0(t, g0, shape) for t in (tab_h, tab_h2, tab_hp))
         if K:
             SH, SC = (self._interp_g0(t, g0, shape) for t in self._superh_stack(shape))
-        k_add = self._addition_rates(env)
+        k_add = self._addition_rates(env, anions=False)    # below N_H0 anions take associative detachment alone (B1)
         hot = self._hot_rates(env)
         per_h = hot["knockout_h"] if hot is not None else np.zeros_like(k_add)
         routed = self._routed()
@@ -5834,10 +5847,12 @@ class Population:
                         b = superh_addition_barrier(j, int(z), p, mol.nh % 2 == 1)
                         if z > 0:
                             A[a, nh0 + j] = cation * np.exp(-b / (chemistry.KB_EV * T)) * n_h
-                        elif z < 0 and p.anion_h_addition == "none":
+                        elif z < 0 and p.anion_h_addition == "none":           # the default (clean-up topic 5b, D1)
                             A[a, nh0 + j] = 0.0
-                        else:
-                            A[a, nh0 + j] = p.addition_neutral_scale * chemistry.cross_section_rate(T, sigma_geo, b) * n_h
+                        else:                  # neutrals; anions with the brackets "as_neutral" (x1) and "scaled" (x0.07)
+                            scale = ANION_SCALED_ADDITION if z < 0 and p.anion_h_addition == "scaled" else 1.0
+                            A[a, nh0 + j] = (scale * p.addition_neutral_scale * chemistry.cross_section_rate(T, sigma_geo, b)
+                                             * n_h)
             # Eley-Rideal: once per molecule ("andrews16"), or per extra H ("deep": abstraction per CH2 site)
             extra = np.maximum(np.arange(nn) - nh0, 0)
             ER = np.where(extra > 0, er * (extra if deep else 1.0), 0.0)[None, :] * np.ones((nz, 1))

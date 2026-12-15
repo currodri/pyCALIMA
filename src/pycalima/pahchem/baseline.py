@@ -257,7 +257,7 @@ class Params:
     # closed-shell C10H7+ <= 5e-11, the triplet C16H9+ ~1.6e-10 (Le Page+99a/b); Montillaud+13 scale by y/x and take
     # 5e-11 for odd states
     addition_cation: float = 1.4e-10
-    # ad hoc sensitivity factor on the neutral (and "as_neutral" anion) addition, 0.07 of the geometric rate
+    # ad hoc sensitivity factor on the neutral addition (and the joint chain's anion brackets), 0.07 of the geometric rate
     # (``population.Population._addition_rates``): Andrews+16 p. 10's assumption, Demarais's 7 % of the Langevin rate for
     # cations applied to the geometric one. No gas-phase H + neutral PAH rate or cross section is measured (Rauls &
     # Hornekaer 08 give DFT barriers only, on intact coronene: 60 meV for the first H, 0 the second, 30 meV the third);
@@ -271,12 +271,15 @@ class Params:
     # thresholds of each N_H shifted by ip_shift_per_h (population, "Joint hydrogenation")
     hydrogen_chain: str = "charge_averaged"
     superh_levels: int = 4
-    # population only: H addition to anions: "as_neutral" (the neutral's rates; Population's convention) or "none" (only
-    # associative detachment, as BaselineModel and Andrews+16). Nothing is measured for H + an intact PAH anion
-    # (2026-11-08); a bracket, not a settled choice. It does not reach the charge-averaged chain, which adds H below N_H0
-    # only, where the anions take associative detachment alone (Demarais+12; clean-up topic 5a, D1): it sets the joint
-    # chain's intact and super-hydrogenated anions
-    anion_h_addition: str = "as_neutral"
+    # population "joint" only: H addition to the intact and super-hydrogenated anions (N_H >= N_H0). Demarais+12 saw AD
+    # only on dehydrogenated anions (C14H9- + H -> C14H10- "is not observed", flow tube at ~0.5 Torr He); Andrews+16 use
+    # AD for anions; nothing is measured for H + intact anions. "none" (the default since clean-up topic 5b, the user's
+    # D1 of 2026-12-15: 5a's D1 at every N_H, as BaselineModel and Andrews+16), "as_neutral" (a labelled bracket, no
+    # measurement: the neutral's full geometric rate over its barrier; the default 2026-11-08 ... 2026-12-15, which made
+    # C54 in the Orion Bar's shielded gas 0.850 super-H against 0.032) or "scaled" (a bracket: 0.07 of that,
+    # population.ANION_SCALED_ADDITION, the dehydrogenated neutrals' rule). Below N_H0 the anions take associative
+    # detachment alone under every value (both chains; clean-up topic 5a D1, 5b B1)
+    anion_h_addition: str = "none"
     # population "joint" only: H addition to super-hydrogenated cations [cm^3 s^-1]; None: addition_cation at every step
     # (Andrews+16). A bracket: Montillaud+13 and Murga+20 take 1e-12
     addition_cation_superh: float | None = None
@@ -290,8 +293,8 @@ class Params:
     # "deep" only: the cation's closed-shell steps +5 -> +6, +11 -> +12, +17 -> +18: "cazaux16" (DFT, 0.11 / 0.17 / 0.32 eV,
     # the user's choice of 2026-11-15) or "boschman15" (Table A.1, 0.064 / 0.052 / 0.039 eV), a bracket
     superh_magic_barriers: str = "cazaux16"
-    # population "joint" only: the super-H addition barriers of anions, "neutral" (the default: the neutral's, as
-    # anion_h_addition "as_neutral") or "cation" (opt-in, a labelled bracket, 2026-11-25): an anion has the cation's
+    # population "joint" only, with anion_h_addition "as_neutral" or "scaled": the super-H addition barriers of anions,
+    # "neutral" (the default: the neutral's) or "cation" (opt-in, a labelled bracket, unsourced, 2026-11-25): an anion has the cation's
     # electron parity at every N_H, so it takes the cations' pattern, the magic steps of superh_magic_barriers included,
     # which stops the "deep" chain's anions at +17. Nothing is measured for H on an intact PAH anion; only the barrier
     # changes, the rate stays the neutral's geometric one

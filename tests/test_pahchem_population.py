@@ -2226,8 +2226,8 @@ def test_joint_chain_is_the_charge_averaged_one_where_charge_is_fast():
     circumcoronene intact): f(Z | N_H) is then the intact molecule's. Both hold associative detachment of the
     dehydrogenated anions (Demarais+12; the averaged chain since clean-up topic 5a D1, through its dehydrogenated charge
     fractions). At circumcoronene's transition (G0 1e4, n_H 1e3) that moved the averaged chain's intact share from
-    0.524 to 0.550, against the joint chain's 0.555; the rest is the joint chain's "as_neutral" addition to the
-    dehydrogenated anions, which the averaged chain does not have (0.552 without it)."""
+    0.524 to 0.550, against the joint chain's 0.552 since its dehydrogenated anions also take associative detachment
+    alone (clean-up topic 5b, B1; 0.555 with their "as_neutral" addition before)."""
     lib = _v400_parents()
     env = Environment("lit", 1e3, 1e3, 3.0, 100.0, None)
     avg = population.Population(lib, WINDOWS)
@@ -2388,10 +2388,14 @@ def test_joint_observables_follow_the_networks_thresholds_and_deposit_shares():
 
 def test_super_hydrogenated_states_fill_in_shielded_gas_and_empty_under_uv():
     """Coronene and circumcoronene: in shielded gas H addition outruns the photo-loss of the extra H and the
-    Eley-Rideal abstraction releases H2; under a strong field the extra H go and <N_H>/N_H0 <= 1."""
+    Eley-Rideal abstraction releases H2; under a strong field the extra H go and <N_H>/N_H0 <= 1. With anions adding H
+    as neutrals (the bracket "as_neutral"), both fill; with the default "none" (clean-up topic 5b, D1) circumcoronene,
+    mostly anionic there, stays near N_H0 (0.004 super-H against 1.000 when its anions add H), coronene fills alike."""
     lib = _v400_parents()
-    pop = _joint(lib)
+    pop = _joint(lib, anion_h_addition="as_neutral")
+    default = _joint(lib).hydrogenation_summary(Environment("shielded", 1e-3, 1e4, 1.4, 100.0, None))
     shielded = pop.hydrogenation_summary(Environment("shielded", 1e-3, 1e4, 1.4, 100.0, None))
+    assert default["superh"][0] > 0.9 and default["superh"][1] < 0.1 * shielded["superh"][1]
     lit = pop.hydrogenation_summary(Environment("pdr", 1e4, 1e4, 1.4, 100.0, None))
     assert np.all(shielded["superh"] > 10.0 * lit["superh"]) and np.all(shielded["x"] > 1.0)
     assert np.all(lit["x"] <= 1.0 + 1e-3) and np.all(lit["superh"] < 1e-2)
