@@ -2858,7 +2858,8 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
     out = StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, k_h,
                      float(np.trapezoid(h * e_dep * dos.CM_PER_EV, e_dep)), float(recomb_power), lh, lh2,
                      tuple(l_freqs), tuple(l_emitted), lx["C2H2"], lx["Hp"], rf_power, tuple(l_rf))
-    if not (np.isfinite(out.emitted).all() and np.isfinite(out.k_h).all()
+    # k_h is not checked: nothing reads it since clean-up topic 5a G1 (review R4; the field stays for the cache format)
+    if not (np.isfinite(out.emitted).all()
             and all(np.isfinite(e).all() for e in out.ladder_emitted)
             and np.isfinite([out.k_up, out.absorbed]).all()):
         raise ValueError(f"basis of N_C {nc}, Z {z} is not finite")
