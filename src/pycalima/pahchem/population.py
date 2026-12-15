@@ -4264,28 +4264,43 @@ class Population:
         out = out.reshape(2, len(self.library), len(self.zs), N_EMITTING, SEQ_SLOTS).sum(axis=2)
         return out[0], out[1]
 
-    def _differing_flows(self, env):
-        """``_deposit_flows`` that differ from what the bases emit by more than round-off (none in a plain chain: its
-        captures run at k_up), their responses prepared (``_responses``)."""
-        flows = [fl for fl in self._deposit_flows(env) if abs(fl[4] - fl[5]) > ROUND_OFF * max(abs(fl[4]), abs(fl[5]))]
+    def _differing_flows(self, env, f=None):
+        """``_deposit_flows`` (at charge fractions ``f``, by default ``charge_matrix``'s) that differ from what the bases
+        emit by more than round-off (none in a plain chain: its captures run at k_up), their responses prepared
+        (``_responses``)."""
+        flows = [fl for fl in self._deposit_flows(env, f)
+                 if abs(fl[4] - fl[5]) > ROUND_OFF * max(abs(fl[4]), abs(fl[5]))]
         self._responses(dict.fromkeys((s, z, which) for s, z, which, *_ in flows))
         return flows
 
+    def _flow_parts(self, env):
+        """[(members, flows)]: ``_differing_flows`` and the hydrogenation members (a slice of k) they emit for, as
+        ``emission_weights`` weights the bases: N_H0 on ``charge_matrix``'s fractions and N_H0-1 ... on ``_charge_deh``'s
+        where two charge solves exist (clean-up topic 5a, review R1: before, every member took charge_matrix's), else
+        every member on the one."""
+        if not self._two_solves(env):
+            return [(slice(None), self._differing_flows(env))]
+        return [(slice(0, 1), self._differing_flows(env)),
+                (slice(1, None), self._differing_flows(env, self._charge_deh(env)))]
+
     def _deposit_bands(self, env, h):
         """dF[s, band]: the IR band power of ``_deposit_flows`` per molecule, weighted by the hydrogenation shares
-        ``h``[s, k], less the captures the bases already emit."""
+        ``h``[s, k], less the captures the bases already emit; each member's flows on its own charge fractions
+        (``_flow_parts``)."""
         shape = field_shape(env)
         key = ("deposit_bands", shape, tuple(self.windows.items()), self.local, self.band_convention)
         RB = self._arrays.setdefault(key, {})       # (s, z, which) -> band powers [index, k, band] per deposit
         dF = np.zeros((len(self.library), len(self.bands)))
-        for s, z, which, idx, rate, baked in self._differing_flows(env):
-            if (s, z, which) not in RB:
-                mol = self.library[s]
-                ladder, resp = self._response(mol, z, which)
-                RB[(s, z, which)] = [np.array([em @ self._window_matrix(mol, z, shape, np.asarray(ladder[k][0], dtype=float))
-                                               for k, (em, *_) in enumerate(members[:N_EMITTING])]) for members in resp]
-            b = RB[(s, z, which)][idx]
-            dF[s] += (rate - baked) * (h[s, : b.shape[0]] @ b)
+        for part, flows in self._flow_parts(env):
+            for s, z, which, idx, rate, baked in flows:
+                if (s, z, which) not in RB:
+                    mol = self.library[s]
+                    ladder, resp = self._response(mol, z, which)
+                    RB[(s, z, which)] = [np.array([em @ self._window_matrix(mol, z, shape, np.asarray(ladder[k][0],
+                                                                                                      dtype=float))
+                                                   for k, (em, *_) in enumerate(members[:N_EMITTING])]) for members in resp]
+                b = RB[(s, z, which)][idx]
+                dF[s] += (rate - baked) * (h[s, : b.shape[0]][part] @ b[part])
         return dF
 
     def deposit_modes(self, env):
@@ -4294,12 +4309,15 @@ class Population:
         these modes under its line profiles); what ``spectral_fit.molecule_table`` packs with the bases' modes."""
         h = self.emission_weights(env).sum(axis=1)
         out = {}
-        for s, z, which, idx, rate, baked in self._differing_flows(env):
-            w = rate - baked
-            ladder, resp = self._response(self.library[s], z, which)
-            for k, (em, *_) in enumerate(resp[idx][:N_EMITTING]):
-                if h[s, k] > 0.0:
-                    out.setdefault(s, []).append((np.asarray(ladder[k][0], dtype=float), w * h[s, k] * np.asarray(em, dtype=float)))
+        for part, flows in self._flow_parts(env):
+            for s, z, which, idx, rate, baked in flows:
+                w = rate - baked
+                ladder, resp = self._response(self.library[s], z, which)
+                members = list(enumerate(resp[idx][:N_EMITTING]))[part]
+                for k, (em, *_) in members:
+                    if h[s, k] > 0.0:
+                        out.setdefault(s, []).append((np.asarray(ladder[k][0], dtype=float),
+                                                      w * h[s, k] * np.asarray(em, dtype=float)))
         return out
 
     def deposit_spectra(self, env, nu_cm, fwhm_cm=None, shift_cm=None, band_shape=None, charges=None):
@@ -4317,20 +4335,21 @@ class Population:
         rows = self._arrays.setdefault(key, {})
         h = self.emission_weights(env).sum(axis=1)
         dP = np.zeros((len(self.library), nu.size))
-        for s, z, which, idx, rate, baked in self._differing_flows(env):
-            if charges is not None and z not in charges:
-                continue
-            w = rate - baked
-            if (s, z, which, idx) not in rows:
-                mol = self.library[s]
-                ladder, resp = self._response(mol, z, which)
-                rows[(s, z, which, idx)] = np.array([
-                    spectral_fit.shaped_spectrum(np.asarray(ladder[k][0], dtype=float), em, nu, band_shape)
-                    if band_shape is not None else
-                    self._line_spectrum(mol, z, shape, np.asarray(ladder[k][0], dtype=float), em, nu, fwhm_cm, shift_cm)
-                    for k, (em, *_) in enumerate(resp[idx][:N_EMITTING])])
-            R = rows[(s, z, which, idx)]
-            dP[s] += w * (h[s, : R.shape[0]] @ R)
+        for part, flows in self._flow_parts(env):
+            for s, z, which, idx, rate, baked in flows:
+                if charges is not None and z not in charges:
+                    continue
+                w = rate - baked
+                if (s, z, which, idx) not in rows:
+                    mol = self.library[s]
+                    ladder, resp = self._response(mol, z, which)
+                    rows[(s, z, which, idx)] = np.array([
+                        spectral_fit.shaped_spectrum(np.asarray(ladder[k][0], dtype=float), em, nu, band_shape)
+                        if band_shape is not None else
+                        self._line_spectrum(mol, z, shape, np.asarray(ladder[k][0], dtype=float), em, nu, fwhm_cm, shift_cm)
+                        for k, (em, *_) in enumerate(resp[idx][:N_EMITTING])])
+                R = rows[(s, z, which, idx)]
+                dP[s] += w * (h[s, : R.shape[0]][part] @ R[part])
         return dP
 
     def deposit_powers(self, env):
@@ -4340,10 +4359,11 @@ class Population:
         ``deposit_spectra`` integrates to over all frequencies."""
         h = self.emission_weights(env).sum(axis=1)
         dE = np.zeros((len(self.library), len(self.zs)))
-        for s, z, which, idx, rate, baked in self._differing_flows(env):
-            _, resp = self._response(self.library[s], z, which)
-            e = np.array([float(np.sum(em)) for em, *_ in resp[idx][:N_EMITTING]])
-            dE[s, z - self.zmin] += (rate - baked) * (h[s, : e.size] @ e)
+        for part, flows in self._flow_parts(env):
+            for s, z, which, idx, rate, baked in flows:
+                _, resp = self._response(self.library[s], z, which)
+                e = np.array([float(np.sum(em)) for em, *_ in resp[idx][:N_EMITTING]])
+                dE[s, z - self.zmin] += (rate - baked) * (h[s, : e.size][part] @ e[part])
         return dE
 
     def _jump_rates(self, env, up):

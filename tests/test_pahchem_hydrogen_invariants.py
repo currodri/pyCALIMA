@@ -446,3 +446,22 @@ def test_sequential_option_checks():
         P.Population(lib, WINDOWS, params=replace(SEQ, loss_products="warm"))
     with pytest.raises(NotImplementedError):
         hydrogen_tracking.population_chains(_pop(SEQ), CELLS["C54 transition"])
+
+
+# -- review findings (R1-R5) ----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("cell", ["translucent", "V14 diffuse"])
+def test_deposit_emission_of_dehydrogenated_members_takes_their_charge_fractions(cell, monkeypatch):
+    """Review R1: the deposits' emission of N_H0 is evaluated on charge_matrix's fractions and that of N_H0-1 ... on
+    ``_charge_deh``'s, as ``emission_weights`` weights the bases: with f_deh replaced by f, N_H0's part is unchanged
+    (bitwise) and the dehydrogenated members' part moves."""
+    env = CELLS[cell]
+    pop = P.Population(_raw(), WINDOWS)
+    h = pop.emission_weights(env).sum(axis=1)
+    h0, h1 = h.copy(), h.copy()
+    h0[:, 1:], h1[:, 0] = 0.0, 0.0
+    a0, a1 = pop._deposit_bands(env, h0), pop._deposit_bands(env, h1)
+    assert pop._two_solves(env)
+    monkeypatch.setattr(pop, "_charge_deh", pop.charge_matrix)
+    b0, b1 = pop._deposit_bands(env, h0), pop._deposit_bands(env, h1)
+    assert np.array_equal(a0, b0)
+    assert np.abs(a1[0] - b1[0]).max() > 1e-6 * np.abs(b1[0]).max()          # C24H12, whose f_deh differs
