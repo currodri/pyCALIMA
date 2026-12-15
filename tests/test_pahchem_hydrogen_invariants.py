@@ -423,6 +423,21 @@ def test_sequential_h_budget_closes_with_jumps(cell):
     assert np.all(np.abs(fl["h_uptake"] - lost) <= 1e-10 * np.maximum(fl["h_uptake"], 1e-300)), cell
 
 
+@pytest.mark.parametrize("cell", SEQ_CELLS)
+def test_sequential_events_sum_to_the_cold_losses_between_the_nodes(cell):
+    """At a G0 between the table nodes (2e3, 1.7) the sequential events summed over outcomes are the cold chain's H and
+    H2 losses (its lh + lh2 less the single steps the sequential chain keeps), to round-off (review S1: each outcome
+    interpolated log-log on its own summed to 2.6e-2 less for C54H18)."""
+    env = CELLS[cell]
+    assert not np.isin(env.g0, P.K_H_G0_GRID)
+    cold, seq = _pop(), _pop(SEQ)
+    lh_c, lh2_c = cold._chain_terms(env)[:2]
+    lh_s, lh2_s = seq._chain_terms(env)[:2]
+    jh, jh2 = seq._chain_jumps(env)
+    want = (lh_c + lh2_c) - (lh_s + lh2_s)
+    assert np.all(np.abs((jh + jh2).sum(axis=2) - want) <= 1e-12 * np.maximum(want.max(axis=1, keepdims=True), 1e-300))
+
+
 def _dense_jumps(K, k_add, digits=60):
     mp = pytest.importorskip("mpmath")
     Kn = K.sum(axis=2)

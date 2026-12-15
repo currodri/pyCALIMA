@@ -4501,7 +4501,25 @@ class Population:
         either ``Params.loss_products`` (the tables are ``_seq_ladders``')."""
         shape = field_shape(env)
         _, _, sp, rp = self._seq_ladders(shape)
-        return {"sink": self._interp_g0(sp, env.g0, shape), "reinjected": self._interp_g0(rp, env.g0, shape)}
+        sink = self._interp_g0(sp, env.g0, shape)
+        return {"sink": sink, "reinjected": self._interp_share(rp[..., None, :], sp, env.g0, shape)[..., 0] * sink}
+
+    def _interp_share(self, parts, total, g0, shape):
+        """parts[..., o, node] / total[..., node] at ``g0``, linear in ln G0 between ``g0_nodes`` (the first node's below
+        them, 0 at G0 = 0 and where the total is 0): the shares of a table whose total ``_interp_g0`` interpolates. Their
+        product with it keeps that total (review S1: each part interpolated log-log on its own summed to less, -2.6e-2
+        for C54H18 between the nodes)."""
+        nodes = g0_nodes(shape)
+        t = np.asarray(total)[..., None, :]
+        w = np.divide(parts, t, out=np.zeros(np.broadcast(parts, t).shape), where=t > 0.0)
+        if g0 == 0.0:
+            return np.zeros(w.shape[:-1])
+        if g0 <= nodes[0]:
+            return w[..., 0]
+        x = np.log(g0)
+        i = max(min(np.searchsorted(np.log(nodes), x), nodes.size - 1), 1)
+        u = (x - np.log(nodes[i - 1])) / (np.log(nodes[i]) - np.log(nodes[i - 1]))
+        return w[..., i - 1] * (1.0 - u) + w[..., i] * u
 
     def _chain_jumps(self, env, f=None, f_deh=None):
         """(jh, jh2)[s, k, o] [s^-1]: the sequential loss events of N_H0 ... N_H0-3 by outcome (``seq_slot``) that start
@@ -4515,7 +4533,10 @@ class Population:
             f_deh = f if given else self._charge_deh(env)
         shape = field_shape(env)
         tab, tab2 = self._seq_ladders(shape)[:2]
-        rh, rh2 = self._interp_g0(tab, env.g0, shape), self._interp_g0(tab2, env.g0, shape)
+        th, th2, _, _ = self._ladders(shape)
+        # the outcome shares times the cold totals as ``_chain_terms`` interpolates them (review S1)
+        rh = self._interp_share(tab, th, env.g0, shape) * self._interp_g0(th, env.g0, shape)[..., None]
+        rh2 = self._interp_share(tab2, th2, env.g0, shape) * self._interp_g0(th2, env.g0, shape)[..., None]
         dh, dh2 = self._deposit_jumps(env, f)
         jh = np.einsum("sz,szko->sko", f, rh) + dh
         jh2 = np.einsum("sz,szko->sko", f, rh2) + dh2
