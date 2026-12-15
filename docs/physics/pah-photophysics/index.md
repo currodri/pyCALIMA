@@ -56,8 +56,8 @@ are:
 | Electron capture and attachment | `capture_model = "lab_cold"` (cation sticking fitted to four photo-ion rates), `attachment_model = "size"` (a logistic in $N_{\rm C}$ with `attachment_f_low = 0.003`, `attachment_nc_half = 50`, `attachment_nc_power = 10`), `sticking_neutral = "statistical"` | {doc}`charge-balance` |
 | Ion collisions | `ion_neutral_efficiency = 0.9`, `mn_efficiency = 0.58`, `associative_detachment = "dehydrogenated"`, `metal_adducts = False` | {doc}`charge-balance` |
 | Recombination | `recombination_heating = True`, `recombination_dissociation = True` | {doc}`charge-balance` |
-| H and H₂ loss | `rate_form = "rrkm"` | {doc}`hydrogenation` |
-| Hydrogenation chain | `hydrogen_chain = "charge_averaged"`, `superh_chemistry = "andrews16"` | {doc}`hydrogenation` |
+| H and H₂ loss | `rate_form = "rrkm"` with West et al.'s (2018) $(E_0\ [{\rm eV}], \Delta S\ [{\rm J\,K^{-1}\,mol^{-1}}])$: `h_even = (4.41, 12.0)` (first H, $\sigma = N_{\rm H}$), `h_odd = (3.16, 10.0)` (the radical's H, $\sigma = 1$), `h2 = (4.58, 40.0)`; own stripped modes for $N_{\rm H,0} \ldots N_{\rm H,0}-3$ (`modes = "parent"` is `BaselineModel`'s); `loss_products = "cold"` (`"sequential"` with `loss_ker = "klots"` is opt-in) | {doc}`hydrogenation` |
+| Hydrogenation chain | `hydrogen_chain = "charge_averaged"` ($N_{\rm H} = 0 \ldots N_{\rm H,0}$, rates averaged over the charge; the dehydrogenated molecules have their own charge distribution, with `associative_detachment = "dehydrogenated"`); H addition `addition_cation = 1.4e-10` cm³ s⁻¹ and, on neutrals, 0.07 of the geometric rate (`addition_neutral_scale = 1.0`); `superh_chemistry = "andrews16"` (the joint chain only) | {doc}`hydrogenation` |
 | Carbon loss, top charge | `c2h2_loss`, `carbon_loss = "leger89"`, `fission = True`, `disruption = disruption.PAH` | {doc}`destruction` |
 | Cosmic rays, hot gas | off (`cosmic_rays = False`, `hot_gas = False`) | {doc}`energetic-particles` |
 | IR band shapes | the `legacy` band convention | {doc}`emission` |

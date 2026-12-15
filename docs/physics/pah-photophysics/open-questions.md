@@ -58,16 +58,57 @@ gives the details.
   measurement exists between 24 and 60 carbon atoms. Thermal attachment rates of PAHs of 24 to 60 carbon atoms with
   known electron affinities, and pentacene$^-$ modes, would settle it. ({doc}`charge-balance`)
 - **Intact PAH$^-$ + H.** Associative detachment is measured only on dehydrogenated anions (Demarais et al. 2012,
-  $7.8\times10^{-10}$ cm$^3$ s$^{-1}$, $\pm$ 50 %), and the default applies it to those alone. For an intact
-  anion it decides the anion fraction of dense gas wherever $7.8\times10^{-10}\,n({\rm H})$ exceeds the photodetachment
+  $7.8\times10^{-10}$ cm$^3$ s$^{-1}$, $\pm$ 50 %). The default gives it to the dehydrogenated molecules' anions alone: their
+  charge distribution has it, the intact molecule's does not. For an intact
+  anion it would decide the anion fraction of dense gas wherever $7.8\times10^{-10}\,n({\rm H})$ exceeds the photodetachment
   rate, from $n({\rm H})$ = 9 to 84 cm$^{-3}$ with old-star light and from 0.03 to 0.05 cm$^{-3}$ without. At $10^4$ cm$^{-3}$
   the anion fraction of C$_{24}$H$_{12}$ to C$_{96}$H$_{24}$ is $4\times10^{-5}$ to 0.24 with the default and $3\times10^{-7}$ to $3\times10^{-4}$ if
-  it applies to every anion (with old-star light). A measurement or a calculation of PAH$^-$ + H for an intact
-  anion would settle it. ({doc}`charge-balance`)
+  it applies to every anion (with old-star light). The anion fraction of dense C$_{54}$H$_{18}$ also differs between the
+  population (0.52) and the comparison model `BaselineModel` (0.97), through the photodetachment field alone: the population's
+  starts at 0.5 eV and the comparison model's at 5 eV. A measurement or a calculation of PAH$^-$ + H for an intact
+  anion would settle it. ({doc}`charge-balance`, {doc}`hydrogenation`)
 - **Where the energy of ion reactions goes.** A charge transfer onto a neutral deposits all of IP(X) $-$ IP(0) in the
   cation, an upper bound, and a mutual neutralisation deposits nothing, its energy going to the atom's excitation.
   In a translucent cloud the mutual neutralisation releases 160 times the charge-transfer energy. Product-state
   resolved charge transfer and mutual neutralisation on PAHs would settle it. ({doc}`charge-balance`)
+- **H addition to neutral PAHs.** No gas-phase rate or cross section of H + a neutral, dehydrogenated PAH is measured. The
+  default, 0.07 of the geometric rate ($\sigma_{\rm geo}$ = 35.7 Å$^2$ $N_{\rm C}/24$), is Andrews et al.'s (2016) transfer of
+  Demarais et al.'s cation efficiency (7 % of the Langevin rate) to a different reference rate. It is $3.6\times10^{-11}$ cm$^3$ s$^{-1}$ for
+  C$_{24}$H$_{12}$ at 100 K, an effective cross section of 2.5 Å$^2$. Films give 0.7 to 13 Å$^2$ per molecule (Thrower et al. 2012;
+  Mennella et al. 2012), calculations only barriers on intact coronene (60 meV for the first H, none for the second, 30 meV
+  for the third; Rauls & Hornekær 2008), and Montillaud et al. (2013) take zero, or $3\times10^{-13}$ to $3\times10^{-11}$. Multiplying the rate by 3 moves the
+  transition $G_0$ by 1.25 (C$_{96}$H$_{24}$), 1.6 (C$_{54}$H$_{18}$) and 3 (C$_{24}$H$_{12}$). Gas-phase rates or cross sections of H + radical PAHs, from theory or
+  experiment, would settle it. ({doc}`hydrogenation`)
+- **Loss parameters beyond coronene-type cations.** One $(E_0, \Delta S)$ pair per channel serves every charge and size. It is
+  measured on cations of up to 24 carbon atoms (West et al. 2018: $\pm$ 0.6 to 1.3 eV, $\pm$ 28 to 100 J K$^{-1}$ mol$^{-1}$), and the
+  radical's pair mixes subsets: the six sp$^2$ second-H fits average 3.06 eV and $\Delta S$ = 5.8, all eight 3.36 eV and 10.6, and
+  the default takes West et al.'s 3.16 eV (which includes earlier data) with $\Delta S$ = 10. DFT puts the cation's first H at
+  4.86 to 5.2 eV (Holm et al. 2011; Paris et al. 2014; Castellanos et al. 2018a) against the measured 4.41 eV, the neutral's
+  0.1 to 0.5 eV lower, and the dication's sign is disputed ($-0.5$ eV, Holm et al.; $+0.34$ eV, Paris et al.); no anion is
+  measured. The transition $G_0$ of C$_{54}$H$_{18}$ changes by a factor of up to 16 over West et al.'s second-H pairs. **The degeneracy**: the model
+  takes $\sigma = N_{\rm H}$ for the first H and 1 for the radical's, while West et al.'s supporting data assign it site by
+  site (coronene$^+$: 12 = $N_{\rm H}$, reproduced exactly at $E_0$ = 4.34 eV; the first H of dibenzo[a,l]pyrene: 2; the second
+  H: 1, 2 or 5). Calculated barriers of each site, with $\Delta S$ for each charge, and iPEPICO or collision-induced k(E) of
+  cations above 24 carbon atoms and of neutrals and anions, would settle it. ({doc}`hydrogenation`)
+- **Rates of the deeper states.** The loss rates are computed for $N_{\rm H,0}$ to $N_{\rm H,0}-3$. States with more H lost take
+  those of $N_{\rm H,0}-2$ (an even number lost; the H loss scaled by $N_{\rm H}$) or $N_{\rm H,0}-3$ (an odd number), which is
+  ad hoc. Giving every state its own stripped modes multiplies the transition $G_0$ by 0.91, 0.54 and 0.65 for C$_{24}$H$_{12}$,
+  C$_{54}$H$_{18}$ and C$_{96}$H$_{24}$, so the mapping can decide C$_{54}$H$_{18}$'s transition, and those modes are poor themselves
+  (dehydrogenated modes, above). Modes along the dehydrogenation ladder would let the deep states have their own rates.
+  ({doc}`hydrogenation`)
+- **Kinetic energy release and sequential losses.** By default the product of an H loss restarts cold. The opt-in
+  `loss_products="sequential"` keeps $E - E_0 -$ KER and lets it lose again, with a statistical KER. The only
+  measurements are Ling et al.'s (1995) for the pyrene cation (0.35 eV for H, 0.24 eV for the consecutive H, 0.61 eV for H$_2$), at
+  microseconds and high excess energy, none near threshold. The option stays off because the IR emission of a state comes from
+  a cascade without loss channels, which radiates the energy the losses remove (29 % of the absorbed power for
+  C$_{24}$H$_{12}^+$, +41 % in its IR). Measured KER distributions of H loss from PAH cations near threshold, and an
+  emission side that conserves the product's energy, would settle it. ({doc}`hydrogenation`)
+- **No anchor for interstellar hydrogenation.** Montillaud et al. (2013) and Andrews et al. (2016) disagree by about two orders of
+  magnitude on when C$_{54}$H$_{18}$ dehydrogenates; this model needs 2.9 to 3.4 orders of magnitude more $G_0/n({\rm H})$ than
+  Montillaud et al. and keeps C$_{54}$H$_{18}$ intact in NGC 7023, where Andrews et al. find it partly dehydrogenated. Ekern et al.
+  (1997, 1998) measured no critical size (cations of up to 24 carbon atoms dehydrogenate fully in multiphoton lamp conditions). Only
+  model-to-model comparisons exist. Observed hydrogenation states (aliphatic-to-aromatic band ratios, a 5.1 to 5.2 $\mu$m C-C
+  band) or laboratory k(E) at low rates would settle it. ({doc}`hydrogenation`)
 - **Absorption below 1 eV.** The low-lying bands of ions are TD-LDA's, and no measurement constrains them below
   about 0.5 eV. They carry up to 9.5 % of the energy the ions absorb in the Draine field with old stars, and up
   to 19 % of the photodetachment of coronene$^-$. Near-infrared strengths of large cations and anions, and
@@ -127,8 +168,12 @@ gives the details.
   ({doc}`molecules-cascade`)
 - **C-H stretch intensities** are PAHdb's as released. Matrix-isolation ($-0.29$ dex) and gas-phase ($-0.17$ dex)
   scales are opt-in, calibrated on neutrals only. ({doc}`molecules-cascade`)
-- **Dehydrogenated modes** are the parent's, stripped of C-H modes. They miss the bands a dehydrogenated state
-  gains, and fail for dications and bare skeletons. ({doc}`molecules-cascade`)
+- **Dehydrogenated modes** are the parent's, stripped of C-H modes, for up to three H lost. The IR power is right within a few
+  per cent for one or two H lost, but 2.4 to 2.6 times too high for dications and 0.08 to 0.18 of the right value for bare
+  skeletons, because a dehydrogenated state gains bands (a weak 5.1 $\mu$m C-C band, the bare skeleton's strong C-C band)
+  that no rescaling of the parent's modes produces. States with more H lost have no modes at all
+  and take the loss rates of the states above them. Computed modes along the dehydrogenation ladder, for the neutrals and ions
+  of the library, would settle it. ({doc}`molecules-cascade`, {doc}`hydrogenation`)
 - **Missing carriers:**
   - aliphatic side groups for the 3.4 µm complex;
   - clusters for the 11.25 µm component;
@@ -138,7 +183,7 @@ gives the details.
 
 - Vibrational modes, ionisation potentials and electron affinities along the
   hydrogenation ladder, beyond what our own B3LYP calculations cover.
-- Barriers for H and H₂ loss.
+- Barriers and k(E) for H and H₂ loss of neutral, anionic and large (above 24 carbon atoms) PAHs, site by site, and the rate of H + a neutral PAH radical.
 - UV cross sections of each charge and hydrogenation state, and gas-phase spectra of compact neutral PAHs of
   54 or more carbon atoms to test the band positions.
 - Photo-ion recombination rates of cations of 24 or more carbon atoms or of C₆₀⁺ (none measured above C₁₆), and

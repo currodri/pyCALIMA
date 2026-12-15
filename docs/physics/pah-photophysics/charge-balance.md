@@ -205,8 +205,10 @@ a way over the Coulomb barrier (hot gas is in {doc}`energetic-particles`).
 **Associative detachment.** PAH$^-$ + H $\to$ PAH-H + e$^-$ at $7.8\times10^{-10}$ cm$^3$ s$^{-1}$ (Demarais et al. 2012,
 $\pm$ 50 %) frees an electron. It was measured on dehydrogenated anions only (C$_6$H$_5^-$, C$_{10}$H$_7^-$, C$_{14}$H$_9^-$), with
 efficiencies of 0.42, 0.34 and 0.30 falling with size, and nothing is measured for an intact anion. The default
-(`associative_detachment="dehydrogenated"`) therefore applies it to the dehydrogenated anions only. The charge chain follows the intact
-molecule, so by default the reaction does not act on it; `"all"` applies it to every anion.
+(`associative_detachment="dehydrogenated"`) therefore applies it to the dehydrogenated anions only. The molecules that have lost H
+($N_{\rm H} < N_{\rm H,0}$) get their own charge distribution, which includes the reaction; the intact molecule's does not, unless
+`"all"` applies it to every anion. The hydrogenation distribution says which share of a molecule is intact
+({doc}`hydrogenation`).
 
 **Metal adducts.** With `metal_adducts=True`, Na$^+$, Mg$^+$, Fe$^+$ and Si$^+$ also bind to a neutral below the
 charge-transfer threshold, as a $+1$ step at the same Langevin rate. No formation rate is measured: Caraiman & Böhme
@@ -230,15 +232,15 @@ exciting the atom. The deposits are followed in the IR emission and the loss rat
 
 **Dense gas.** Associative detachment decides the anion fraction when photodetachment is weak. Equal to the photodetachment
 rate at $n({\rm H})$ of 9 to 84 cm$^{-3}$ with old-star light and 0.03 to 0.05 cm$^{-3}$ without, it can empty the anions
-of dense shielded gas if it applies to the intact molecule, as the figure shows. This is not settled
-({doc}`open-questions`).
+of dense shielded gas if it applies to the intact molecule, as the figure shows. There almost every molecule is intact, so the
+default distribution is the intact one. This is not settled ({doc}`open-questions`).
 
 ```{figure} ../../_static/pah_photophysics/04-charge-balance/anion_vs_nH.png
 :width: 100%
 :alt: Anion fraction of three PAHs against the hydrogen density, for the default associative detachment and for every anion, with and without old-star light.
 
 The anion fraction of three PAHs in a dense, shielded cell ($G_0 = 10^{-3}$, $n_e = 10^{-3}$ cm$^{-3}$, 10 K) against
-$n({\rm H})$. Solid lines: the default, associative detachment on dehydrogenated anions only (none in the chain).
+$n({\rm H})$. Solid lines: the default, the intact molecule's distribution, which has no associative detachment (the dehydrogenated molecules' has it).
 Dashed: it applies to every anion. Dotted lines: where $7.8\times10^{-10}\,n({\rm H})$ equals the photodetachment rate. The
 left panel has the Draine field with old-star light, the right panel without.
 ```
@@ -328,7 +330,12 @@ each cloud's own $\psi$.
 - `electron_source`, the electrons freed by photoionisation, photodetachment and associative detachment minus those captured,
   with `proton_source` and `carbon_ion_source` for the hot ions' emission, and `carbon_accretion`;
 - the energies `gamma_pe` and `lambda_rec`, and `lambda_coll` in hot gas;
-- the charge fractions `f`.
+- the charge fractions `f` (the intact molecules'), `f_deh` (the dehydrogenated molecules', with associative detachment) and
+  `f_mix`, their mixture weighted by the intact share, $f_{\rm mix} = p(N_{\rm H,0})\,f + [1 - p(N_{\rm H,0})]\,f_{\rm deh}$. The
+  ion rates, `electron_source` (which includes the electrons of the dehydrogenated anions' associative detachment), `gamma_pe` and
+  `lambda_rec` are evaluated on `f_mix`. It changes the heating of C$_{24}$H$_{12}$ near its
+  transition by up to 4 % and the cooling by up to 0.6 %, and both by less than $10^{-4}$ for C$_{54}$H$_{18}$ and larger, so the figure and table above stand;
+- `h2_source` and `h_sink`, the H$_2$ released and the net H taken up by the hydrogenation chain ({doc}`hydrogenation`).
 
 The budgets close to round-off. The electrons freed, less those captured, equal the protons emitted less the charge the
 ions take, to $2\times10^{-15}$ of the capture flux. The recombination deposit equals the number of captures times
@@ -348,7 +355,7 @@ chain (`hydrogen_chain="joint"`).
 | `Params.sticking_neutral` | `"statistical"` | a number | `BaselineModel` only: a fixed $f\,s_e$ (ad hoc); the population raises |
 | `Params.mn_efficiency` | 0.58 | any | mutual neutralisation, Shuman et al. (2014) |
 | `Params.ion_neutral_efficiency` | 0.9 | any | charge transfer onto neutrals, Canosa et al. (1995) |
-| `Params.associative_detachment` | `"dehydrogenated"` | `"all"` | PAH$^-$ + H on dehydrogenated anions only (Demarais et al. 2012); `"all"` applies it to every anion |
+| `Params.associative_detachment` | `"dehydrogenated"` | `"all"` | PAH$^-$ + H on the dehydrogenated molecules' anions only, not the intact molecule's (Demarais et al. 2012); `"all"` applies it to every anion |
 | `Params.metal_adducts` | `False` | `True` | Na$^+$, Mg$^+$, Fe$^+$, Si$^+$ binding below the charge-transfer threshold; unmeasured |
 | `Params.recombination_heating` | `True` | `False` | each capture deposits IP $+\ \langle E_k\rangle$ in the molecule |
 | `Params.recombination_dissociation` | `True` | `False` | those deposits also drive the loss of H and H$_2$; `False` leaves them as infrared emission only |
