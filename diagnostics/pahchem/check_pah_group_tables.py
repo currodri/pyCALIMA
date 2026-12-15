@@ -89,8 +89,8 @@ def main():
         for env in cells():
             gr = pop.gas_rates(env, x)
             zi = [z - pop.zmin for z in G.CHARGES]
-            f_pop = (x @ gr["f"])[zi]
-            f_pop[-1] += (x @ gr["f"])[zi[-1] + 1:].sum()             # +3 where the molecule has it: the table's +2
+            f_pop = (x @ gr["f_mix"])[zi]                             # the fractions of gas_rates' budget (topic 5a D1)
+            f_pop[-1] += (x @ gr["f_mix"])[zi[-1] + 1:].sum()         # +3 where the molecule has it: the table's +2
             ref = dict(f=f_pop, gamma=gr["gamma_pe"], lam=gr["lambda_rec"],
                        cplus=gr["alpha_mn"]["C+"] + gr["alpha_ct"]["C+"])
             ss = [table_rates(t, env, VAL_L0, VAL_L1) for t in single]
