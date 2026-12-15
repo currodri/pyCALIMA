@@ -98,6 +98,16 @@ class Params:
     # h2: West+18 Table 1 R15 perylene+, 4.58 +- 1.3 eV, dS 40 +- 69 (R22 DB[a,e]P: 4.46, 56); the direct channel only
     # (Castellanos+18a: H2 through aliphatic isomers dominates for N_C >= 32, not modelled)
     h2: tuple = (4.58, 40.0)
+    # population "charge_averaged" only: what an H or H2 loss leaves (clean-up topic 5a, F1; the user's D5 (c), opt-in
+    # until topic 8). "cold" (the default): the product starts cold, and every loss event removes one H or one H2.
+    # "sequential": the product keeps E - E0 - KER and may lose more H in the same event (``population.SeqCascade``),
+    # so the loss tables become rates of events removing n = 1 ... 4 H (``Population._seq_ladders``; n > 4 counted as 4
+    # and reported) and the chain takes -n jumps. ``loss_ker``: the kinetic energy each loss carries off, "klots" (k_B T
+    # of the product at E - E0, statistical: no PAH measurement besides Ling+95's MIKES KER of pyrene+, 0.24-0.35 eV for H
+    # and 0.61 eV for H2, at microseconds and high excess energy), "zero" (the upper bound on further losses), or a
+    # number [eV] (a test hook: a huge one gives "cold")
+    loss_products: str = "cold"
+    loss_ker: str | float = "klots"
     h_superh_e0: tuple = (1.40, 1.55)        # Z <= 0, Z > 0
     h_superh_ds: float = 12.0
     # BaselineModel only (a Population raises on anything but "rrkm"): "rrkm", or "arrhenius_te", Andrews+16's "RRKM in

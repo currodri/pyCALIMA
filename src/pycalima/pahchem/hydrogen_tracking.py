@@ -159,9 +159,13 @@ def population_chains(pop, env):
     the deposits, the protons past an emission-limited ladder top and the hot ions' knock-outs. Its steady state is the
     population's (tests/test_pahchem_hydrogen_tracking.py). It has no super-hydrogenated states, and one set of charge
     fractions below N_H0. ``Population.joint_networks`` (``Params.hydrogen_chain = "joint"``) gives the joint
-    (Z, N_H) networks instead, with super-hydrogenated states and a charge per N_H."""
+    (Z, N_H) networks instead, with super-hydrogenated states and a charge per N_H. Not with ``Params.loss_products =
+    "sequential"`` (raises): PAHNetwork has no -n jumps."""
     from pycalima.pahchem import population as P
 
+    if pop.p.loss_products != "cold":
+        raise NotImplementedError("population_chains with loss_products='sequential': its -n jumps are not built "
+                                  "(clean-up topic 5a, F1)")
     lh, lh2, k_add, per_mol, per_h = pop._chain_terms(env)
     out = []
     for s, mol in enumerate(pop.library):

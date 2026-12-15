@@ -332,3 +332,117 @@ def test_population_raises_on_rate_form_while_baseline_keeps_it():
     ka = BaselineModel("C24", sp, Params())._channel_rate(12, 1, "H")
     kb = BaselineModel("C24", sp, replace(Params(), rate_form="arrhenius_te"))._channel_rate(12, 1, "H")
     assert ka.shape == kb.shape and not np.allclose(ka, kb)
+
+
+# -- sequential loss products (F1, Params.loss_products = "sequential") ------------------------------------------------
+SEQ = Params(loss_products="sequential")
+SEQ_CELLS = ("C54 transition", "V14 diffuse")
+
+
+def _seq_k(pop, env):
+    """[K[m, n - 1, h]] of every molecule of the sequential chain at ``env`` (``Population._h_jump_rates``)."""
+    lh, lh2, k_add, per_mol, per_h = pop._chain_terms(env)
+    return pop._h_jump_rates(env, lh, lh2, per_mol, per_h), k_add
+
+
+def test_sequential_outcomes_conserve_probability():
+    """``SeqCascade``: each column of the outcome distribution sums to 1, and the H-first (H2-first) events sum to the
+    cold single-event yields P(H) (P(H2)), to 1e-12, for C24H12+ (every H-loss event above 13.6 eV removes >= 2 H)."""
+    mol = P.calibrate_thresholds(_raw(("C24H12 (18)",)))[0]
+    p = Params()
+    inp = P._basis_inputs(mol, 1, ("draine",), 100.0, 21.5 * 8065.54, p)
+    for ker in ("klots", "zero"):
+        sq = P.SeqCascade(inp["ladder"], inp["extras"], mol.edges.get("solo", 0), p.h_even, p.h_odd, p.h2, 45.0, ker)
+        _, Y = P._single_event_yields(*inp["ladder"][0], p.h_even, p.h_odd, p.h2, 45.0, inp["extras"][0])
+        vh, vh2 = sq.first(0)
+        assert np.abs(sq.outcomes(0).sum(axis=0) - 1.0).max() <= 1e-12
+        assert np.abs(vh.sum(axis=0) - Y["H"]).max() <= 1e-12
+        assert np.abs(vh2.sum(axis=0) - Y["H2"]).max() <= 1e-12
+        n_o, _ = P.seq_outcomes()
+        e = sq.energy_cm >= 14.0 * 8065.54
+        assert np.all(vh[n_o == 1][:, e].sum(axis=0) <= 1e-6 * vh[:, e].sum(axis=0))
+
+
+def test_sequential_tables_sum_to_the_cold_tables():
+    """The sequential photon tables summed over outcomes are the bases' ladder_h and ladder_h2 (to 1e-12)."""
+    pop = _pop(SEQ)
+    shape = P.field_shape(CELLS["C54 transition"])
+    jh, jh2, _, _ = pop._seq_ladders(shape)
+    th, th2, _, _ = pop._ladders(shape)
+    assert np.abs(jh.sum(axis=3) - th).max() <= 1e-12 * th.max()
+    assert np.abs(jh2.sum(axis=3) - th2).max() <= 1e-12 * th2.max()
+
+
+@pytest.mark.parametrize("cell", SEQ_CELLS)
+def test_sequential_with_an_infinite_ker_is_cold(cell):
+    """With a KER that takes the whole residual energy (``Params.loss_ker`` 1e3 eV, the test hook) every event removes
+    one H or one H2: the sequential chain is the cold chain (1e-10 in ln f where f > 1e-300) and so is its H2."""
+    env = CELLS[cell]
+    cold, seq = _pop(), _pop(Params(loss_products="sequential", loss_ker=1e3))
+    for a, b in zip(cold._chain_distributions(env), seq._chain_distributions(env)):
+        on = a > 1e-300
+        assert np.array_equal(on, b > 1e-300)
+        assert np.max(np.abs(np.log(a[on]) - np.log(b[on]))) <= 1e-10, cell
+    np.testing.assert_allclose(seq._chain_h_flows(env)["h2"], cold._chain_h_flows(env)["h2"], rtol=1e-10, atol=1e-300)
+
+
+@pytest.mark.parametrize("cell", SEQ_CELLS)
+def test_sequential_h_budget_closes_with_jumps(cell):
+    """With -n jumps the H taken equals the H atoms (protons included) + 2 x H2 released, to 1e-10 of the uptake, and an
+    event removing n H counts n (-H-H: 2 H atoms, no H2)."""
+    pop = _pop(SEQ)
+    fl = pop._chain_h_flows(CELLS[cell])
+    lost = fl["h_atoms"] + fl["protons"] + 2.0 * fl["h2"]
+    assert np.all(np.abs(fl["h_uptake"] - lost) <= 1e-10 * np.maximum(fl["h_uptake"], 1e-300)), cell
+
+
+def _dense_jumps(K, k_add, digits=60):
+    mp = pytest.importorskip("mpmath")
+    Kn = K.sum(axis=2)
+    n = Kn.shape[0]
+    with mp.workdps(digits):
+        Q = mp.zeros(n, n)
+        for m in range(n):
+            for q in range(1, min(m, Kn.shape[1]) + 1):
+                Q[m, m - q] += mp.mpf(float(Kn[m, q - 1]))
+            if m < n - 1:
+                Q[m, m + 1] += mp.mpf(float(k_add))
+            Q[m, m] = -mp.fsum(Q[m, j] for j in range(n) if j != m)
+        A = Q.T
+        for j in range(n):
+            A[n - 1, j] = 1
+        b = mp.zeros(n, 1)
+        b[n - 1] = 1
+        return np.array([float(v) for v in mp.lu_solve(A, b)])
+
+
+@pytest.mark.parametrize("cell", SEQ_CELLS)
+def test_jump_kernels_agree_with_a_dense_solve(cell):
+    """The jump chain's numba kernel and ``_chain_jumps_exact`` agree with a 60-digit dense solve to 1e-10 in ln f
+    (f > 1e-300); the least squares (``_chain_jumps_numpy``, the solve without addition) to 1e-8 absolute (it resolves f only to
+    ~1e-9 absolute, as the cold chain's least squares, pahchem audit m2)."""
+    K, k_add = _seq_k(_pop(SEQ), CELLS[cell])
+    for Ks, ka in zip(K, k_add):
+        d = _dense_jumps(Ks, ka)
+        on = d > 1e-300
+        for x in (P._chain_distribution_jumps(Ks, ka), P._chain_jumps_exact(Ks.sum(axis=2), ka)):
+            assert np.array_equal(on, x > 1e-300)
+            assert np.max(np.abs(np.log(x[on]) - np.log(d[on]))) <= 1e-10, cell
+        assert np.max(np.abs(P._chain_jumps_numpy(Ks, ka) - d)) <= 1e-8, cell
+
+
+def test_sequential_option_checks():
+    """"sequential" takes the charge-averaged chain only, loss_ker its three forms, and hydrogen_tracking raises."""
+    from dataclasses import replace
+
+    from pycalima.pahchem import hydrogen_tracking
+
+    lib = _raw(("C24H12 (18)",))
+    with pytest.raises(NotImplementedError):
+        P.Population(lib, WINDOWS, params=replace(SEQ, hydrogen_chain="joint"))
+    with pytest.raises(ValueError, match="loss_ker"):
+        P.Population(lib, WINDOWS, params=replace(SEQ, loss_ker="hot"))
+    with pytest.raises(ValueError, match="loss_products"):
+        P.Population(lib, WINDOWS, params=replace(SEQ, loss_products="warm"))
+    with pytest.raises(NotImplementedError):
+        hydrogen_tracking.population_chains(_pop(SEQ), CELLS["C54 transition"])

@@ -66,6 +66,15 @@ the molecules' abundances are fitted. In outline:
   (``intact_fractions(method="single")``, removed in clean-up topic 5a G1)
   missed the radical runaway near threshold (review B: 0.87 against 0.00 for
   C54H18 at the Atomic most-ionising corner).
+
+  A loss product starts cold by default. With ``Params.loss_products =
+  "sequential"`` (opt-in, clean-up topic 5a F1) it keeps E - E0 - KER and may
+  lose more H in the same event (``SeqCascade``): the tables hold events
+  removing n = 1 ... 4 H (``Population._seq_ladders``, the deposits'
+  ``_deposit_jumps``) and the chain takes -n jumps (``_chain_jump_rates``).
+  C24H12 at G0 0.3 (Draine, n_e 0.1 sqrt(G0)): f(N_H0) 0.604 -> 0.573;
+  C54H18 at G0 2e3: 0.505 -> 0.491. ``Population.loss_power`` gives the
+  energy the losses take and the part the products keep (topic 8).
 - **Joint hydrogenation** (``Params.hydrogen_chain = "joint"``, opt-in,
   2026-11-08; ``Population._joint_distributions``). One (Z, N_H) network per
   molecule, N_H = 0 ... N_H0 + ``superh_levels``, solved for its steady state
@@ -2377,6 +2386,17 @@ def _loss_tables(freqs, einstein_a, nh, h2_ok, h, h_even, h_odd, h2, grid=None, 
     ``grid``: this state's ``_loss_grid`` (to ``e_max_ev``) and H-loss rate, if already built ((cm, E, counts, beta),
     k_H(E)); ``e_dep``: the grid of the deposits ``h`` (``deposit_grid``; E_DEP by default); ``e_max_ev``: the
     ceiling to start from (``_loss_ceiling`` by default), raised until converged (LOSS_OVERFLOW_TOL)."""
+    _, ch, states, _ = _loss_states(freqs, einstein_a, nh, h2_ok, h, h_even, h_odd, h2, grid, e_dep, e_max_ev, extra,
+                                    parent_odd=parent_odd, nodes=nodes, rf_levels=rf_levels)
+    out = {c: [s.rates[c] for s in states] for c in ch}
+    kh2 = np.array(out["H2"]) if "H2" in out else np.zeros(K_H_G0_GRID.size)
+    return np.array(out["H"]), kh2, {c: np.array(v) for c, v in out.items() if c not in ("H", "H2")}
+
+
+def _loss_states(freqs, einstein_a, nh, h2_ok, h, h_even, h_odd, h2, grid=None, e_dep=None, e_max_ev=None, extra=(), *,
+                 parent_odd=False, nodes=K_H_G0_GRID, rf_levels=()):
+    """(CascadeModel, {channel: k(E)}, [SteadyState per node], ceiling [eV]) of ``_loss_tables``' converged cascade
+    (its arguments): the tables are the states' rates; ``Population._seq_ladders`` also takes their P(E)."""
     e_dep = E_DEP if e_dep is None else e_dep
     e_max = _loss_ceiling(e_dep, h) if e_max_ev is None else e_max_ev
     while True:
@@ -2393,14 +2413,9 @@ def _loss_tables(freqs, einstein_a, nh, h2_ok, h, h_even, h_odd, h2, grid=None, 
             ch["H2"] = rates.rrkm(E, counts, rates.transition_state_for_entropy(freqs, 3050.0, h2[1], n_scaled=5),
                                   h2[0] * dos.CM_PER_EV, degeneracy=2, beta=beta)[pick]
         ch |= _extra_rates(freqs, E, counts, pick, beta, extra)
-        out = {c: [] for c in ch}
-        for g in nodes:
-            s = cm.steady_state(e_dep, g * h, ch)
-            for c in ch:
-                out[c].append(s.rates[c])
-        if _loss_converged(s, e_max):
-            kh2 = np.array(out["H2"]) if "H2" in out else np.zeros(K_H_G0_GRID.size)
-            return np.array(out["H"]), kh2, {c: np.array(v) for c, v in out.items() if c not in ("H", "H2")}
+        states = [cm.steady_state(e_dep, g * h, ch) for g in nodes]
+        if _loss_converged(states[-1], e_max):
+            return cm, ch, states, e_max
         e_max = min(e_max + LOSS_STEP_EV, LOSS_E_CAP_EV)
 
 
@@ -2827,27 +2842,14 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
                           tuple(l_freqs), tuple(l_emitted), rf_power=rf_power, ladder_rf_power=tuple(l_rf))
     # the state's loss grid serves its k_h and the first ladder step (the same modes); its ceiling rises until the
     # multiphoton cascade converges (LOSS_OVERFLOW_TOL), and the ladder starts from it
-    e_loss = _loss_ceiling(e_dep, h)
-    while True:
-        cl, E, counts, beta = _loss_grid(freqs, einstein_a, e_loss, rf_levels)
-        pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
-        # k_h (StateBasis.k_h; its one reader, the single first-step ratio, went in clean-up topic 5a G1) takes the even-H
-        # values with degeneracy N_H for any N_H; ladder[0] the odd-H ones for odd N_H, so it shares this rate only for even N_H
-        k = rates.rrkm(E, counts, rates.transition_state_for_entropy(freqs, 3050.0, h_even[1], n_scaled=5),
-                       h_even[0] * dos.CM_PER_EV, degeneracy=nh, beta=beta)[pick]
-        states = [cl.steady_state(e_dep, g * h, {"H": k}) for g in g0_nodes(shape)]
-        if _loss_converged(states[-1], e_loss):
-            break
-        e_loss = min(e_loss + LOSS_STEP_EV, LOSS_E_CAP_EV)
+    cl, E, counts, beta, pick, k, states, e_loss = _basis_ceiling(freqs, einstein_a, nh, h_even, e_dep, h, shape,
+                                                                   rf_levels)
     k_h = np.array([s.rates["H"] for s in states])
     lh, lh2 = np.zeros((4, K_H_G0_GRID.size)), np.zeros((4, K_H_G0_GRID.size))
     lx = {"C2H2": np.zeros((4, K_H_G0_GRID.size)), "Hp": np.zeros((4, K_H_G0_GRID.size))}
     for i, (f_, a_, n_, ok_) in enumerate(ladder):
-        grid = None
-        if i == 0 and n_ == nh and np.array_equal(f_, freqs) and np.array_equal(a_, einstein_a):
-            grid = ((cl, E, counts, beta),
-                    k if (nh + int(parent_odd)) % 2 == 0
-                    else _h_loss_rate(freqs, E, counts, pick, nh, h_even, h_odd, beta, parent_odd))
+        grid = _ladder_grid(i, f_, a_, n_, freqs, einstein_a, nh, (cl, E, counts, beta), pick, k, h_even, h_odd,
+                            parent_odd)
         lh[i], lh2[i], kx = _loss_tables(f_, a_, n_, ok_, h, h_even, h_odd, h2, grid, e_dep, e_loss,
                                          extras[i] if extras else (), parent_odd=parent_odd, nodes=g0_nodes(shape),
                                          rf_levels=rf_levels)
@@ -2861,6 +2863,34 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
             and np.isfinite([out.k_up, out.absorbed]).all()):
         raise ValueError(f"basis of N_C {nc}, Z {z} is not finite")
     return out
+
+
+def _basis_ceiling(freqs, einstein_a, nh, h_even, e_dep, h, shape, rf_levels=()):
+    """(CascadeModel, E, counts, beta, pick, k_H(E), [SteadyState per node], ceiling [eV]) of the state's own loss grid
+    in ``build_state_basis``: its ceiling rises until the multiphoton cascade converges (LOSS_OVERFLOW_TOL), and the
+    ladder's tables start from it."""
+    e_loss = _loss_ceiling(e_dep, h)
+    while True:
+        cl, E, counts, beta = _loss_grid(freqs, einstein_a, e_loss, rf_levels)
+        pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
+        # k_h (StateBasis.k_h; its one reader, the single first-step ratio, went in clean-up topic 5a G1) takes the even-H
+        # values with degeneracy N_H for any N_H; ladder[0] the odd-H ones for odd N_H, so it shares this rate only for even N_H
+        k = rates.rrkm(E, counts, rates.transition_state_for_entropy(freqs, 3050.0, h_even[1], n_scaled=5),
+                       h_even[0] * dos.CM_PER_EV, degeneracy=nh, beta=beta)[pick]
+        states = [cl.steady_state(e_dep, g * h, {"H": k}) for g in g0_nodes(shape)]
+        if _loss_converged(states[-1], e_loss):
+            return cl, E, counts, beta, pick, k, states, e_loss
+        e_loss = min(e_loss + LOSS_STEP_EV, LOSS_E_CAP_EV)
+
+
+def _ladder_grid(i, f_, a_, n_, freqs, einstein_a, nh, grid, pick, k, h_even, h_odd, parent_odd):
+    """The ``grid`` argument of ``_loss_tables`` for ladder member i: the state's own loss grid and H-loss rate when the
+    member is the state itself (its modes), else None."""
+    if not (i == 0 and n_ == nh and np.array_equal(f_, freqs) and np.array_equal(a_, einstein_a)):
+        return None
+    cl, E, counts, beta = grid
+    return (grid, k if (nh + int(parent_odd)) % 2 == 0
+            else _h_loss_rate(freqs, E, counts, pick, nh, h_even, h_odd, beta, parent_odd))
 
 
 def _ir_and_rf(cm, start):
@@ -2984,6 +3014,276 @@ def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(
     return _YIELD_MEMO[key]
 
 
+# -- the product's residual energy: sequential losses (clean-up topic 5a, F1; ``Params.loss_products``) ---------------
+#: outcomes of one loss event: n H removed (0 ... SEQ_N_MAX), h of them as H2 (0 ... SEQ_H_MAX), in slot n (SEQ_H_MAX + 1)
+#: + h (``seq_slot``), and slot SEQ_OVER for the events that would remove more than SEQ_N_MAX (the chain counts them as
+#: SEQ_N_MAX H atoms; ``Population.seq_over_share`` reports their share)
+SEQ_N_MAX = 4
+SEQ_H_MAX = SEQ_N_MAX // 2
+SEQ_OVER = (SEQ_N_MAX + 1) * (SEQ_H_MAX + 1)
+SEQ_SLOTS = SEQ_OVER + 1
+#: bump when ``build_seq_tables`` or ``SeqCascade`` change, so stored sequential tables are rebuilt (cache_dir/seq)
+SEQ_VERSION = 1
+#: above this share of the event rate in SEQ_OVER the chain warns (PLAN_v1 F1)
+SEQ_OVER_WARN = 1e-3
+
+
+def seq_slot(n, h):
+    """The outcome slot of an event removing n H, h of them as H2."""
+    return n * (SEQ_H_MAX + 1) + h
+
+
+def seq_outcomes():
+    """(n[o], h[o]) of every outcome slot o, SEQ_OVER counted as (SEQ_N_MAX, 0)."""
+    n = np.array([o // (SEQ_H_MAX + 1) for o in range(SEQ_OVER)] + [SEQ_N_MAX])
+    h = np.array([o % (SEQ_H_MAX + 1) for o in range(SEQ_OVER)] + [0])
+    return n, h
+
+
+def _seq_shift(G, dn, dh):
+    """The outcomes G[o, ...] of what follows a step removing dn H (dh H2), counted from before the step."""
+    out = np.zeros_like(G)
+    out[SEQ_OVER] = G[SEQ_OVER]
+    for n in range(SEQ_N_MAX + 1):
+        for h in range(SEQ_H_MAX + 1):
+            o = seq_slot(n, h)
+            if not G[o].any():
+                continue
+            if n + dn > SEQ_N_MAX or h + dh > SEQ_H_MAX:
+                raise ValueError(f"sequential outcome ({n}, {h}) shifted by ({dn}, {dh}) leaves the slots")
+            out[seq_slot(n + dn, h + dh)] = G[o]
+    return out
+
+
+def _seq_ker(loss_ker):
+    """``Params.loss_ker`` checked: "klots", "zero" or a number >= 0 [eV]."""
+    if loss_ker in ("klots", "zero"):
+        return loss_ker
+    if isinstance(loss_ker, (int, float)) and not isinstance(loss_ker, bool) and loss_ker >= 0.0:
+        return float(loss_ker)
+    raise ValueError(f'loss_ker must be "klots", "zero" or a number >= 0 [eV], not {loss_ker!r}')
+
+
+class SeqCascade:
+    """The single-event loss cascades of a hydrogenation ladder with sequential products (``Params.loss_products``
+    "sequential"): after an H (H2) loss from member i at internal energy E, member i+1 (i+2) starts at
+    E' = max(E - E0 - KER, 0) and follows its own single-event cascade (``CascadeModel.photon_yields``, the RRKM rates of
+    ``_single_event_yields``), which may lose more, up to SEQ_N_MAX H counted per event. Its proton emission and C2H2
+    loss (``loss_extras``) end the sequence as it is (they stay the cold tables' single steps).
+
+    The members past the ladder (N_H0 - 4, ...) take the modes and channels of the member two below of the same parity, as
+    the chain does (``_chain_rates``), with their own N_H in the H-loss degeneracy (``_h_values``) and the H2 channel
+    above ``n_solo`` for an even number lost; the bare skeleton (N_H = 0) loses no H. KER (``Params.loss_ker``): "klots",
+    k_B T of the product at E - E0 (its microcanonical temperature, ``dos.whitten_rabinovitch``), "zero", or a number
+    [eV]. Every grid is the loss grid to ``e_max_ev`` (LOSS_DE_CM), the same for every member; E' between two bins takes
+    the outcomes interpolated between them.
+
+    ``outcomes(i, b)`` is G[o, j], the outcome distribution (slots ``seq_slot``, SEQ_OVER past the budget b) of member i
+    placed at bin j, the no-loss outcome included: each column sums to 1. ``first(i, b)`` splits its loss part by the
+    first step, (V_H, V_H2); ``sources(i)`` gives the outcomes of one H (H2) loss of member i at each E (and E'), which
+    the steady-state tables weight by P(E) k(E) (``build_seq_tables``)."""
+
+    def __init__(self, ladder, extras, n_solo, h_even, h_odd, h2, e_max_ev, loss_ker="klots", parent_odd=False,
+                 rf_levels=()):
+        self.ladder, self.extras = tuple(ladder), tuple(extras)
+        self.nh0 = int(self.ladder[0][2])
+        self.n_solo, self.h_even, self.h_odd, self.h2 = int(n_solo), tuple(h_even), tuple(h_odd), tuple(h2)
+        self.e_max_ev, self.ker = float(e_max_ev), _seq_ker(loss_ker)
+        self.parent_odd, self.rf_levels = bool(parent_odd), tuple(rf_levels)
+        n = int(np.floor(self.e_max_ev * dos.CM_PER_EV / LOSS_DE_CM)) + 1        # ``CascadeModel``'s grid
+        self.energy_cm = np.arange(n) * LOSS_DE_CM
+        self._prod, self._G, self._first, self._kt = {}, {}, {}, {}
+
+    def spec(self, i):
+        """(freqs, einstein_a, N_H, h2_ok, extras) of member i (N_H0 - i H), None for the bare skeleton."""
+        n = self.nh0 - i
+        if n < 1:
+            return None
+        L = len(self.ladder)
+        j = i if i < L else i - 2 * ((i - L) // 2 + 1)
+        f_, a_, _, ok = self.ladder[j]
+        if i >= L:
+            ok = i % 2 == 0 and n > self.n_solo
+        return f_, a_, n, bool(ok), (self.extras[j] if self.extras else ())
+
+    def e0_cm(self, i):
+        """(E0 of the H loss, E0 of the H2 loss) of member i [cm^-1]."""
+        (e0, _), _ = _h_values(self.nh0 - i, self.h_even, self.h_odd, self.parent_odd)
+        return e0 * dos.CM_PER_EV, self.h2[0] * dos.CM_PER_EV
+
+    def _product(self, i):
+        """(CascadeModel, k_H, k_H2, k of the other channels) of member i on the loss grid (None: bare)."""
+        if i not in self._prod:
+            sp = self.spec(i)
+            if sp is None:
+                self._prod[i] = None
+            else:
+                f_, a_, n, ok, extra = sp
+                f_ = np.asarray(f_, dtype=float)
+                cm, E, counts, beta = _loss_grid(f_, a_, self.e_max_ev, self.rf_levels)
+                if cm.n != self.energy_cm.size:
+                    raise ValueError("sequential cascade: the loss grids differ")
+                pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
+                kh = _h_loss_rate(f_, E, counts, pick, n, self.h_even, self.h_odd, beta, self.parent_odd)
+                kh2 = (rates.rrkm(E, counts, rates.transition_state_for_entropy(f_, 3050.0, self.h2[1], n_scaled=5),
+                                  self.h2[0] * dos.CM_PER_EV, degeneracy=2, beta=beta)[pick] if ok else np.zeros(cm.n))
+                kx = sum(_extra_rates(f_, E, counts, pick, beta, extra).values(), np.zeros(cm.n))
+                self._prod[i] = (cm, kh, kh2, kx)
+        return self._prod[i]
+
+    def _kt_cm(self, i):
+        """k_B T(E) [cm^-1] of member i (the source's modes for the bare skeleton) on the grid, from its
+        Whitten-Rabinovitch density (0 at E = 0)."""
+        if i not in self._kt:
+            sp = self.spec(i)
+            f_ = np.asarray((sp if sp is not None else self.spec(next(j for j in range(i, -1, -1) if self.spec(j))))[0],
+                            dtype=float)
+            _, lr = dos.whitten_rabinovitch(f_, self.energy_cm[1:])
+            kt = dos.KB_CM * dos.microcanonical_temperature(self.energy_cm[1:], lr)
+            self._kt[i] = np.concatenate([[0.0], np.where(np.isfinite(kt), kt, 0.0)])
+        return self._kt[i]
+
+    def residual(self, i, c):
+        """E' [cm^-1] on the grid: the energy member i + 1 (c = 0, an H loss) or i + 2 (c = 1, H2) starts with."""
+        e_av = self.energy_cm - self.e0_cm(i)[c]
+        if self.ker == "zero":
+            ker = 0.0
+        elif self.ker == "klots":
+            ker = np.interp(np.maximum(e_av, 0.0), self.energy_cm, self._kt_cm(i + 1 + c))
+        else:
+            ker = self.ker * dos.CM_PER_EV
+        return np.maximum(e_av - ker, 0.0)
+
+    def _at(self, G, e_cm):
+        """G[o, j] interpolated at energies ``e_cm`` (on or below the grid)."""
+        x = np.asarray(e_cm, dtype=float) / LOSS_DE_CM
+        j = np.clip(np.floor(x).astype(int), 0, self.energy_cm.size - 2)
+        w = np.clip(x - j, 0.0, 1.0)
+        return G[:, j] * (1.0 - w) + G[:, j + 1] * w
+
+    def sources(self, i, b=SEQ_N_MAX):
+        """(S_H[o, j], S_H2[o, j]): the outcomes, counted from member i, of an H (H2) loss of member i at bin j with b H
+        left in the budget (S_H2 None without the H2 channel)."""
+        sp = self.spec(i)
+        out = []
+        for c, (dn, dh) in enumerate(((1, 0), (2, 1))):
+            if c == 1 and not sp[3]:
+                out.append(None)
+            elif b < dn:
+                S = np.zeros((SEQ_SLOTS, self.energy_cm.size))
+                S[SEQ_OVER] = 1.0
+                out.append(S)
+            else:
+                out.append(_seq_shift(self._at(self.outcomes(i + dn, b - dn), self.residual(i, c)), dn, dh))
+        return tuple(out)
+
+    def first(self, i, b=SEQ_N_MAX):
+        """(V_H[o, j], V_H2[o, j]): the probabilities that member i, placed at bin j, loses H (H2) first and ends in
+        outcome o (b H in the budget)."""
+        if (i, b) not in self._first:
+            cm, kh, kh2, kx = self._product(i)
+            S_h, S_h2 = self.sources(i, b)
+            ch = {("H", o): kh * S_h[o] for o in np.nonzero(S_h.any(axis=1))[0]}
+            if S_h2 is not None:
+                ch |= {("H2", o): kh2 * S_h2[o] for o in np.nonzero(S_h2.any(axis=1))[0]}
+            ch["other"] = kx
+            Y = cm.photon_yields(ch)
+            V = np.zeros((2, SEQ_SLOTS, cm.n))
+            for c, y in Y.items():
+                if c != "other":
+                    V[0 if c[0] == "H" else 1, c[1]] = y
+            self._first[(i, b)] = (V[0], V[1])
+        return self._first[(i, b)]
+
+    def outcomes(self, i, b=SEQ_N_MAX):
+        """G[o, j]: outcome distribution of member i placed at bin j, b H in the budget (``SeqCascade``)."""
+        if (i, b) not in self._G:
+            if self.spec(i) is None:
+                G = np.zeros((SEQ_SLOTS, self.energy_cm.size))
+                G[seq_slot(0, 0)] = 1.0
+            else:
+                vh, vh2 = self.first(i, b)
+                G = vh + vh2
+                G[seq_slot(0, 0)] += np.maximum(1.0 - G.sum(axis=0), 0.0)
+            self._G[(i, b)] = G
+        return self._G[(i, b)]
+
+
+@dataclass(frozen=True)
+class SeqTables:
+    """The sequential photon tables of one charge state under one field shape (``build_seq_tables``), on its
+    ``g0_nodes``: for ladder member k, the rate of events removing n H (h as H2) that start with an H loss, jh[k, o, node]
+    [s^-1] (o: ``seq_slot``, SEQ_OVER), and with an H2 loss, jh2; sink_power[k, node] the internal energy the losses
+    take [cm^-1 s^-1] (sum P(E) k(E) E, the part the sink-free emission bases radiate instead: topic 8) and
+    reinjected[k, node] the part the products keep (E', which the "cold" products would not). Sums over o of jh (jh2) are
+    the basis's ladder_h (ladder_h2) to round-off."""
+
+    jh: np.ndarray
+    jh2: np.ndarray
+    sink_power: np.ndarray
+    reinjected: np.ndarray
+
+
+def build_seq_tables(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_cm, h_even, sigma_scale, recomb_ev=0.0,
+                     ladder=(), h_odd=(3.16, 10.0), h2=(4.58, 40.0), threshold_ev=0.0, ionising_heat=False,
+                     electron_ev=None, uv_cross_section=None, extras=(), detach_ea=None, parent_odd=False, rf_levels=(),
+                     n_solo=0, loss_ker="klots"):
+    """``SeqTables`` of one charge state (``Population._seq_inputs``: ``_basis_inputs`` with ``n_solo`` and
+    ``loss_ker``): the steady states of ``build_state_basis``' loss tables (the same ceilings, ``_basis_ceiling`` and
+    ``_loss_states``), each loss followed by its products' cascades (``SeqCascade.sources``). Top-level, so it runs in
+    worker processes."""
+    nodes = g0_nodes(shape)
+    L, nn = 4, nodes.size
+    out = SeqTables(np.zeros((L, SEQ_SLOTS, nn)), np.zeros((L, SEQ_SLOTS, nn)), np.zeros((L, nn)), np.zeros((L, nn)))
+    freqs = np.asarray(freqs, dtype=float)
+    field1 = _unit_field(shape)
+    sigma = absorption_sigma(nc, z, E_PH, uv_cross_section, sigma_scale, detach_ea)
+    e_dep = deposit_grid(field1, sigma, yield_)
+    h = deposit_spectrum(field1, sigma, yield_, threshold_ev, ionising_heat, electron_ev, e_dep)
+    if not np.any(h > 0.0):                  # no photon deposits: no photon-driven loss (as ``build_state_basis``)
+        return out
+    cl, E, counts, beta, pick, k, _, e_loss = _basis_ceiling(freqs, einstein_a, nh, h_even, e_dep, h, shape, rf_levels)
+    seqs = {}
+    for i, (f_, a_, n_, ok_) in enumerate(ladder):
+        grid = _ladder_grid(i, f_, a_, n_, freqs, einstein_a, nh, (cl, E, counts, beta), pick, k, h_even, h_odd,
+                            parent_odd)
+        cm, ch, states, e_max = _loss_states(f_, a_, n_, ok_, h, h_even, h_odd, h2, grid, e_dep, e_loss,
+                                             extras[i] if extras else (), parent_odd=parent_odd, nodes=nodes,
+                                             rf_levels=rf_levels)
+        if e_max not in seqs:
+            seqs[e_max] = SeqCascade(ladder, extras, n_solo, h_even, h_odd, h2, e_max, loss_ker, parent_odd, rf_levels)
+        sq = seqs[e_max]
+        P = np.array([s.probability for s in states])                    # [node, bin]
+        S_h, S_h2 = sq.sources(i)
+        out.jh[i] = (S_h @ (P * ch["H"]).T)
+        sink, kept = ch["H"] * cm.energy_cm, ch["H"] * sq.residual(i, 0)
+        if "H2" in ch:
+            out.jh2[i] = (S_h2 @ (P * ch["H2"]).T)
+            sink, kept = sink + ch["H2"] * cm.energy_cm, kept + ch["H2"] * sq.residual(i, 1)
+        out.sink_power[i] = P @ sink
+        out.reinjected[i] = P @ kept
+    return out
+
+
+def deposit_response_seq(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weights=None, parent_odd=False,
+                         rf_levels=(), n_solo=0, loss_ker="klots"):
+    """R[row, member, c, o]: what one deposit (or one row of ``weights``, as ``deposit_response``) does to each member
+    of the ladder with sequential products: the probability of a loss event starting with an H (c = 0) or H2 (c = 1)
+    loss and ending in outcome o (``SeqCascade.first``, on the loss grid of ``deposit_response``'s single-event yields;
+    the sum over o is its P(H), P(H2))."""
+    energies_ev = np.asarray(energies_ev, dtype=float)
+    W = None if weights is None else np.asarray(weights, dtype=float)
+    top = float(energies_ev.max())
+    sq = SeqCascade(ladder, extras, n_solo, h_even, h_odd, h2, max(LOSS_E_MAX_EV, top + 5.0), loss_ker, parent_odd,
+                    rf_levels)
+    R = np.zeros((energies_ev.size if W is None else W.shape[0], len(ladder), 2, SEQ_SLOTS))
+    for m in range(len(ladder)):
+        for c, V in enumerate(sq.first(m)):
+            v = sq._at(V, energies_ev * dos.CM_PER_EV).T                   # [energy, o]
+            R[:, m, c] = v if W is None else W @ v
+    return R
+
+
 #: bump when deposit_response changes, so stored responses are rebuilt (4: the channels of ``loss_extras``; 6,
 #: 2026-11-30: the portable keys of ``_feed``; the shifted states' "ion" sets also hold the deposits of their exact
 #: shifted yield, ``_shifted_yield``; 7, 2026-12-13: the RF levels of the state in its cascades, ``rf_levels``,
@@ -3055,6 +3355,18 @@ def _build(inp):
     return build_state_basis(**inp)
 
 
+def _seq_key(inp):
+    """Cache key of ``build_seq_tables``: the basis's (``_basis_key``) with ``n_solo``, ``loss_ker`` and SEQ_VERSION."""
+    h = hashlib.sha1(f"s{SEQ_VERSION}".encode())
+    _feed(h, _basis_key({k: v for k, v in inp.items() if k not in ("n_solo", "loss_ker")}))
+    _feed(h, (inp["n_solo"], inp["loss_ker"], SEQ_N_MAX))
+    return h.hexdigest()[:20]
+
+
+def _build_seq(job):
+    return build_seq_tables(**job[-1])
+
+
 #: ``StateBasis`` of this process by ``_basis_key``, the last BASIS_MEMO of them: populations without a ``cache_dir`` and
 #: with the same basis inputs (differing in capture_scale, kshell, double_ionisation, ...) build each once (0.02-0.05 MB
 #: each); with one, the disk cache does this
@@ -3109,6 +3421,12 @@ class Population:
             raise ValueError(f"charge_ladder must be 'cold_limit' or 'library', not {params.charge_ladder!r}")
         if params.hydrogen_chain not in ("charge_averaged", "joint"):
             raise ValueError(f"hydrogen_chain must be 'charge_averaged' or 'joint', not {params.hydrogen_chain!r}")
+        if params.loss_products not in ("cold", "sequential"):
+            raise ValueError(f"loss_products must be 'cold' or 'sequential', not {params.loss_products!r}")
+        _seq_ker(params.loss_ker)
+        if params.loss_products == "sequential" and params.hydrogen_chain == "joint":
+            raise NotImplementedError("loss_products='sequential' takes the charge-averaged chain (clean-up topic 5a, F1); "
+                                      "the joint chain's loss events are single steps")
         if params.anion_h_addition not in ("as_neutral", "none"):
             raise ValueError(f"anion_h_addition must be 'as_neutral' or 'none', not {params.anion_h_addition!r}")
         if not (isinstance(params.superh_levels, int) and params.superh_levels >= 0):
@@ -3153,6 +3471,9 @@ class Population:
         self._ion_heats = {}             # environment -> ``_ion_heat``, the last CHAIN_MEMO of them
         self._terms = {}                 # environment -> ``_flow_terms``, the last FLOW_MEMO of them
         self._kernels = {}               # environment -> ``_loss_kernel``, the last FLOW_MEMO of them
+        self._kernels_seq = {}           # environment -> ``_loss_kernel(seq=True)``, the last FLOW_MEMO of them
+        self._resp_seq = {}              # (id(mol), z, which) -> ``deposit_response_seq``
+        self._seq_warned = False
         self._resp = {}                  # (id(mol), z) -> ``_response``
         self._joints = {}                # environment -> ``_joint_distributions``, the last CHAIN_MEMO of them
         self._joint_wts = {}             # (environment, bare) -> ``_joint_weights``, the last FLOW_MEMO of them
@@ -3880,13 +4201,15 @@ class Population:
         out = out.reshape(4, len(self.library), len(self.zs), N_EMITTING)
         return tuple(out) if by_state else tuple(out.sum(axis=2))
 
-    def _loss_kernel(self, env):
+    def _loss_kernel(self, env, seq=False):
         """(dst, src, P[entry, 4]): ``_deposit_losses`` as the linear map of the charge fractions it is,
         out[c].ravel()[dst] += P[:, c] f.ravel()[src] (dst over [s, slot, member], src over [s, slot]), from
         ``_flow_terms``: the flows' responses summed once per environment rather than once per iteration of
-        ``charge_matrix`` (the same sums to round-off). The last FLOW_MEMO environments are kept."""
-        if env in self._kernels:
-            return self._kernels[env]
+        ``charge_matrix`` (the same sums to round-off). The last FLOW_MEMO environments are kept. ``seq``: P[entry, 2,
+        SEQ_SLOTS], the sequential events of the same flows (``_response_seq``, ``_deposit_jumps``)."""
+        memo = self._kernels_seq if seq else self._kernels
+        if env in memo:
+            return memo[env]
         m = len(self.zs)
         terms = self._flow_terms(env)
         use = lambda which: which != "rec" or self.p.recombination_dissociation      # noqa: E731
@@ -3897,8 +4220,9 @@ class Population:
 
         def add(s, z, which, idx, i, c):
             if (s, z, which) not in rows:
-                rows[(s, z, which)] = [np.array([p for _, *p in members], dtype=float).reshape(-1, 4)
-                                       for members in self._response(self.library[s], z, which)[1]]
+                rows[(s, z, which)] = (self._response_seq(self.library[s], z, which) if seq else
+                                       [np.array([p for _, *p in members], dtype=float).reshape(-1, 4)
+                                        for members in self._response(self.library[s], z, which)[1]])
             R = rows[(s, z, which)][idx]
             dst.append((s * m + z - self.zmin) * N_EMITTING + np.arange(R.shape[0]))
             src.append(np.full(R.shape[0], s * m + i))
@@ -3912,11 +4236,33 @@ class Population:
                     for node in np.nonzero((k > 0.0) & (HEAT_NODES_EV > 0.0))[0]:
                         add(s, zp, "heat", int(node), i, float(k[node]))
         cat = lambda v, shape: np.concatenate(v) if v else np.zeros(shape)           # noqa: E731
-        kernel = (cat(dst, 0).astype(np.int64), cat(src, 0).astype(np.int64), cat(P, (0, 4)))
-        if len(self._kernels) >= FLOW_MEMO:
-            del self._kernels[next(iter(self._kernels))]
-        self._kernels[env] = kernel
+        kernel = (cat(dst, 0).astype(np.int64), cat(src, 0).astype(np.int64), cat(P, (0, 2, SEQ_SLOTS) if seq else (0, 4)))
+        if len(memo) >= FLOW_MEMO:
+            del memo[next(iter(memo))]
+        memo[env] = kernel
         return kernel
+
+    def _response_seq(self, mol, z, which):
+        """R[row, member, c, o] of ``deposit_response_seq`` for set ``which`` of state z (``_response_inputs``), kept in
+        memory (not on disk)."""
+        k = (id(mol), z, which)
+        if k not in self._resp_seq:
+            inp = _response_inputs(mol, z, self.de_cm, self.e_max_cm, self.p, which)
+            self._resp_seq[k] = deposit_response_seq(*inp, n_solo=mol.edges.get("solo", 0), loss_ker=self.p.loss_ker)
+        return self._resp_seq[k]
+
+    def _deposit_jumps(self, env, f):
+        """(jh, jh2)[s, k, o]: the sequential loss events of ``_deposit_flows`` at charge fractions ``f`` per molecule
+        [s^-1], by outcome (``seq_slot``) and first step (H, H2), summed over the product states' charge as
+        ``_deposit_losses``."""
+        dst, src, P = self._loss_kernel(env, seq=True)
+        x = f.ravel()[src]
+        size = len(self.library) * len(self.zs) * N_EMITTING
+        out = np.zeros((2, size, SEQ_SLOTS))
+        for c in range(2):
+            np.add.at(out[c], dst, P[:, c] * x[:, None])
+        out = out.reshape(2, len(self.library), len(self.zs), N_EMITTING, SEQ_SLOTS).sum(axis=2)
+        return out[0], out[1]
 
     def _differing_flows(self, env):
         """``_deposit_flows`` that differ from what the bases emit by more than round-off (none in a plain chain: its
@@ -4074,6 +4420,112 @@ class Population:
                                 tabs[t, s, z - self.zmin] = v
             self._arrays[key] = tuple(tabs)
         return self._arrays[key]
+
+    def _seq_on(self):
+        return self.p.loss_products == "sequential"
+
+    def _seq_inputs(self, mol, z, shape):
+        """``build_seq_tables``' inputs: ``_basis_inputs`` with the solo count and ``Params.loss_ker``."""
+        return _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p) | {
+            "n_solo": int(mol.edges.get("solo", 0)), "loss_ker": _seq_ker(self.p.loss_ker)}
+
+    def _seq_ladders(self, shape, workers=None):
+        """(jh, jh2, sink_power, reinjected): the ``SeqTables`` of every live state under ``shape``, jh and jh2 (s, slot,
+        4, SEQ_SLOTS, nodes), the powers (s, slot, 4, nodes); 0 where absent. From memory, the disk cache
+        (``cache_dir``/seq) or built (``_run_jobs``). Built only when asked for: under "cold" by ``loss_power`` alone."""
+        key = ("seq", shape, _seq_ker(self.p.loss_ker))
+        if key not in self._arrays:
+            self.prepare(shape)
+            nn = g0_nodes(shape).size
+            jh, jh2 = (np.zeros((len(self.library), len(self.zs), 4, SEQ_SLOTS, nn)) for _ in range(2))
+            sp, rp = (np.zeros((len(self.library), len(self.zs), 4, nn)) for _ in range(2))
+
+            def place(s, z, t):
+                i = z - self.zmin
+                jh[s, i], jh2[s, i], sp[s, i], rp[s, i] = t.jh, t.jh2, t.sink_power, t.reinjected
+
+            def path(inp):
+                return None if self.cache_dir is None else self.cache_dir / "seq" / f"{_seq_key(inp)}.npz"
+
+            def keep(job, t):
+                place(job[0], job[1], t)
+                f = path(job[2])
+                if f is not None:
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = f.with_suffix(f".{os.getpid()}.tmp.npz")
+                    np.savez(tmp, jh=t.jh, jh2=t.jh2, sink_power=t.sink_power, reinjected=t.reinjected)
+                    os.replace(tmp, f)
+
+            todo = []
+            for s, mol in enumerate(self.library):
+                for z in self._live_charges(mol, shape):
+                    if not self.basis(mol, z, shape).absorbed > 0.0:
+                        continue
+                    inp = self._seq_inputs(mol, z, shape)
+                    f = path(inp)
+                    if f is not None and f.exists():
+                        with np.load(f) as d:
+                            place(s, z, SeqTables(d["jh"], d["jh2"], d["sink_power"], d["reinjected"]))
+                    else:
+                        todo.append((s, z, inp))
+            _run_jobs(_build_seq, todo, default_workers(workers), keep)
+            self._arrays[key] = (jh, jh2, sp, rp)
+        return self._arrays[key]
+
+    def loss_power(self, env):
+        """{"sink": [s, slot, k], "reinjected": [s, slot, k]} [cm^-1 s^-1 per molecule in the state]: the internal energy
+        the photon-driven H and H2 losses of N_H0 - k take from the cascade at ``env`` (sum P(E) k(E) E, which the sink-free
+        emission bases radiate instead), and the part of it the products keep with ``Params.loss_ker`` (E - E0 - KER, which
+        "sequential" passes on and "cold" drops). For topic 8 (PLAN_v1 F1); the deposits' losses are not included. Under
+        either ``Params.loss_products`` (the tables are ``_seq_ladders``')."""
+        shape = field_shape(env)
+        _, _, sp, rp = self._seq_ladders(shape)
+        return {"sink": self._interp_g0(sp, env.g0, shape), "reinjected": self._interp_g0(rp, env.g0, shape)}
+
+    def _chain_jumps(self, env, f=None, f_deh=None):
+        """(jh, jh2)[s, k, o] [s^-1]: the sequential loss events of N_H0 ... N_H0-3 by outcome (``seq_slot``) that start
+        with an H (H2) loss, the photon tables' (``_seq_ladders``) and the deposits' (``_deposit_jumps``), averaged over
+        the charge fractions as ``_chain_terms`` averages lh and lh2: k = 0 over ``f``, k >= 1 over ``f_deh``."""
+        given = f is not None
+        f = self.charge_matrix(env) if f is None else f
+        if f_deh is None:
+            if given and self._two_solves(env):
+                raise ValueError("f given without f_deh: the dehydrogenated molecules' charge fractions differ here")
+            f_deh = f if given else self._charge_deh(env)
+        shape = field_shape(env)
+        tab, tab2 = self._seq_ladders(shape)[:2]
+        rh, rh2 = self._interp_g0(tab, env.g0, shape), self._interp_g0(tab2, env.g0, shape)
+        dh, dh2 = self._deposit_jumps(env, f)
+        jh = np.einsum("sz,szko->sko", f, rh) + dh
+        jh2 = np.einsum("sz,szko->sko", f, rh2) + dh2
+        if f_deh is not f:
+            dh, dh2 = self._deposit_jumps(env, f_deh)
+            jh[:, 1:] = (np.einsum("sz,szko->sko", f_deh, rh) + dh)[:, 1:]
+            jh2[:, 1:] = (np.einsum("sz,szko->sko", f_deh, rh2) + dh2)[:, 1:]
+        return jh, jh2
+
+    def _h_jump_rates(self, env, lh, lh2, per_mol, per_h, f=None, f_deh=None):
+        """[K[m, n - 1, h]] of every molecule (``_chain_jump_rates``) from ``_chain_terms``' single steps and
+        ``_chain_jumps``; warns once when the events past SEQ_N_MAX exceed SEQ_OVER_WARN of a member's events."""
+        jh, jh2 = self._chain_jumps(env, f, f_deh)
+        tot = (jh + jh2).sum(axis=2)
+        share = np.divide((jh + jh2)[:, :, SEQ_OVER], tot, out=np.zeros_like(tot), where=tot > 0.0)
+        if not self._seq_warned and share.max(initial=0.0) > SEQ_OVER_WARN:
+            import warnings
+
+            self._seq_warned = True
+            s, k = np.unravel_index(np.argmax(share), share.shape)
+            warnings.warn(f"sequential losses: {share[s, k]:.2e} of the events of {self.library[s].name} N_H0-{k} would "
+                          f"remove more than {SEQ_N_MAX} H (counted as {SEQ_N_MAX}) at G0 {env.g0:g}", stacklevel=3)
+        return [_chain_jump_rates(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], jh[s], jh2[s], per_mol[s], per_h[s])
+                for s, mol in enumerate(self.library)]
+
+    def seq_over_share(self, env):
+        """[s, k]: the share of the sequential loss events of N_H0 - k (``_chain_jumps``) that would remove more than
+        SEQ_N_MAX H (counted as SEQ_N_MAX), 0 where it has none."""
+        jh, jh2 = self._chain_jumps(env)
+        tot = (jh + jh2).sum(axis=2)
+        return np.divide((jh + jh2)[:, :, SEQ_OVER], tot, out=np.zeros_like(tot), where=tot > 0.0)
 
     def _capture_rates(self, temperature_k):
         """alpha[s, slot]: electron capture coefficient of each state [cm^3 s^-1] (0 for a lowest state)."""
@@ -4874,7 +5326,9 @@ class Population:
         dehydrogenated anions; clean-up topic 5a, D1, under both ``Params.associative_detachment``): the chain adds H
         below N_H0 only. ``Params.anion_h_addition`` does not reach it. The one builder of ``_chain_distributions`` and
         ``hydrogen_tracking.population_chains``. ``protons``: also lhp[s, k], the proton emission within lh (the tables'
-        and the deposits'), averaged alike (``_chain_h_flows``)."""
+        and the deposits'), averaged alike (``_chain_h_flows``). With ``Params.loss_products = "sequential"`` lh and lh2
+        hold only the single steps outside ``_chain_jumps``' events (the protons, and the intact molecule's difference
+        in per_mol and per_h)."""
         given = f is not None
         f = self.charge_matrix(env) if f is None else f
         if f_deh is None:
@@ -4883,18 +5337,27 @@ class Population:
             f_deh = f if given else self._charge_deh(env)
         shape = field_shape(env)
         tab_h, tab_h2, _, tab_hp = self._ladders(shape)
-        rate_h = self._interp_g0(tab_h, env.g0, shape) + self._interp_g0(tab_hp, env.g0, shape)
-        rate_h2 = self._interp_g0(tab_h2, env.g0, shape)
+        seq = self._seq_on()
+        if seq:            # "sequential": the H and H2 losses are ``_chain_jumps``' events; the protons stay single steps
+            rate_h = self._interp_g0(tab_hp, env.g0, shape)
+            rate_h2 = np.zeros_like(rate_h)
+        else:
+            rate_h = self._interp_g0(tab_h, env.g0, shape) + self._interp_g0(tab_hp, env.g0, shape)
+            rate_h2 = self._interp_g0(tab_h2, env.g0, shape)
         # charge-averaged loss rates; a proton emitted is an H lost (its charge step is the charge chain's)
         lh = np.einsum("sz,szk->sk", f, rate_h)
         lh2 = np.einsum("sz,szk->sk", f, rate_h2)
         dlh, dlh2, _, dlhp = self._deposit_losses(env, f) if deposit_losses is None else deposit_losses   # the deposits
+        if seq:
+            dlh = dlh2 = np.zeros_like(dlhp)
         lh, lh2 = lh + dlh + dlhp, lh2 + dlh2
         if protons:
             rate_hp = self._interp_g0(tab_hp, env.g0, shape)
             lhp = np.einsum("sz,szk->sk", f, rate_hp) + dlhp
         if f_deh is not f:                                   # N_H0-1 ... N_H0-3 on the dehydrogenated charge fractions
             dlh, dlh2, _, dlhp = self._deposit_losses(env, f_deh)
+            if seq:
+                dlh = dlh2 = np.zeros_like(dlhp)
             lh[:, 1:] = (np.einsum("sz,szk->sk", f_deh, rate_h) + dlh + dlhp)[:, 1:]
             lh2[:, 1:] = (np.einsum("sz,szk->sk", f_deh, rate_h2) + dlh2)[:, 1:]
             if protons:
@@ -4929,14 +5392,20 @@ class Population:
         and those past an emission-limited top). In steady state h_uptake = h_atoms + protons + 2 h2."""
         lh, lh2, k_add, per_mol, per_h, lhp = self._chain_terms(env, protons=True)
         out = {k: np.zeros(len(self.library)) for k in ("h2", "h_uptake", "h_atoms", "protons")}
+        K = self._h_jump_rates(env, lh, lh2, per_mol, per_h) if self._seq_on() else None
+        n_ev, h_ev = np.arange(1, SEQ_N_MAX + 1)[:, None], np.arange(SEQ_H_MAX + 1)[None, :]
         for s, (p, mol) in enumerate(zip(self._chain_distributions(env), self.library)):
             solo = mol.edges.get("solo", 0)
-            kH, kH2 = _chain_rates(mol.nh, solo, lh[s], lh2[s], per_mol[s], per_h[s])
             kHp, _ = _chain_rates(mol.nh, solo, lhp[s], np.zeros_like(lh2[s]), per_mol[s], 0.0)
-            out["h2"][s] = float(p @ kH2)
             out["h_uptake"][s] = k_add[s] * float(p[:mol.nh].sum())
             out["protons"][s] = float(p @ kHp)
-            out["h_atoms"][s] = float(p @ kH) - out["protons"][s]
+            if K is None:
+                kH, kH2 = _chain_rates(mol.nh, solo, lh[s], lh2[s], per_mol[s], per_h[s])
+                out["h2"][s] = float(p @ kH2)
+                out["h_atoms"][s] = float(p @ kH) - out["protons"][s]
+            else:                  # an event removing n H, h of them as H2, releases n - 2h H atoms (protons included)
+                out["h2"][s] = float(p @ (K[s] * h_ev).sum(axis=(1, 2)))
+                out["h_atoms"][s] = float(p @ (K[s] * (n_ev - 2 * h_ev)).sum(axis=(1, 2))) - out["protons"][s]
         return out
 
     def _chain_distributions(self, env, f=None, deposit_losses=None, f_deh=None):
@@ -4952,8 +5421,12 @@ class Population:
         if not given and env in self._chains:
             return self._chains[env]
         lh, lh2, k_add, per_mol, per_h = self._chain_terms(env, f, deposit_losses, f_deh)
-        out = [_chain_distribution(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], k_add[s], per_mol[s], per_h[s])
-               for s, mol in enumerate(self.library)]
+        if self._seq_on():                                   # -n jumps (``_chain_jump_rates``)
+            K = self._h_jump_rates(env, lh, lh2, per_mol, per_h, f, f_deh)
+            out = [_chain_distribution_jumps(K[s], k_add[s]) for s in range(len(self.library))]
+        else:
+            out = [_chain_distribution(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], k_add[s], per_mol[s], per_h[s])
+                   for s, mol in enumerate(self.library)]
         if given:
             return out
         if len(self._chains) >= CHAIN_MEMO:
@@ -5943,6 +6416,120 @@ def _chain_distribution(nh0, n_solo, lh, lh2, k_add, per_mol=0.0, per_h=0.0):
                                          np.ascontiguousarray(lh2, dtype=float), float(k_add), float(per_mol),
                                          float(per_h))
     return _chain_exact(*_chain_rates(nh0, n_solo, lh, lh2, per_mol, per_h), float(k_add))
+
+
+# -- the chain with -n jumps (Params.loss_products = "sequential", clean-up topic 5a F1) ---------------------------------
+def _chain_jump_rates(nh0, n_solo, lh, lh2, jh, jh2, per_mol=0.0, per_h=0.0):
+    """K[m, n - 1, h] [s^-1], m = N_H = 0 ... N_H0: the rate of events removing n H (h of them as H2) from N_H = m, the
+    sequential chain's generalisation of ``_chain_rates``. ``jh``, ``jh2`` [k, o]: the event rates of N_H0 ... N_H0-3 by
+    outcome (``seq_slot``, SEQ_OVER as SEQ_N_MAX H atoms) that start with an H (H2) loss; ``lh``, ``lh2`` [k]: their
+    single-step losses outside them (protons; with ``_chain_rates``' meaning). Deeper states take ``_chain_rates``' mapping:
+    the N_H0-2 (N_H0-3) member of the same parity, the H-first events scaled by N_H in N_H0-2's class, the H2-first ones
+    only there and above the solo count; per_mol and per_h remove one H. N_H = 1 loses no H2; an event removing more H
+    than the state holds strips it bare (n = m, at most m // 2 of them as H2)."""
+    n_o, h_o = seq_outcomes()
+    K = np.zeros((nh0 + 1, SEQ_N_MAX, SEQ_H_MAX + 1))
+    for m in range(1, nh0 + 1):
+        k = nh0 - m
+        if k < 4:
+            ref, scale, h2_on = k, 1.0, True
+        else:
+            ref = 2 if (nh0 - 2) % 2 == m % 2 else 3
+            ref_n = nh0 - ref
+            scale = m / ref_n if ref == 2 and ref_n > 0 else 1.0
+            h2_on = ref == 2 and m > n_solo
+        h2_on = h2_on and m >= 2
+        for w, j in ((scale, jh[ref]),) + (((1.0, jh2[ref]),) if h2_on else ()):
+            for o in np.nonzero(j)[0]:
+                n = min(int(n_o[o]), m)
+                if n >= 1:
+                    K[m, n - 1, min(int(h_o[o]), n // 2)] += w * j[o]
+        K[m, 0, 0] += lh[ref] * scale + per_mol + per_h * m
+        if h2_on:
+            K[m, 1, 1] += lh2[ref]
+    return K
+
+
+def _chain_jumps_numpy(K, k_add):
+    """Steady-state f(N_H) of the chain with jumps K[m, n - 1, h] (``_chain_jump_rates``) and addition k_add up to N_H0, by
+    least squares on its generator: the reference of ``_chain_distribution_jumps``, and its solve without addition."""
+    Kn = K.sum(axis=2)
+    n = Kn.shape[0]
+    Q = np.zeros((n, n))
+    for m in range(n):
+        for q in range(1, min(m, SEQ_N_MAX) + 1):
+            Q[m, m - q] += Kn[m, q - 1]
+        if m < n - 1:
+            Q[m, m + 1] += k_add
+        Q[m, m] = -Q[m].sum()
+    A = np.vstack([Q.T, np.ones(n)])
+    b = np.zeros(n + 1)
+    b[-1] = 1.0
+    p = np.clip(np.linalg.lstsq(A, b, rcond=None)[0], 0.0, None)
+    return p / p.sum()
+
+
+def _chain_jumps_exact(Kn, k_add):
+    """f(N_H) of the chain with jumps Kn[m, n - 1] (summed over h) and addition k_add > 0, exactly: no net flux crosses any
+    cut, f(m) k_add = sum over j = m+1 ... m+SEQ_N_MAX of f(j) sum_{n >= j - m} Kn[j, n - 1] (+1 is the only up-step),
+    recursed down from N_H0 in logs, as ``_chain_exact``."""
+    n = Kn.shape[0]
+    lf = np.full(n, -np.inf)
+    lf[n - 1] = 0.0
+    lk = np.log(k_add)
+    for m in range(n - 2, -1, -1):
+        terms = []
+        for j in range(m + 1, min(m + SEQ_N_MAX, n - 1) + 1):
+            r = Kn[j, j - m - 1:].sum()
+            if r > 0.0 and lf[j] > -np.inf:
+                terms.append(lf[j] + np.log(r))
+        if terms:
+            hi = max(terms)
+            lf[m] = hi + np.log(sum(np.exp(t - hi) for t in terms)) - lk
+    p = np.exp(lf - lf.max())
+    return p / p.sum()
+
+
+if HAVE_NUMBA:
+    @njit(cache=True)
+    def _chain_jumps_numba(Kn, k_add):
+        """``_chain_jumps_exact`` compiled."""
+        n, q = Kn.shape
+        lf = np.full(n, -np.inf)
+        lf[n - 1] = 0.0
+        lk = np.log(k_add)
+        t = np.empty(q)
+        for m in range(n - 2, -1, -1):
+            nt = 0
+            for j in range(m + 1, min(m + q, n - 1) + 1):
+                r = 0.0
+                for c in range(j - m - 1, q):
+                    r += Kn[j, c]
+                if r > 0.0 and lf[j] > -np.inf:
+                    t[nt] = lf[j] + np.log(r)
+                    nt += 1
+            if nt > 0:
+                hi = t[0]
+                for i in range(1, nt):
+                    hi = max(hi, t[i])
+                acc = 0.0
+                for i in range(nt):
+                    acc += np.exp(t[i] - hi)
+                lf[m] = hi + np.log(acc) - lk
+        p = np.exp(lf - lf.max())
+        return p / p.sum()
+
+
+def _chain_distribution_jumps(K, k_add):
+    """Steady-state f(N_H), N_H = 0 ... N_H0, of the chain with jumps K[m, n - 1, h] (``_chain_jump_rates``): exact
+    (``_chain_jumps_exact``, through its numba copy when available); without H addition the least squares of
+    ``_chain_jumps_numpy``."""
+    if not k_add > 0.0:
+        return _chain_jumps_numpy(K, k_add)
+    Kn = np.ascontiguousarray(np.asarray(K, dtype=float).sum(axis=2))
+    if HAVE_NUMBA:
+        return _chain_jumps_numba(Kn, float(k_add))
+    return _chain_jumps_exact(Kn, float(k_add))
 
 
 # -- fitting -----------------------------------------------------------------------------------
