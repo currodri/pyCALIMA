@@ -53,8 +53,9 @@ BANDS_CSV = "pahchem/pdrs4all_orionbar_bands.csv"
 BASIS_CACHE = _paths.get_model_data_dir() / "pahchem_population_basis"
 #: the version stamped in the pickled results of ``run`` and ``scan``; a cache with another (or none) is recomputed. It
 #: mirrors fit_pdrs4all_spectra.RESULT_VERSION (the caches had no key before clean-up topic 4, review R5; 11: the
-#: lab_cold refit of topic 4 C1); bump it when the population physics changes.
-RESULT_VERSION = 11
+#: lab_cold refit of topic 4 C1; 12: associative detachment in the charge-averaged chain, topic 5a D1); bump it when the
+#: population physics changes.
+RESULT_VERSION = 12
 
 
 def load_cache(cache):

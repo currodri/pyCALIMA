@@ -154,10 +154,11 @@ def population_chains(pop, env):
     """[PAHNetwork] of the hydrogenation chain of every molecule of ``pop`` (a ``population.Population``) at ``env``.
 
     The chain is the population's own (``Population._chain_distributions``, its rates from ``Population._chain_terms``):
-    N_H = 0 ... N_H0 at Z = 0 only, its H and H2 loss and H addition averaged over the intact molecule's charge fractions, with the deposits, the
-    protons past an emission-limited ladder top and the hot ions' knock-outs. Its steady state is the population's
-    (tests/test_pahchem_hydrogen_tracking.py). It has no super-hydrogenated states, and its charge is the intact
-    molecule's at every N_H. ``Population.joint_networks`` (``Params.hydrogen_chain = "joint"``) gives the joint
+    N_H = 0 ... N_H0 at Z = 0 only, N_H0's H and H2 loss averaged over the intact molecule's charge fractions and the rest
+    (H addition included) over the dehydrogenated molecules' (``Population._charge_deh``, clean-up topic 5a D1), with
+    the deposits, the protons past an emission-limited ladder top and the hot ions' knock-outs. Its steady state is the
+    population's (tests/test_pahchem_hydrogen_tracking.py). It has no super-hydrogenated states, and one set of charge
+    fractions below N_H0. ``Population.joint_networks`` (``Params.hydrogen_chain = "joint"``) gives the joint
     (Z, N_H) networks instead, with super-hydrogenated states and a charge per N_H."""
     from pycalima.pahchem import population as P
 

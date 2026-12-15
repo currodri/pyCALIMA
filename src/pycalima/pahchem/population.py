@@ -27,7 +27,8 @@ the molecules' abundances are fitted. In outline:
     (``lab_cold`` by default) and the statistical s_e of ``attachment`` for
     neutrals;
   - associative detachment of anions with H only with ``Params.associative_detachment = "all"``
-    (``anion_associative_detachment``: measured on dehydrogenated anions, and the chain holds N_H0).
+    (``anion_associative_detachment``: measured on dehydrogenated anions, and the chain holds N_H0); by default
+    the dehydrogenated molecules' charge fractions have it (``_charge_deh``, Hydrogenation below).
 
   The chain runs to the cold Coulomb limit floor(0.2 N_C) (``extend_ladder``,
   ``Params.charge_ladder``). The states above the highest computed charge are
@@ -49,14 +50,18 @@ the molecules' abundances are fitted. In outline:
   - H2 loss (degeneracy 2) applies to the members of the parent's parity class
     (N_H0, N_H0-2, ...) above the solo count;
   - H addition is 1.4e-10 n_H for cations and 0.07 of the geometric rate for
-    neutrals and, with ``Params.anion_h_addition = "as_neutral"``, for anions.
+    neutrals; anions add H by associative detachment alone (Demarais+12,
+    ``ASSOCIATIVE_DETACHMENT`` n_H; clean-up topic 5a, D1).
 
   The rates are RRKM on the molecule's own modes for N_H0, and on
   ``PAHSpecies.stripped`` modes for N_H0-1 ... N_H0-3, each with its own
   multiphoton cascade (tabulated on ``K_H_G0_GRID``). Deeper even (odd)
   states take the N_H0-2 (N_H0-3) rates, the even-H degeneracy scaled by N_H.
-  Rates are averaged over the intact molecule's charge fractions (charge and
-  hydrogenation independent, no super-hydrogenated states). The
+  N_H0's rates are averaged over the intact molecule's charge fractions
+  (``charge_matrix``), the dehydrogenated states' over those of a second charge
+  solve with the anions' associative detachment (``_charge_deh``; clean-up
+  topic 5a, D1, gated against the joint chain); charge and hydrogenation
+  independent within each, no super-hydrogenated states. The
   single first-step ratio k_add / (k_add + k_H) of earlier versions
   (``intact_fractions(method="single")``) misses the radical runaway near
   threshold (review B: 0.87 against 0.00 for C54H18 at the Atomic
@@ -1784,7 +1789,9 @@ def anion_associative_detachment(params=Params()):
     """k [cm^3 s^-1] of associative detachment by H out of the anion of the charge chain, which holds N_H0: zero
     with ``Params.associative_detachment = "dehydrogenated"`` (the default; Demarais+12 measured it on
     dehydrogenated anions only), ``ASSOCIATIVE_DETACHMENT`` with "all" (every anion, as Andrews+16 and pahchem
-    before 2026-10-26)."""
+    before 2026-10-26). The dehydrogenated molecules' charge solve (``Population._charge_deh``) and the hydrogenation
+    chain's anion addition (``Population._chain_terms``) take ``ASSOCIATIVE_DETACHMENT`` under both settings
+    (clean-up topic 5a, D1)."""
     if params.associative_detachment not in ("dehydrogenated", "all"):
         raise ValueError(f"associative_detachment must be 'dehydrogenated' or 'all', not {params.associative_detachment!r}")
     return ASSOCIATIVE_DETACHMENT if params.associative_detachment == "all" else 0.0
@@ -3141,6 +3148,7 @@ class Population:
         self._capture = {}
         self._chains = {}                # environment -> ``_chain_distributions``, the last CHAIN_MEMO of them
         self._charges = {}               # environment -> ``charge_matrix``, the last CHAIN_MEMO of them
+        self._charges_deh = {}           # environment -> ``_charge_deh`` (the dehydrogenated molecules'), alongside
         self._ion_ups = {}               # environment -> ``_ion_up``, the last CHAIN_MEMO of them
         self._ion_heats = {}             # environment -> ``_ion_heat``, the last CHAIN_MEMO of them
         self._terms = {}                 # environment -> ``_flow_terms``, the last FLOW_MEMO of them
@@ -4119,30 +4127,80 @@ class Population:
                 del self._charges[next(iter(self._charges))]
             self._charges[env] = f
             return f
-        f = self._charge_solve(env, None)
-        if self.p.fission:
-            routed = self._routed()
+        if self._two_solves(env):
+            f, f_deh = self._charge_pair(env)
+            if len(self._charges_deh) >= CHAIN_MEMO:
+                del self._charges_deh[next(iter(self._charges_deh))]
+            self._charges_deh[env] = f_deh
+        else:
+            f = self._charge_solve(env, None)
+            if self.p.fission:
+                routed = self._routed()
 
-            def g(x):
-                down, p0 = self._proton_down(env, x, with_p0=True)
-                return self._charge_solve(env, down, np.where(routed, 1.0 - p0, 0.0) if routed.any() else None)
-            f = _anderson(g, f, FISSION_TOL, FISSION_ITER_MAX, "charge and proton emission")
+                def g(x):
+                    down, p0 = self._proton_down(env, x, with_p0=True)
+                    return self._charge_solve(env, down, np.where(routed, 1.0 - p0, 0.0) if routed.any() else None)
+                f = _anderson(g, f, FISSION_TOL, FISSION_ITER_MAX, "charge and proton emission")
         if len(self._charges) >= CHAIN_MEMO:
             del self._charges[next(iter(self._charges))]
         self._charges[env] = f
         return f
 
-    def _proton_down(self, env, f, with_p0=False):
+    def _ad_chain(self):
+        """Whether the charge-averaged hydrogenation chain has anions, whose H uptake below N_H0 is then associative
+        detachment alone (``_chain_terms``; clean-up topic 5a, D1)."""
+        return self.zmin == -1 and not self._joint_on()
+
+    def _two_solves(self, env):
+        """Whether the dehydrogenated molecules' charge fractions differ from the intact ones (``_charge_deh``): anions,
+        atomic H, and associative detachment out of dehydrogenated anions only (``Params.associative_detachment =
+        "dehydrogenated"``; with "all" the intact solve has it already)."""
+        return self._ad_chain() and env.n_h > 0.0 and self.p.associative_detachment == "dehydrogenated"
+
+    def _charge_deh(self, env):
+        """f_deh[s, slot]: the charge fractions of the dehydrogenated molecules (N_H < N_H0) at ``env``: ``charge_matrix``'s
+        chain with associative detachment out of the anion, PAH- + H -> PAH(0, N_H + 1) + e- at ``ASSOCIATIVE_DETACHMENT``
+        n(H) (Demarais+12, measured on dehydrogenated anions), and the same rates otherwise: the photo and ion steps, the
+        captures and the protons of ``_proton_down`` (charge-averaged over the whole chain, as the intact solve has them).
+        ``charge_matrix`` itself (``_two_solves`` false) where they cannot differ (clean-up topic 5a, D1)."""
+        f = self.charge_matrix(env)
+        if not self._two_solves(env):
+            return f
+        if env not in self._charges_deh:                       # evicted on its own: solve the pair again
+            del self._charges[env]
+            f = self.charge_matrix(env)
+        return self._charges_deh[env]
+
+    def _charge_pair(self, env):
+        """(f, f_deh): ``charge_matrix`` and ``_charge_deh`` solved together; with ``Params.fission`` the protons couple
+        them through the chain (``_proton_down`` of both), so the pair is iterated as one (``_anderson``, row-wise)."""
+        f, f_deh = self._charge_solve(env, None), self._charge_solve(env, None, ad=True)
+        if not self.p.fission:
+            return f, f_deh
+        n = len(self.library)
+        routed = self._routed()
+
+        def g(x):
+            down, p0 = self._proton_down(env, x[:n], with_p0=True, f_deh=x[n:])
+            redirect = np.where(routed, 1.0 - p0, 0.0) if routed.any() else None
+            return np.vstack([self._charge_solve(env, down, redirect), self._charge_solve(env, down, redirect, ad=True)])
+        x = _anderson(g, np.vstack([f, f_deh]), FISSION_TOL, FISSION_ITER_MAX, "charge and proton emission")
+        return x[:n], x[n:]
+
+    def _proton_down(self, env, f, with_p0=False, f_deh=None):
         """down[s, slot] [s^-1 per molecule in the state]: the protons it emits at charge fractions ``f``, the loss tables'
         at G0 and the deposits' landing on it (per molecule there), each over the hydrogenation distribution of the chain
-        (``_chain_distributions`` at ``f``; the states past N_H0-3 take its mapping, the bare skeleton none). ``with_p0``:
-        (down, the bare share f(N_H = 0) of each molecule's chain)."""
+        (``_chain_distributions`` at ``f`` and the dehydrogenated molecules' ``f_deh``, by default ``_charge_deh``'s; the
+        states past N_H0-3 take its mapping, the bare skeleton none). The deposits per molecule are ``f``'s for every
+        N_H. ``with_p0``: (down, the bare share f(N_H = 0) of each molecule's chain)."""
+        if f_deh is None and self._two_solves(env):
+            f_deh = self._charge_deh(env)
         shape = field_shape(env)
         tab = self._interp_g0(self._ladders(shape)[3], env.g0, shape)                       # [s, slot, k]
         losses = self._deposit_losses(env, f, by_state=True)                         # one pass over the flows
         dep = losses[3]                                                              # [s, slot, k], per molecule
         per = tab + np.divide(dep, f[:, :, None], out=np.zeros_like(dep), where=f[:, :, None] > 0.0)
-        chains = self._chain_distributions(env, f, tuple(x.sum(axis=1) for x in losses))
+        chains = self._chain_distributions(env, f, tuple(x.sum(axis=1) for x in losses), f_deh=f_deh)
         down = np.zeros_like(f)
         for s, mol in enumerate(self.library):
             p = np.asarray(chains[s])
@@ -4251,13 +4309,16 @@ class Population:
             freed += j * kk
         return rate, past, freed
 
-    def _charge_solve(self, env, extra_down, redirect=None):
+    def _charge_solve(self, env, extra_down, redirect=None, ad=False):
         """``charge_matrix``'s chain with the down-steps ``extra_down`` [s, slot] added to the captures. ``redirect[s]``:
         the share of a molecule's steps past its top that land on the top instead (``_routed``: they emit their charges
-        past it as protons), the rest a loss the chain does not follow."""
+        past it as protons), the rest a loss the chain does not follow. ``ad``: with the anion's associative detachment,
+        ``ASSOCIATIVE_DETACHMENT`` n(H) (``_charge_deh``; only where ``_single_up`` has none)."""
         shape = field_shape(env)
         live = self._live(shape)
         up = self._single_up(env)
+        if ad:
+            up[:, 0] += ASSOCIATIVE_DETACHMENT * env.n_h
         down = self._capture_rates(env.temperature_k) * env.n_e
         if extra_down is not None:
             down = down + extra_down
@@ -4452,7 +4513,12 @@ class Population:
           returns to the gas). The stopped electrons' energy is here, not in ``lambda_rec`` (pahchem audit M2: it was
           1.6-112x lambda_rec for C54H18 and C216H36 at 1e5-1e7 K, and not reported). With ``env.ions`` also the
           deficits of the endothermic charge transfers onto cations (``transfer_cooling``);
-        - ``f``: the charge fractions [s, slot] over ``self.zs``.
+        - ``f``: the charge fractions [s, slot] over ``self.zs`` (``charge_matrix``'s, the intact molecules');
+          ``f_deh``: the dehydrogenated molecules' (``_charge_deh``), ``f_mix``: the two weighted by the chain,
+          f(N_H0) f + (1 - f(N_H0)) f_deh, on which every charge term above is evaluated (each solve closes its own
+          electron budget, so the mixture does; the dehydrogenated anions' associative detachment frees its electron
+          in electron_source). ``gamma_pe`` and ``lambda_rec`` stay on ``f`` (clean-up topic 5a, D1: an approximation
+          where f_deh differs, the anion share below N_H0 only).
 
         H2 formation on PAHs is not here: it needs the hydrogenation network (``network.PAHNetwork``).
 
@@ -4465,7 +4531,13 @@ class Population:
             raise NotImplementedError("gas_rates with hydrogen_chain='joint': its rates are the intact chain's, not the "
                                       "joint (Z, N_H) chain's (clean-up topic 5)")
         x = np.asarray(abundance, dtype=float)
-        f = self.charge_matrix(env)
+        f_int = self.charge_matrix(env)
+        f_deh = self._charge_deh(env)
+        f, ad_deh = f_int, np.zeros(len(self.library))
+        if f_deh is not f_int:                    # the dehydrogenated molecules' share, with its associative detachment
+            p = self.intact_fractions(env)[:, None]
+            f = p * f_int + (1.0 - p) * f_deh
+            ad_deh = (1.0 - p[:, 0]) * f_deh[:, 0] * ASSOCIATIVE_DETACHMENT * env.n_h
         k_up, _, _ = self._stack(field_shape(env))
         photo_up = env.g0 * k_up
         photo_up[:, -1] = 0.0
@@ -4491,7 +4563,7 @@ class Population:
             alpha_mn[ion], alpha_ct[ion], alpha_cat[ion] = float(x @ mn), float(x @ ct), float(x @ cat)
         gamma = self.photoelectric_heating(env)[0]
         lam = self.recombination_cooling(env)[0]
-        protons = (f * self._proton_down(env, f)).sum(axis=1) if self.p.fission else np.zeros(len(self.library))
+        protons = (f * self._proton_down(env, f_int)).sum(axis=1) if self.p.fission else np.zeros(len(self.library))
         # the steps past the top: the H-bearing share of an emission-limited top's lands on it (``_routed``), freeing its
         # electrons and emitting its charges past the top as protons; the rest leave the chain (chain_overflow)
         routed = self._routed()
@@ -4516,9 +4588,10 @@ class Population:
             lam_coll = (f * (hot["power"] + work + cool)).sum(axis=1) * chemistry.EV_ERG
         return {"alpha_mn": alpha_mn, "alpha_ct": alpha_ct, "alpha_ct_cations": alpha_cat, "proton_source": float(x @ protons),
                 "carbon_accretion": 0.4 * alpha_ct.get("C+", 0.0),
-                "electron_source": float(x @ ((f * photo_up).sum(axis=1) - (f * capture).sum(axis=1) + stay * freed)),
+                "electron_source": float(x @ ((f * photo_up).sum(axis=1) - (f * capture).sum(axis=1) + stay * freed + ad_deh)),
                 "electron_overflow": float(x @ ((1.0 - stay) * freed)), "carbon_ion_source": float(x @ cplus),
-                "gamma_pe": float(x @ gamma), "lambda_rec": float(x @ lam), "lambda_coll": float(x @ lam_coll), "f": f}
+                "gamma_pe": float(x @ gamma), "lambda_rec": float(x @ lam), "lambda_coll": float(x @ lam_coll), "f": f_int,
+                "f_deh": f_deh, "f_mix": f}
 
     # -- the bare skeleton and destruction ---------------------------------------------------------------------------
     def prepare_bare(self, shape, workers=None):
@@ -4789,36 +4862,63 @@ class Population:
         out = np.where(z > 0, self.p.addition_cation, neutral) * env.n_h
         return np.where(z < 0, 0.0, out) if self.p.anion_h_addition == "none" else out
 
-    def _chain_terms(self, env, f=None, deposit_losses=None):
+    def _chain_terms(self, env, f=None, deposit_losses=None, f_deh=None):
         """(lh[s, k], lh2[s, k], k_add[s], per_mol[s], per_h[s]): the rates of the charge-averaged hydrogenation chain of
         every molecule (``_chain_rates`` maps them onto N_H = 0 ... N_H0): the H loss (protons included) and H2 loss of
         N_H0 ... N_H0-3 from the photon tables and the deposits (``deposit_losses``, by default ``_deposit_losses`` at
-        ``f``), the H addition below N_H0, and the H losses of every H-bearing state per molecule and per H atom. All of
-        them averaged over the charge fractions ``f`` (``charge_matrix``'s by default). The one builder of
-        ``_chain_distributions`` and ``hydrogen_tracking.population_chains``."""
+        ``f``), the H addition below N_H0, and the H losses of every H-bearing state per molecule and per H atom. The
+        intact molecule's (lh[:, 0], lh2[:, 0]) are averaged over the charge fractions ``f`` (``charge_matrix``'s by
+        default), the dehydrogenated ones' over ``f_deh`` (``_charge_deh``'s by default; with ``f`` given, ``f`` itself
+        unless ``_two_solves``, which then needs both): their losses with their own deposits (``_deposit_losses`` at
+        ``f_deh``), the addition, per_mol and per_h (the intact molecule's difference in the last two is in lh[:, 0]).
+
+        The addition of anions is associative detachment alone, ``ASSOCIATIVE_DETACHMENT`` n(H) (Demarais+12, measured on
+        dehydrogenated anions; clean-up topic 5a, D1, under both ``Params.associative_detachment``): the chain adds H
+        below N_H0 only. ``Params.anion_h_addition`` does not reach it. The one builder of ``_chain_distributions`` and
+        ``hydrogen_tracking.population_chains``."""
+        given = f is not None
         f = self.charge_matrix(env) if f is None else f
+        if f_deh is None:
+            if given and self._two_solves(env):
+                raise ValueError("f given without f_deh: the dehydrogenated molecules' charge fractions differ here")
+            f_deh = f if given else self._charge_deh(env)
         shape = field_shape(env)
         tab_h, tab_h2, _, tab_hp = self._ladders(shape)
+        rate_h = self._interp_g0(tab_h, env.g0, shape) + self._interp_g0(tab_hp, env.g0, shape)
+        rate_h2 = self._interp_g0(tab_h2, env.g0, shape)
         # charge-averaged loss rates; a proton emitted is an H lost (its charge step is the charge chain's)
-        lh = np.einsum("sz,szk->sk", f, self._interp_g0(tab_h, env.g0, shape) + self._interp_g0(tab_hp, env.g0, shape))
-        lh2 = np.einsum("sz,szk->sk", f, self._interp_g0(tab_h2, env.g0, shape))
+        lh = np.einsum("sz,szk->sk", f, rate_h)
+        lh2 = np.einsum("sz,szk->sk", f, rate_h2)
         dlh, dlh2, _, dlhp = self._deposit_losses(env, f) if deposit_losses is None else deposit_losses   # the deposits
         lh, lh2 = lh + dlh + dlhp, lh2 + dlh2
-        k_add = np.einsum("sz,sz->s", f, self._addition_rates(env))
+        if f_deh is not f:                                   # N_H0-1 ... N_H0-3 on the dehydrogenated charge fractions
+            dlh, dlh2, _, dlhp = self._deposit_losses(env, f_deh)
+            lh[:, 1:] = (np.einsum("sz,szk->sk", f_deh, rate_h) + dlh + dlhp)[:, 1:]
+            lh2[:, 1:] = (np.einsum("sz,szk->sk", f_deh, rate_h2) + dlh2)[:, 1:]
+        add = self._addition_rates(env)
+        if self._ad_chain():
+            add[:, 0] = ASSOCIATIVE_DETACHMENT * env.n_h     # slot 0 is the anion
+        k_add = np.einsum("sz,sz->s", f_deh, add)
         # every H-bearing state: the protons of the steps past an emission-limited top (one H per charge past it, whatever
         # N_H), and the thermal ions' H knock-outs (N_H times the rate per atom, pahchem audit m3)
         routed = self._routed()
-        per_mol = (np.where(routed, (f * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
-                   if routed.any() else np.zeros(len(self.library)))
         hot = self._hot_rates(env)
-        per_h = (f * hot["knockout_h"]).sum(axis=1) if hot is not None else np.zeros(len(self.library))
+
+        def per(fz):
+            pm = (np.where(routed, (fz * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
+                  if routed.any() else np.zeros(len(self.library)))
+            return pm, (fz * hot["knockout_h"]).sum(axis=1) if hot is not None else np.zeros(len(self.library))
+        per_mol, per_h = per(f_deh)
+        if f_deh is not f:
+            pm, ph = per(f)
+            lh[:, 0] += (pm - per_mol) + np.array([m.nh for m in self.library]) * (ph - per_h)
         return lh, lh2, k_add, per_mol, per_h
 
-    def _chain_distributions(self, env, f=None, deposit_losses=None):
+    def _chain_distributions(self, env, f=None, deposit_losses=None, f_deh=None):
         """[f(N_H), N_H = 0 ... N_H0] of every molecule: the chain, its rates averaged over the charge fractions (``f``, by
-        default ``charge_matrix``'s). Those of the last CHAIN_MEMO environments are kept: a spectral fit asks for each
-        cell's several times, scan after scan (not those of a given ``f``, ``charge_matrix``'s iterations, which pass their
-        ``_deposit_losses`` too)."""
+        default ``charge_matrix``'s; ``f_deh`` below N_H0, ``_chain_terms``). Those of the last CHAIN_MEMO environments
+        are kept: a spectral fit asks for each cell's several times, scan after scan (not those of a given ``f``,
+        ``charge_matrix``'s iterations, which pass their ``_deposit_losses`` too)."""
         given = f is not None
         if self._joint_on():                                 # the N_H marginal of the joint chain, N_H0 + superh_levels long
             if given or deposit_losses is not None:
@@ -4826,7 +4926,7 @@ class Population:
             return [F.sum(axis=0) for _, F, *_ in self._joint_distributions(env)]
         if not given and env in self._chains:
             return self._chains[env]
-        lh, lh2, k_add, per_mol, per_h = self._chain_terms(env, f, deposit_losses)
+        lh, lh2, k_add, per_mol, per_h = self._chain_terms(env, f, deposit_losses, f_deh)
         out = [_chain_distribution(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], k_add[s], per_mol[s], per_h[s])
                for s, mol in enumerate(self.library)]
         if given:
@@ -4850,9 +4950,10 @@ class Population:
 
     def emission_weights(self, env):
         """W[s, slot, k]: share of molecule s in charge slot and hydrogenation N_H0 - k. With
-        ``dehydrogenated_emission`` f(Z) times ``hydrogenation_fractions`` (charge and hydrogenation taken as
-        independent, as in the chain), or with ``Params.hydrogen_chain = "joint"`` the joint shares, the
-        super-hydrogenated states in k = 0; otherwise f(Z) at k = 0."""
+        ``dehydrogenated_emission`` the charge fractions times ``hydrogenation_fractions`` (charge and hydrogenation
+        taken as independent within the intact and the dehydrogenated molecules, as in the chain): k = 0 on
+        ``charge_matrix``'s f(Z), k >= 1 on ``_charge_deh``'s (clean-up topic 5a, D1); or with ``Params.hydrogen_chain =
+        "joint"`` the joint shares, the super-hydrogenated states in k = 0; otherwise f(Z) at k = 0."""
         f = self.charge_matrix(env)
         if self._joint_on() and self.dehydrogenated_emission:       # the joint shares, not a product
             W = np.zeros((len(self.library), len(self.zs), N_EMITTING))
@@ -4867,6 +4968,11 @@ class Population:
             h[:, 0] = 1.0
         else:
             h = self.hydrogenation_fractions(env)[0]
+            f_deh = self._charge_deh(env)
+            if f_deh is not f:
+                W = f_deh[:, :, None] * h[:, None, :]
+                W[:, :, 0] = f * h[:, None, 0]
+                return W
         return f[:, :, None] * h[:, None, :]
 
     def emitting_fractions(self, env):

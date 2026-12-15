@@ -39,17 +39,19 @@ def _pop(params=Params()):
 @pytest.mark.parametrize("env", [DIFFUSE, DENSE], ids=["diffuse", "dense"])
 def test_electron_source_is_the_protons_less_the_ion_driven_up_flux(ad, env):
     """``gas_rates``: charge transfer and mutual neutralisation free no electron, so in steady state electron_source =
-    proton_source - (the ions' up-flux inside the chain), to 1e-12 of the capture flux; no net flux crosses any cut of
-    the chain (to 1e-12 of the larger of its two sides)."""
+    proton_source - (the ions' up-flux inside the chain), to 1e-12 of the capture flux, on the charge fractions the
+    budget is evaluated on (``f_mix``: the intact and the dehydrogenated molecules' weighted by the chain, clean-up
+    topic 5a D1, gate G-mix); no net flux crosses any cut of the intact chain (to 1e-12 of the larger of its two
+    sides)."""
     pop = _pop(Params(associative_detachment=ad))
     x = np.ones(len(pop.library))
     g = pop.gas_rates(env, x)
-    f = g["f"]
+    fm, f = g["f_mix"], g["f"]
     cap = pop._capture_rates(env.temperature_k) * env.n_e
     tops = np.array([max(m.charges) - pop.zmin for m in pop.library])
-    ion_flux = f * pop._ion_up(env)
+    ion_flux = fm * pop._ion_up(env)
     ion_in_chain = sum(ion_flux[s, :tops[s]].sum() for s in range(len(pop.library)))
-    capture_flux = (f * cap).sum()
+    capture_flux = (fm * cap).sum()
     assert abs(g["electron_source"] - (g["proton_source"] - ion_in_chain)) <= 1e-12 * capture_flux
     up = pop._single_up(env)
     down = cap + pop._proton_down(env, f)

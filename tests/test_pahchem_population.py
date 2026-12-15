@@ -2214,10 +2214,11 @@ def test_joint_chain_of_a_single_charge_is_the_charge_averaged_chain():
 def test_joint_chain_is_the_charge_averaged_one_where_charge_is_fast():
     """With no super-hydrogenated states and no threshold shift, the joint chain's marginals are the charge-averaged
     chain's where charge exchange is much faster than the hydrogen chemistry (G0 = n_H = 1e3, coronene stripped,
-    circumcoronene intact): f(Z | N_H) is then the intact molecule's. Associative detachment of the dehydrogenated
-    anions (Demarais+12), which the joint chain holds and the averaged one did not, is the measured difference: it
-    raises the effective H addition, by 15 % at circumcoronene's transition (G0 1e4, n_H 1e3), which moves its intact
-    share there from 0.41 to 0.56."""
+    circumcoronene intact): f(Z | N_H) is then the intact molecule's. Both hold associative detachment of the
+    dehydrogenated anions (Demarais+12; the averaged chain since clean-up topic 5a D1, through its dehydrogenated charge
+    fractions). At circumcoronene's transition (G0 1e4, n_H 1e3) that moved the averaged chain's intact share from
+    0.524 to 0.550, against the joint chain's 0.555; the rest is the joint chain's "as_neutral" addition to the
+    dehydrogenated anions, which the averaged chain does not have (0.552 without it)."""
     lib = _v400_parents()
     env = Environment("lit", 1e3, 1e3, 3.0, 100.0, None)
     avg = population.Population(lib, WINDOWS)
@@ -2225,6 +2226,9 @@ def test_joint_chain_is_the_charge_averaged_one_where_charge_is_fast():
     assert np.allclose(joint.charge_matrix(env), avg.charge_matrix(env), atol=1e-3)
     for pa, pj in zip(avg._chain_distributions(env), joint._chain_distributions(env)):
         assert pj.size == pa.size and np.allclose(pj, pa, atol=1e-3)
+    edge = Environment("lit", 1e4, 1e3, 3.0, 100.0, None)
+    pa, pj = avg._chain_distributions(edge)[1], joint._chain_distributions(edge)[1]
+    assert np.allclose(pj, pa, atol=1e-2)
 
 
 def test_joint_chain_is_a_normalised_steady_state_with_consistent_marginals():

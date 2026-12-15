@@ -124,26 +124,29 @@ def _by_type(pop, env, f):
 def test_photon_and_deposit_sources_sum_to_the_chain_rates(chains, cell):
     """The chain's charge-averaged H and H2 loss rates of N_H0 ... N_H0-3 are the photon tables (H + protons; H2) plus
     the deposits of every type, each type once: the types sum to the total deposit, and photons + deposits to the
-    chain's rates, to 1e-10 of the largest."""
+    chain's rates, to 1e-10 of the largest; N_H0's on the intact charge fractions, the others on the dehydrogenated
+    ones (``_charge_deh``, D1)."""
     pop, _, caps = chains[cell]
     env = CELLS[cell]
-    f = pop.charge_matrix(env)
     shape = P.field_shape(env)
     tab_h, tab_h2, _, tab_hp = pop._ladders(shape)
-    ph = np.einsum("sz,szk->sk", f, pop._interp_g0(tab_h, env.g0, shape) + pop._interp_g0(tab_hp, env.g0, shape))
-    ph2 = np.einsum("sz,szk->sk", f, pop._interp_g0(tab_h2, env.g0, shape))
-    total = pop._deposit_losses(env, f, by_state=True)
-    plain = pop._deposit_losses(env, f)
-    types = _by_type(pop, env, f)
-    for c in range(4):
-        summed = sum(t[c] for t in types.values())
-        assert np.allclose(summed, total[c], rtol=1e-10, atol=1e-10 * max(np.abs(total[c]).max(), 1e-300))
-        assert np.allclose(total[c].sum(axis=1), plain[c], rtol=1e-10, atol=1e-300)
-    for s, (_, _, lh, lh2, *_) in enumerate(caps):
-        src_h = ph[s] + plain[0][s] + plain[3][s]
-        src_h2 = ph2[s] + plain[1][s]
-        assert np.allclose(src_h, lh, rtol=1e-10, atol=1e-10 * max(np.abs(lh).max(), 1e-300)), (cell, s)
-        assert np.allclose(src_h2, lh2, rtol=1e-10, atol=1e-10 * max(np.abs(lh2).max(), 1e-300)), (cell, s)
+    src = {}
+    for which, f in (("int", pop.charge_matrix(env)), ("deh", pop._charge_deh(env))):
+        ph = np.einsum("sz,szk->sk", f, pop._interp_g0(tab_h, env.g0, shape) + pop._interp_g0(tab_hp, env.g0, shape))
+        ph2 = np.einsum("sz,szk->sk", f, pop._interp_g0(tab_h2, env.g0, shape))
+        total = pop._deposit_losses(env, f, by_state=True)
+        plain = pop._deposit_losses(env, f)
+        types = _by_type(pop, env, f)
+        for c in range(4):
+            summed = sum(t[c] for t in types.values())
+            assert np.allclose(summed, total[c], rtol=1e-10, atol=1e-10 * max(np.abs(total[c]).max(), 1e-300))
+            assert np.allclose(total[c].sum(axis=1), plain[c], rtol=1e-10, atol=1e-300)
+        src[which] = (ph + plain[0] + plain[3], ph2 + plain[1])
+    for s, (_, _, lh, lh2, _, per_mol, per_h) in enumerate(caps):
+        assert per_mol == 0.0 and per_h == 0.0                    # no routed top, no hot gas in these cells
+        for got, (a, b) in ((lh, (src["int"][0][s], src["deh"][0][s])), (lh2, (src["int"][1][s], src["deh"][1][s]))):
+            want = np.concatenate([a[:1], b[1:]])
+            assert np.allclose(want, got, rtol=1e-10, atol=1e-10 * max(np.abs(got).max(), 1e-300)), (cell, s)
 
 
 # -- the chain solve against a dense solve ---------------------------------------------------------------------------------
@@ -229,6 +232,73 @@ def test_h2_loss_follows_the_parents_parity_class():
 
 
 # -- options Population does not read -------------------------------------------------------------------------------------
+# -- associative detachment in the charge-averaged chain (D1) -----------------------------------------------------------
+@pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse", "dense (topic 4)"])
+def test_dehydrogenated_charge_fractions_balance_with_associative_detachment(cell):
+    """``_charge_deh``: the intact chain's steady state with PAH- + H -> PAH + e- at ASSOCIATIVE_DETACHMENT n(H) added to
+    the anion's up-steps: no net flux crosses any cut (to 1e-12 of the larger side), the fractions sum to 1, and the
+    anion share is below the intact one."""
+    pop = _pop()
+    env = CELLS[cell]
+    f, fd = pop.charge_matrix(env), pop._charge_deh(env)
+    assert fd is not f and np.allclose(fd.sum(axis=1), 1.0, atol=1e-12)
+    up = pop._single_up(env)
+    up[:, 0] += P.ASSOCIATIVE_DETACHMENT * env.n_h
+    down = pop._capture_rates(env.temperature_k) * env.n_e + pop._proton_down(env, f)
+    live = pop._live(P.field_shape(env))
+    for s in range(len(pop.library)):
+        for i in range(len(pop.zs) - 1):
+            if live[s, i] and live[s, i + 1]:
+                a, b = fd[s, i] * up[s, i], fd[s, i + 1] * down[s, i + 1]
+                assert abs(a - b) <= 1e-12 * max(a, b), (cell, pop.library[s].name, i)
+    assert np.all(fd[:, 0] <= f[:, 0])
+
+
+@pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse"])
+def test_chain_addition_of_anions_is_associative_detachment(chains, cell):
+    """The chain's H addition below N_H0 is the dehydrogenated charge fractions' average of the cations' and neutrals'
+    rates and, for the anion, ASSOCIATIVE_DETACHMENT n(H) alone (the "as_neutral" addition does not reach it); the
+    emission weights take the intact fractions at k = 0 and the dehydrogenated ones below."""
+    pop, _, caps = chains[cell]
+    env = CELLS[cell]
+    fd = pop._charge_deh(env)
+    add = pop._addition_rates(env)
+    add[:, 0] = P.ASSOCIATIVE_DETACHMENT * env.n_h
+    for s, cap in enumerate(caps):
+        assert cap[4] == pytest.approx(float(fd[s] @ add[s]), rel=1e-12)
+    W, f = pop.emission_weights(env), pop.charge_matrix(env)
+    h = pop.hydrogenation_fractions(env)[0]
+    assert np.allclose(W[:, :, 0], f * h[:, None, 0], rtol=1e-12, atol=0.0)
+    assert np.allclose(W[:, :, 1:], fd[:, :, None] * h[:, None, 1:], rtol=1e-12, atol=0.0)
+
+
+def test_no_atomic_h_no_anion_or_ad_all_keep_one_charge_solve():
+    """Where the dehydrogenated molecules' charge fractions cannot differ (no atomic H; no anion slot; associative
+    detachment out of every anion, "all", which the intact solve has already), ``_charge_deh`` is ``charge_matrix``
+    itself, and the chain's addition is the intact fractions' average (the anion's ASSOCIATIVE_DETACHMENT n(H))."""
+    from dataclasses import replace
+
+    no_h = replace(CELLS["C54 transition"], n_h=0.0)
+    pop = _pop()
+    assert pop._charge_deh(no_h) is pop.charge_matrix(no_h)
+    assert np.all(pop._chain_terms(no_h)[2] == 0.0)
+    env = CELLS["C54 transition"]
+    allp = _pop(Params(associative_detachment="all"))
+    f = allp.charge_matrix(env)
+    assert allp._charge_deh(env) is f
+    add = allp._addition_rates(env)
+    add[:, 0] = P.ASSOCIATIVE_DETACHMENT * env.n_h
+    assert np.array_equal(allp._chain_terms(env)[2], np.einsum("sz,sz->s", f, add))
+    mol = _raw(("C54H18 (37)",))[0]
+    keep = lambda d: {z: v for z, v in d.items() if z >= 0}            # noqa: E731
+    no_anion = P.Population([replace(mol, species=keep(mol.species), uids=keep(mol.uids),
+                                     ionisation_ev=keep(mol.ionisation_ev), ea_ev=None, _cache={})], WINDOWS)
+    assert no_anion.zmin == 0
+    f = no_anion.charge_matrix(env)
+    assert no_anion._charge_deh(env) is f
+    assert np.array_equal(no_anion._chain_terms(env)[2], np.einsum("sz,sz->s", f, no_anion._addition_rates(env)))
+
+
 def test_population_raises_on_rate_form_while_baseline_keeps_it():
     """``Params.rate_form`` sets BaselineModel's rates only: a Population raises on anything but "rrkm" (before clean-up
     topic 5a it ignored it silently), while BaselineModel still takes "arrhenius_te" (its k(E) changes)."""

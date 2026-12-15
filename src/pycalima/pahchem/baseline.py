@@ -210,7 +210,9 @@ class Params:
     # f s_e from attachment_model and raises on anything but "statistical"
     sticking_neutral: float | str = "statistical"
     # PAH- + H -> PAH(0, N_H+1) + e (Demarais+12, measured on dehydrogenated anions): "dehydrogenated" (N_H < N_H0
-    # only; none in the population's charge chain, which holds N_H0) or "all" (every anion: Andrews+16; before 2026-10-26).
+    # only; none in the population's intact charge chain, which holds N_H0; the dehydrogenated molecules' charge solve and
+    # the charge-averaged hydrogenation chain's anion addition have it, clean-up topic 5a D1) or "all" (every anion:
+    # Andrews+16; before 2026-10-26).
     # In the population's joint chain "all" weighs the intact and super-hydrogenated anions by exp(-max(EA - D, 0) / kT),
     # D the extra H's binding (h_superh_e0, Z <= 0), since 2026-11-25: endothermic for EA > 1.40 eV (C54H18 and up).
     # BaselineModel keeps Andrews+16's rule (their EAs made it exothermic)
