@@ -572,3 +572,104 @@ def test_bare_skeleton_destruction_takes_the_dehydrogenated_fractions(monkeypatc
     monkeypatch.setattr(pop, "_charge_deh", pop.charge_matrix)
     b = pop.destruction_rates(env)
     assert a["C"][1] > 2.0 * b["C"][1]
+
+
+def test_sequential_deposit_response_sums_to_the_cold_yields():
+    """Review S2: ``deposit_response_seq`` summed over outcomes is ``deposit_response``'s P(H), P(H2) of every member, on a
+    capture set ("rec" of C24H12 and C54H18 neutrals), to 1e-12; ``Population._response_seq`` is it."""
+    pop = _pop(SEQ)
+    for mol in pop.library[:2]:
+        inp = P._response_inputs(mol, 0, pop.de_cm, pop.e_max_cm, pop.p, "rec")
+        R = P.deposit_response_seq(*inp, n_solo=mol.edges.get("solo", 0), loss_ker="klots")
+        D = P.deposit_response(*inp)
+        assert R.shape[0] == len(D) and R.shape[1] == len(D[0])
+        for row, members in enumerate(D):
+            for m, (_, p_h, p_h2, _, _) in enumerate(members):
+                assert abs(R[row, m, 0].sum() - p_h) <= 1e-12, (mol.name, row, m)
+                assert abs(R[row, m, 1].sum() - p_h2) <= 1e-12, (mol.name, row, m)
+        assert np.array_equal(pop._response_seq(mol, 0, "rec"), R)
+
+
+def test_sequential_deposit_jumps_sum_to_the_deposit_losses():
+    """Review S2: ``_deposit_jumps`` summed over outcomes is ``_deposit_losses``' H and H2 losses (charge_matrix's and
+    f_deh's fractions, translucent cell), to 1e-12 of the largest."""
+    pop, env = _pop(SEQ), CELLS["translucent"]
+    for f in (pop.charge_matrix(env), pop._charge_deh(env)):
+        dh, dh2 = pop._deposit_jumps(env, f)
+        dlh, dlh2, _, _ = pop._deposit_losses(env, f)
+        assert dlh.max() > 0.0
+        assert np.abs(dh.sum(axis=2) - dlh).max() <= 1e-12 * dlh.max()
+        assert np.abs(dh2.sum(axis=2) - dlh2).max() <= 1e-12 * max(dlh2.max(), 1e-300)
+
+
+def test_sequential_tables_close_the_energy_with_a_zero_ker():
+    """Review S2: ``build_seq_tables`` of C24H12+ and C54H18+ (C54 transition shape): with KER = 0 the products keep
+    what the sinks take less E0 per event, reinjected = sink_power - E0(H) sum jh - E0(H2) sum jh2 (to 1e-10 of the sink),
+    with "klots" 0 <= reinjected <= that, with an infinite KER reinjected = 0; sink_power is the same for all three."""
+    pop = _pop(SEQ)
+    shape = P.field_shape(CELLS["C54 transition"])
+    for mol in pop.library[:2]:
+        inp = pop._seq_inputs(mol, 1, shape)
+        t = {k: P.build_seq_tables(**(inp | {"loss_ker": k})) for k in ("zero", "klots", 1e3)}
+        sq = P.SeqCascade(inp["ladder"], inp["extras"], inp["n_solo"], pop.p.h_even, pop.p.h_odd, pop.p.h2, 45.0,
+                          "zero", inp.get("parent_odd", False))
+        for k in range(4):
+            sink = t["zero"].sink_power[k]
+            assert sink.max() > 0.0, (mol.name, k)
+            e_h, e_h2 = sq.e0_cm(k)
+            kept0 = sink - e_h * t["zero"].jh[k].sum(axis=0) - e_h2 * t["zero"].jh2[k].sum(axis=0)
+            assert np.abs(t["zero"].reinjected[k] - kept0).max() <= 1e-10 * sink.max(), (mol.name, k)
+            assert np.all(t["klots"].reinjected[k] >= 0.0)
+            assert np.all(t["klots"].reinjected[k] <= kept0 * (1.0 + 1e-12) + 1e-300)
+            assert np.all(t[1e3].reinjected[k] == 0.0)
+            for v in ("klots", 1e3):
+                assert np.array_equal(t[v].sink_power[k], sink)
+    pw = pop.loss_power(CELLS["C54 transition"])                      # between the nodes
+    assert np.all(pw["reinjected"] >= 0.0) and np.all(pw["reinjected"] <= pw["sink"] * (1.0 + 1e-12))
+
+
+def test_sequential_h_atoms_count_every_h_of_an_event_without_h2():
+    """Review S2: with the H2 channel shut (its E0 1e3 eV) and KER = 0 the chain releases no H2, and its H atoms
+    (protons included) are sum_m p(m) sum_n n K[m, n - 1] over events removing n H (C24H12, V14 diffuse cell), where
+    events of n >= 2 exist."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS,
+                       params=Params(loss_products="sequential", loss_ker="zero", h2=(1e3, 40.0)))
+    env = CELLS["V14 diffuse"]
+    lh, lh2, _, per_mol, per_h = pop._chain_terms(env)
+    K = pop._h_jump_rates(env, lh, lh2, per_mol, per_h)
+    fl = pop._chain_h_flows(env)
+    n = np.arange(1, P.SEQ_N_MAX + 1)
+    for s, p in enumerate(pop._chain_distributions(env)):
+        assert np.all(K[s][:, :, 1:] == 0.0)
+        assert (p @ K[s][:, 1:, 0].sum(axis=1)) > 1e-6 * (p @ K[s][:, 0, 0])
+        assert fl["h2"][s] == 0.0
+        want = float(p @ (K[s][:, :, 0] * n).sum(axis=1))
+        assert abs(fl["h_atoms"][s] + fl["protons"][s] - want) <= 1e-12 * want
+
+
+@pytest.mark.parametrize("cell", ["V14 diffuse", "C54 transition"])
+def test_cold_ignores_loss_ker_bitwise(cell):
+    """Review S2: under the default "cold" products ``Params.loss_ker`` changes nothing, bitwise (the chain, its H
+    flows), and the cold chain never builds the sequential tables."""
+    a, b = _pop(), _pop(Params(loss_ker="zero"))
+    assert Params().loss_products == "cold"
+    env = CELLS[cell]
+    for x, y in zip(a._chain_distributions(env), b._chain_distributions(env)):
+        assert np.array_equal(x, y)
+    for k, v in a._chain_h_flows(env).items():
+        assert np.array_equal(v, b._chain_h_flows(env)[k])
+    assert not any(isinstance(k, tuple) and k[0] == "seq" for k in b._arrays)
+
+
+def test_sequential_over_share_is_the_jumps_past_the_budget():
+    """Review S2: ``seq_over_share`` is the share of ``_chain_jumps``' events in SEQ_OVER, in [0, 1], and <= 1e-3 at
+    G0 <= 1e4 for N_C >= 24 (C54 transition and V14 diffuse cells)."""
+    pop = _pop(SEQ)
+    for cell in ("C54 transition", "V14 diffuse"):
+        env = CELLS[cell]
+        sh = pop.seq_over_share(env)
+        jh, jh2 = pop._chain_jumps(env)
+        tot = (jh + jh2).sum(axis=2)
+        on = tot > 0.0
+        np.testing.assert_allclose(sh[on], ((jh + jh2)[:, :, P.SEQ_OVER])[on] / tot[on], rtol=1e-14, atol=0.0)
+        assert np.all(sh >= 0.0) and sh.max() <= 1e-3, cell
