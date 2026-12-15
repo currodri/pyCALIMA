@@ -28,7 +28,8 @@ faster or their k_IR slower, through inputs they do not publish (Malloci
 modes, Monte Carlo k_IR). Takes ~1 min with parent modes and ~10 min with
 stripped modes.
 
-``--model population`` (topic 5a C4, 2026-12-14, no tuning): Population's f(N_H = 0) for C54H18 on the same grid, in
+``--model population`` (topic 5a C4, 2026-12-14, rerun after D1 on 2026-12-15 (review R6): the medians unchanged, C24's
+crossing 0.0113 -> 0.0114; no tuning): Population's f(N_H = 0) for C54H18 on the same grid, in
 the Draine field without old stars (Population has no Mathis shape), with the v400 library's PAHdb modes. Median
 offsets +3.36 (+3.18 to +3.58) / +3.13 (+3.00 to +3.29) / +2.91 (+2.81 to +2.94): the default chain strips C54 at a
 G0 ~10^3 times higher than Montillaud's model, ~1.7 dex beyond the ``montillaud13`` module's own parent-mode
