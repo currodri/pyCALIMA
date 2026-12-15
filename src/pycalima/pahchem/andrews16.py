@@ -28,6 +28,17 @@ paper leaves implicit:
   stationary P(E) would not be equivalent: there the molecule stops below its
   lowest mode, where the thermal k_IR is not small, and every P_i drops to
   ~1e-4 (coronene, G0 = 1).
+
+What Table B holds (settled at clean-up topic 5a, G2, which retired the M0 audit script
+``check_andrews16_tableB_definition.py``): Tables B.1-B.3 are polynomial fits, p0-p4 per (Z, N_H), of log k_H and
+log k_H2 against log G0, i.e. the eq. 7 channel averages k_i as functions of G0, not the network rates r_abs P_i.
+Their values can exceed the absorption rate (C24H12 k_H(G0 = 1) = 10^-5.8 s^-1 against r_abs ~1e-8 s^-1) because
+eq. 7 has no dissociation sink: it counts k_i x the cooling time per absorbed photon. The audit reproduced Fig. 6
+within 0.06-0.25 dex with that sink-free integral (2026-10; the script later broke on a removed cross-section file).
+
+Andrews+16's Table 2 takes Ling+95's pyrene+ (E0, dS), with dS converted from eu, but drops Ling's reaction
+degeneracies (sigma 10 / 9 / 4 for the first H, the second H and H2). This module reproduces the paper as printed,
+without them.
 """
 
 from __future__ import annotations
