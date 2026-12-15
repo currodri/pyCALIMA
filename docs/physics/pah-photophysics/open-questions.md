@@ -92,7 +92,7 @@ gives the details.
   cations above 24 carbon atoms and of neutrals and anions, would settle it. ({doc}`hydrogenation`)
 - **Rates of the deeper states.** The loss rates are computed for $N_{\rm H,0}$ to $N_{\rm H,0}-3$. States with more H lost take
   those of $N_{\rm H,0}-2$ (an even number lost; the H loss scaled by $N_{\rm H}$) or $N_{\rm H,0}-3$ (an odd number), which is
-  ad hoc. Giving every state its own stripped modes lowers the transition $G_0$ by 0.91, 0.54 and 0.65 for C$_{24}$H$_{12}$,
+  ad hoc. Giving every state its own stripped modes multiplies the transition $G_0$ by 0.91, 0.54 and 0.65 for C$_{24}$H$_{12}$,
   C$_{54}$H$_{18}$ and C$_{96}$H$_{24}$, so the mapping can decide C$_{54}$H$_{18}$'s transition, and those modes are poor themselves
   (dehydrogenated modes, above). Modes along the dehydrogenation ladder would let the deep states have their own rates.
   ({doc}`hydrogenation`)

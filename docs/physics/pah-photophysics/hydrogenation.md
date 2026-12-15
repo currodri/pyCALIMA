@@ -59,11 +59,11 @@ Four limits of these parameters are worth knowing.
   reactions span a factor of about $10^6$ in rate at 1000 K). How much this matters is in the section on uncertainty below.
 - The direct H₂ channel is a lower limit. Castellanos et al. (2018a) find that for 32 or more carbon atoms H₂ is lost
   mostly through aliphatic isomers, which the model does not follow.
-- The degeneracy $\sigma = N_{\rm H}$ for the first H and 1 for the radical is West et al.'s convention where all H are
-  equivalent. Their supporting data assign $\sigma$ site by site, and the pahchem rates, built on the PAHdb modes and
-  without rotational states, need 0.38 eV more energy than West et al.'s own fit to reach $10^{4}$ s$^{-1}$ for
-  coronene$^+$ (0.28 eV from the published $E_0$ against the 4.34 eV that reproduces their curve, 0.10 eV from the modes)
-  ({doc}`open-questions`).
+- The degeneracy $\sigma = N_{\rm H}$ for the first H and 1 for the radical holds where all H are equivalent. West et
+  al.'s supporting data assign $\sigma$ site by site; for coronene$^+$ their curve is reproduced with $\sigma = 12 = N_{\rm H}$
+  exactly, from vibrational states alone. Separately, the pahchem rate of coronene$^+$, built on the PAHdb modes, needs
+  0.38 eV more energy than West et al.'s curve to reach $10^{4}$ s$^{-1}$: 0.28 eV because their published $E_0$ lies above
+  the 4.34 eV that reproduces their own curve, and 0.10 eV from the modes ({doc}`open-questions`).
 
 ### The competition with IR cooling
 
@@ -114,8 +114,8 @@ takes its rates from these:
 | bare skeleton, $N_{\rm H} = 0$ | no H loss (its carbon loss is on {doc}`destruction`) |
 
 The mapping of the deeper states is **ad hoc**: stripped modes of states with many H lost are themselves poor
-({doc}`molecules-cascade`), so the rates of the deeper states cannot be computed any better. Giving every state its own stripped modes instead lowers the
-transition $G_0$ by 0.91 (C$_{24}$H$_{12}$), 0.54 (C$_{54}$H$_{18}$) and 0.65 (C$_{96}$H$_{24}$), which brackets the
+({doc}`molecules-cascade`), so the rates of the deeper states cannot be computed any better. Giving every state its own stripped modes instead multiplies
+the transition $G_0$ by 0.91 (C$_{24}$H$_{12}$), 0.54 (C$_{54}$H$_{18}$) and 0.65 (C$_{96}$H$_{24}$), which brackets the
 effect of the mapping.
 
 ## H addition
@@ -195,9 +195,9 @@ The transition from intact to dehydrogenated happens at a $G_0$ that depends str
 
 | Molecule | $G_0$ at $f(N_{\rm H,0}) = 1/2$ | $G_0$ from $f = 0.9$ to $0.1$ | Emitting share at $f(N_{\rm H,0}) = 1/2$ |
 |---|---|---|---|
-| C$_{24}$H$_{12}$ | 0.36 | factor 6.8 | 0.80 |
-| C$_{54}$H$_{18}$ | $2.0\times10^{3}$ | factor 1.9 | 0.55 |
-| C$_{96}$H$_{24}$ | $1.4\times10^{5}$ | factor 1.6 | 0.84 |
+| C$_{24}$H$_{12}$ | 0.36 | factor 6.8 | 0.84 |
+| C$_{54}$H$_{18}$ | $2.0\times10^{3}$ | factor 1.9 | 0.68 |
+| C$_{96}$H$_{24}$ | $1.4\times10^{5}$ | factor 1.6 | 0.71 |
 
 ($n_{\rm H} = 100$ cm$^{-3}$, $T = 100$ K, $n_e = 0.1\sqrt{G_0}$ cm$^{-3}$, Draine field without old stars.) The emitting
 share is the sum of $f(N_{\rm H,0} \ldots N_{\rm H,0}-3)$, the states whose IR emission is modelled.
@@ -212,7 +212,7 @@ dehydrogenated molecules' (dashed; C$_{54}$H$_{18}$ and C$_{96}$H$_{24}$ lie on 
 ```
 
 The associative detachment matters for the small molecules. In C$_{24}$H$_{12}$ the anion share of the dehydrogenated
-molecules is 10 times below that of the intact molecule at the transition and up to about $10^3$ times below at lower
+molecules is 10 times below that of the intact molecule at the transition and 100 times below at a tenth of that
 $G_0$, because associative detachment empties the anion. For C$_{54}$H$_{18}$ and larger the two distributions agree to
 within 1 %, because at their much higher $G_0$ photodetachment outruns the associative detachment.
 
@@ -349,8 +349,8 @@ $4\times10^{-3}$ (0.9091 to 0.9048 at $G_0 = 10^{5}$).
 :width: 100%
 :alt: Left, the probability of a loss event removing one to four H against the energy absorbed by the coronene cation; right, the hydrogenation distribution of C24H12 at G0 0.3 with the default and the sequential option.
 
-(a) The probability that an absorption in C$_{24}$H$_{12}^+$ ends in an event that removes $n$ H (sequential, Klots KER),
-against the cold single event (black). (b) $f(N_{\rm H})$ of C$_{24}$H$_{12}$ at $G_0 = 0.3$, default and sequential
+(a) The probability that an absorption in C$_{24}$H$_{12}^+$ ends in an event that removes $n$ H (sequential, Klots KER;
+dashed: more than four, counted as four), against the cold single event (black). (b) $f(N_{\rm H})$ of C$_{24}$H$_{12}$ at $G_0 = 0.3$, default and sequential
 (Klots and zero KER).
 ```
 
@@ -370,7 +370,7 @@ hydrogenation together. They are described, with how RAMSES tabulates them, in {
 
 | Parameter | Default | Options | Source and remarks |
 |---|---|---|---|
-| `Params.rate_form` | `"rrkm"` | `"arrhenius_te"` | `BaselineModel` only (the population raises on any other value). `"arrhenius_te"` is the Arrhenius form with an effective temperature of Andrews et al. (2016), after Tielens (2005, eqs. 6.73 to 6.80), with the canonical temperature in place of the microcanonical one (the rate is 0.5 to 0.8 of the book's for coronene; the book warns of an order-of-magnitude error at low energy): a **comparison** |
+| `Params.rate_form` | `"rrkm"` | `"arrhenius_te"` | `BaselineModel` only (the population raises on any other value). `"arrhenius_te"` is the Arrhenius form of Andrews et al. (2016), who print no formula for its effective temperature; the code takes Tielens (2005, eqs. 6.73 to 6.80), with the canonical temperature in place of the microcanonical one (the rate is 0.5 to 0.8 of the book's for coronene; the book warns of an order-of-magnitude error at low energy): a **comparison** |
 | `Params.h_even` | (4.41, 12.0) | any (E0 [eV], dS [J K$^{-1}$ mol$^{-1}$] at 1000 K) | first H, West et al. (2018) coronene$^+$ |
 | `Params.h_odd` | (3.16, 10.0) | same | the radical's H: West et al.'s $E_0$, $\Delta S$ chosen |
 | `Params.h2` | (4.58, 40.0) | same | direct H₂ loss, West et al. perylene$^+$ |

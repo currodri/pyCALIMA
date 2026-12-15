@@ -202,10 +202,12 @@ def fig_intact(pops, out):
         ax.plot(rel, em, color=COL[s], lw=1.4, ls="--")
         bx.plot(rel, fa, color=COL[s], lw=2.2, label=lab + ", intact")
         bx.plot(rel, fd, color=COL[s], lw=1.6, ls="--", label=lab + ", dehydrogenated")
-        j = int(np.argmin(abs(rel - 1.0)))
+        env_h = env_of(half)                                       # the grid has no node at G0_half itself
+        em_h = pop._chain_distributions(env_h)[0][max(mol.nh - 3, 0):].sum()
+        fa_h, fd_h = pop.charge_matrix(env_h)[0, 0], pop._charge_deh(env_h)[0, 0]
         k10, k90 = (float(np.exp(np.interp(v, fi[::-1], np.log(rel)[::-1]))) for v in (0.9, 0.1))
-        print(f"{lab}: f(N_H0) = 1/2 at G0 {half:.3g}; emitting share {em[j]:.3f} there; f from 0.9 to 0.1 over "
-              f"G0/G0_half {k10:.3g} to {k90:.3g}; anion share intact / dehydrogenated at G0_half: {fa[j]:.3g} / {fd[j]:.3g}; "
+        print(f"{lab}: f(N_H0) = 1/2 at G0 {half:.3g}; emitting share {em_h:.3f} there; f from 0.9 to 0.1 over "
+              f"G0/G0_half {k10:.3g} to {k90:.3g}; anion share intact / dehydrogenated at G0_half: {fa_h:.3g} / {fd_h:.3g}; "
               f"at 0.1 G0_half {fa[len(rel) // 3]:.3g} / {fd[len(rel) // 3]:.3g}")
     ax.plot([], [], color="0.4", lw=1.4, ls="--", label=r"emitting share ($N_{\rm H,0}$ to $N_{\rm H,0}-3$)")
     ax.set(xscale="log", ylim=(-0.02, 1.02), xlabel=r"$G_0 / G_{0,1/2}$ ($n_{\rm H} = 100$ cm$^{-3}$)", ylabel=r"$f(N_{\rm H,0})$")
@@ -240,7 +242,7 @@ def fig_h2(pops, out):
             k = int(np.argmax(h2))
             print(f"{lab}, n_H {n_h:g}: h2 peaks at {h2[k]:.3g} s^-1 at G0/n_H {ratio[k]:.3g}; "
                   f"share of the uptake to H2 there {2 * h2[k] / up[k]:.3g}")
-    ax.set(xscale="log", yscale="log", ylim=(1e-18, 1e-6), xlabel=r"$G_0/n_{\rm H}$ (cm$^3$)",
+    ax.set(xscale="log", yscale="log", ylim=(1e-18, 1e-4), xlabel=r"$G_0/n_{\rm H}$ (cm$^3$)",
            ylabel=r"H$_2$ released per molecule (s$^{-1}$)")
     ax.set_title(r"(a) H$_2$ released", fontsize=12)
     legend(ax, fontsize=8.5, loc="upper left", ncol=2)
@@ -309,12 +311,13 @@ def fig_sequential(lib, out):
     G = sq.outcomes(0)
     for n in (1, 2, 3, 4):
         ax.plot(x, G[n_o == n].sum(0) - (G[P.SEQ_OVER] if n == 4 else 0.0), color=COL[n - 1], lw=2.0,
-                label=rf"sequential: $n = {n}$ H lost")
+                label=rf"sequential, $n = {n}$")
         print(f"C24H12+ event with n = {n}: at 13.6 eV {np.interp(13.6, x, G[n_o == n].sum(0)):.3g}; at 25 eV "
               f"{np.interp(25.0, x, G[n_o == n].sum(0)):.3g}")
+    ax.plot(x, G[P.SEQ_OVER], color="0.45", lw=1.8, ls="--", label=r"sequential, $n > 4$ (as 4)")
     ax.set(yscale="log", xlim=(6, 40), ylim=(1e-8, 2.0), xlabel="energy absorbed (eV)", ylabel="probability of the event")
     ax.set_title(r"(a) C$_{24}$H$_{12}^+$ ($N_{\rm H,0}$)", fontsize=12)
-    legend(ax, fontsize=9.5, loc="center right")
+    legend(ax, fontsize=9.5, loc="lower right")
     ticks(ax)
     g0 = 0.3
     for (lab, pop), (c, ls) in zip(pops.items(), ((COL[4], "-"), (COL[1], "-"), (COL[3], ":"))):
