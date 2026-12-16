@@ -159,6 +159,15 @@ class Composition:
     _collision_key: tuple = field(default=None, repr=False)
     _cross_models: dict = field(default_factory=dict, repr=False)
 
+    def __post_init__(self):
+        if self.pah_operator is not None:
+            if self.pah_operator.n_pah_bins != self.molecular_bins:
+                raise ValueError(f"pah_operator.n_pah_bins ({self.pah_operator.n_pah_bins}) != "
+                                 f"molecular_bins ({self.molecular_bins})")
+            if self.pah_operator.grid.n_bins != self.grid.n_bins:
+                raise ValueError(f"pah_operator.grid.n_bins ({self.pah_operator.grid.n_bins}) != "
+                                 f"grid.n_bins ({self.grid.n_bins})")
+
     def atoms_per_gram(self) -> dict:
         """Atoms of each element per gram of these grains: the formula's (the key at ``per_gram``), or the key alone."""
         if self.grain is None or self.grain.growth is None:
@@ -1109,7 +1118,13 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             if emitting:
                 adots.append(_emission_speed(expl))
             if adots:                                       # one remap for both erosions
-                adot = adots[0] if len(adots) == 1 else (lambda a, f=adots[0], h=adots[1]: f(a) + h(a))
+                adot_raw = adots[0] if len(adots) == 1 else (lambda a, f=adots[0], h=adots[1]: f(a) + h(a))
+                if c.pah_operator is not None and mb > 0:
+                    # PAH sputtering & field emission are handled inside pah_operator.advance (avoid double counting)
+                    a_mol_edge = float(g.a_edges[mb])
+                    adot = lambda a, f=adot_raw, am=a_mol_edge: np.where(np.asarray(a, float) > am, f(a), 0.0)
+                else:
+                    adot = adot_raw
                 if emitting:
                     N, M, dM, jp = sputter(g, N, M, adot, dt, table_points=EMISSION_TABLE_POINTS, method=c.method,
                                            walk=True, with_jump=True, jump_skip=mb)
@@ -1117,7 +1132,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                     N, M, dM, jp = sputter(g, N, M, adot, dt, method=c.method, with_jump=True, jump_skip=mb)
                 jump += jp
                 _to_gas(gas, d_st, c, dM, inputs)
-            if c.pah_operator is not None and mb > 0 and pre is not None and k < len(pre.pah_states) \
+            if c.pah_operator is not None and mb > 0 and dt > 0.0 and pre is not None and k < len(pre.pah_states) \
                     and pre.pah_states[k] is not None:
                 # CODE D17: extract net Pass 1a/1b fragment source without double counting
                 dN_src = N[:mb] - N_mol0
@@ -1126,12 +1141,11 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                 M_base = np.where(dM_src < 0.0, M[:mb], M_mol0)
                 sN = np.maximum(dN_src, 0.0) / float(dt)
                 sM = np.maximum(dM_src, 0.0) / float(dt)
-                N_pah, M_pah, dM_pah, jp_pah = c.pah_operator.advance(
+                N_pah, M_pah, dM_pah, _jp_pah = c.pah_operator.advance(
                     N_base, M_base, pre.pah_states[k], dt, source_N=sN, source_M=sM, method=c.method,
                 )
                 N = np.concatenate([N_pah, N[mb:]])
                 M = np.concatenate([M_pah, M[mb:]])
-                jump += jp_pah
                 _to_gas(gas, d_st, c, dM_pah, inputs)
             work[k][1], work[k][2], work[k][9] = N, M, jump
 
@@ -1335,10 +1349,10 @@ def _collisions(c, inputs, opt, state):
     from .shattering import GrainCollisions
     from .velocities import RelativeVelocity
 
-    rel_id = None if c.pair_rule is None else id(c.pair_rule.release)
+    rel = None if c.pair_rule is None else c.pair_rule.release
     key = (inputs.T, inputs.n_H, inputs.v_turb, inputs.L, inputs.rho_gas, inputs.mu_gas, inputs.x_ion,
            inputs.B, inputs.V_AD, inputs.mhd_gyro, id(state), opt.processes, opt.n_speed, opt.table_ppd,
-           opt.alpha_frag, opt.exact_charges, c.collector, rel_id)
+           opt.alpha_frag, opt.exact_charges, c.collector, rel)
     if c._collision_key != key:
         rv = RelativeVelocity(T=inputs.T, n_H=inputs.n_H, mu=1.4, v_turb=inputs.v_turb, L=inputs.L,
                               charges=_charge_provider(state, opt.exact_charges), rho_gas=inputs.rho_gas,

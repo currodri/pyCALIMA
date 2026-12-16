@@ -160,8 +160,8 @@ def cell_release_fn(a_mol_edges, a_host_edges, photons, G0_bg=0.0, c_red=C_L, da
     loops inside ``PairRule.apply``. ``da_dt`` [cm/s] is the host's growth rate (0 -> ``t_bury = inf``)."""
     from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
 
-    a_m_grid = np.geomspace(float(a_mol_edges[0]), float(a_mol_edges[1]), int(n_mol))
-    a_h_grid = np.geomspace(float(a_host_edges[0]), float(a_host_edges[1]), int(n_host))
+    a_m_grid = np.geomspace(float(a_mol_edges[0]), float(a_mol_edges[1]), max(int(n_mol), 2))
+    a_h_grid = np.geomspace(float(a_host_edges[0]), float(a_host_edges[1]), max(int(n_host), 2))
     nc_grid = 4.0 / 3.0 * np.pi * rho * a_m_grid ** 3 / M_C
     # Group fluxes F_g [photons cm^-2 s^-1] and mean energies E_g [eV]
     energies = []
@@ -170,7 +170,7 @@ def cell_release_fn(a_mol_edges, a_host_edges, photons, G0_bg=0.0, c_red=C_L, da
         N = np.asarray(photons.N, float)
         egy = np.asarray(photons.egy, float)
         for ng, eg in zip(N, egy):
-            if ng > 0.0 and eg > 0.0:
+            if ng > 0.0 and eg >= 5.6:
                 energies.append(float(eg))
                 fluxes.append(float(c_red) * float(ng))
     if G0_bg > 0.0:
@@ -188,8 +188,8 @@ def cell_release_fn(a_mol_edges, a_host_edges, photons, G0_bg=0.0, c_red=C_L, da
     if not fluxes:
         return lambda a_mol, a_host: np.ones(np.broadcast(np.asarray(a_mol, float), np.asarray(a_host, float)).shape)
 
-    # Approximate UV absorption cross-section per C atom (~1e-18 cm^2/C, THEMIS/LD01 UV plateau)
-    sigma_c_uv = 1.0e-17
+    # Approximate FUV absorption cross-section per C atom (6e-18 cm^2/C, Li & Draine 2001 FUV plateau)
+    sigma_c_uv = 6.0e-18
     R_tab = np.zeros((a_m_grid.size, a_h_grid.size))
     for i, nc in enumerate(nc_grid):
         for j, ah in enumerate(a_h_grid):

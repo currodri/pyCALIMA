@@ -92,7 +92,7 @@ def _mathis_group_fluxes(L0, L1, valid, G0_bg):
 def _map_ions_for_anchor(anchor: AnchorKernels, n_e, ions):
     """Map ``CellInputs.ions`` (3-tuples, 4-tuples, or None) to ``[(ion_name, n)]`` supported by ``anchor``."""
     avail = set(anchor.coll_kinds)
-    if ions is None:
+    if not ions:
         return [("H+", float(n_e))] if "H+" in avail else []
     # Support already-named (name, n) pairs as well as CellInputs (n, z, m[, tag]) tuples
     if len(ions) > 0 and isinstance(ions[0][0], str):
@@ -172,12 +172,17 @@ class PAHCellModel:
             s_fz = float(fz.sum())
             if s_fz > 0.0:
                 fz /= s_fz
-            # Map anchor recombination rates onto rt_group_charging.RECOMB_IONS order
+            # Map anchor recombination rates onto rt_group_charging.RECOMB_IONS order;
+            # ions without an explicit kernel column inherit thermal-speed scaling from H+ (matching effective_ions)
             Ki = anc.ion_rates(float(T))
             al = np.zeros(len(rg.RECOMB_IONS))
-            for r_idx, rname in enumerate(recomb_names):
+            al_h = float((Ki["H+"] * F_state[None]).sum()) if "H+" in Ki else 0.0
+            m_h = rg.RECOMB_IONS[0][2]
+            for r_idx, (rname, (_nm, _z, m_i)) in enumerate(zip(recomb_names, rg.RECOMB_IONS)):
                 if rname in Ki:
                     al[r_idx] = float((Ki[rname] * F_state[None]).sum())
+                elif al_h > 0.0:
+                    al[r_idx] = al_h * math.sqrt(m_h / m_i)
             solved[idx] = (out, (np.asarray(anc.charges, float), fz), al, float(anc.nc))
 
         Zmean = np.empty(mb)
@@ -195,10 +200,11 @@ class PAHCellModel:
             Zmean[k] = out["z_mean"]
             Zsigma[k] = out["z_width"]
             P_Z.append(pz)
-            # Intensive rates scale linearly with N_C between bin mean mass and anchor mass
+            # Absorption/destruction rates scale linearly with N_C; collisional capture rates scale with area ~ N_C^(2/3)
+            area_scale = scale ** (2.0 / 3.0)
             heating[k] = out["heating"] * scale
-            cooling[k] = out["cooling"] * scale
-            alpha[k] = al * scale
+            cooling[k] = out["cooling"] * area_scale
+            alpha[k] = al * area_scale
             c_erode[k] = out["carbon_erode"] * scale
             c_cat[k] = out["carbon_cat"] * scale
             outs.append(out)
@@ -220,22 +226,24 @@ class PAHCellModel:
         sM = np.zeros(mb) if source_M is None else np.asarray(source_M, float)
         k_cat = state.k_cat
         # 1. CODE D17: exact analytic integration of dX/dt = S - k_cat X (handles arbitrarily stiff k_cat * dt >> 1)
-        x = k_cat * float(dt)
+        dt_f = float(dt)
+        pos_k = k_cat > 0.0
+        x = np.where(pos_k, k_cat * dt_f, 0.0)
         surv = np.exp(-np.minimum(x, 745.0))
         # (1 - exp(-x)) / k_cat = dt * (1 - exp(-x)) / x, exact at x -> 0 via -expm1(-x)/x
         with np.errstate(divide="ignore", invalid="ignore"):
-            fac = np.where(x > 1e-8, -np.expm1(-np.minimum(x, 745.0)) / np.where(x > 1e-8, k_cat, 1.0),
-                           float(dt) * (1.0 - 0.5 * x + x * x / 6.0))
+            fac_pos = np.where(x > 1e-8, -np.expm1(-np.minimum(x, 745.0)) / np.where(pos_k, k_cat, 1.0),
+                               dt_f * (1.0 - 0.5 * x + x * x / 6.0))
+        fac = np.where(pos_k, fac_pos, dt_f)
         N1 = N0 * surv + sN * fac
         M1 = M0 * surv + sM * fac
         # Enforce bin mean-mass realizability after analytic source/sink
         m_lo, m_hi = self.grid.m_edges[:mb], self.grid.m_edges[1:mb + 1]
         N1 = np.where(M1 > 0.0, np.clip(N1, M1 / m_hi, M1 / m_lo), 0.0)
-        destroyed_cat = float(M0.sum() + sM.sum() * float(dt) - M1.sum())
+        destroyed_cat = float(M0.sum() + sM.sum() * dt_f - M1.sum())
 
         # 2. Sequential C erosion (carbon_erode [C/s]) via RAMSES sputtering remap on PAH sub-grid
         destroyed_erode = 0.0
-        jump_M = 0.0
         if np.any(state.carbon_erode > 0.0) and np.any(M1 > 0.0):
             pah_grid = MassGrid(self.grid.m_edges[:mb + 1], self.grid.rho)
             a_nodes = state.a
@@ -246,9 +254,9 @@ class PAHCellModel:
                 a_arr = np.asarray(a_arr, float)
                 return np.interp(np.log(np.maximum(a_arr, 1e-30)), la_n, adot_nodes)
 
-            N1, M1, destroyed_erode, jump_M = sputter(pah_grid, N1, M1, adot, float(dt),
-                                                      method=method, with_jump=True)
-        return N1, M1, max(destroyed_cat, 0.0) + float(destroyed_erode), float(jump_M)
+            N1, M1, destroyed_erode = sputter(pah_grid, N1, M1, adot, dt_f,
+                                              method=method, with_jump=False)
+        return N1, M1, destroyed_cat + float(destroyed_erode), 0.0
 
 
 class SeamChargeState:
@@ -261,6 +269,8 @@ class SeamChargeState:
         self._a_mol = float(a_mol)
 
     def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
         return getattr(self._grain, name)
 
     def charge_points(self, a):
@@ -269,13 +279,24 @@ class SeamChargeState:
         mol = a_arr <= self._a_mol * (1.0 + 1e-9)
         if not np.any(mol):
             return Z_g, w_g
-        Z = np.array(Z_g, float, copy=True)
+        w_gh3 = np.array([1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0])
+        k_g = Z_g.shape[-1]
+        k_out = max(k_g, 3)
+        Z = np.zeros(Z_g.shape[:-1] + (k_out,), float)
+        Z[..., :k_g] = Z_g
         la_p = np.log(self._pah.a)
         mu_p = np.interp(np.log(np.maximum(a_arr[mol], 1e-30)), la_p, self._pah.Zmean)
         sg_p = np.interp(np.log(np.maximum(a_arr[mol], 1e-30)), la_p, self._pah.Zsigma)
         off = np.sqrt(3.0) * np.array([-1.0, 0.0, 1.0])
-        Z[mol] = mu_p[..., None] + sg_p[..., None] * off
-        return Z, w_g
+        Z[mol] = 0.0
+        Z[mol, :3] = mu_p[..., None] + sg_p[..., None] * off
+        if np.ndim(w_g) == 1 and k_g == 3 and np.allclose(w_g, w_gh3):
+            return Z, w_g
+        W = np.zeros_like(Z)
+        W[..., :k_g] = np.broadcast_to(w_g, Z_g.shape)
+        W[mol] = 0.0
+        W[mol, :3] = w_gh3
+        return Z, W
 
     def collision_charges(self, a, min_weight=1e-10):
         a_1d = np.atleast_1d(np.asarray(a, float))

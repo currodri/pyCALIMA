@@ -501,7 +501,10 @@ class AnchorKernels:
             R_sub = R[np.ix_(sub, sub)]
             i, j = np.nonzero(R_sub)
             band = int(np.max(np.abs(i - j))) if i.size else 0
-            p[sub] = gth_banded(R_sub, band)
+            p_sub = gth_banded(R_sub, band)
+            if p_sub is None:
+                raise ValueError("selected closed class is not irreducible")
+            p[sub] = p_sub
         return p.reshape(nn, nz).T
 
 
