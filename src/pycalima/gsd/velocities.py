@@ -145,8 +145,8 @@ def coulomb_rate_factor(alpha, s, vC2, v_lo, v_hi=np.inf):
     fin = np.isfinite(v_hi)
     if np.all(s < 1e-4):
         Ua2 = alpha ** 2 * np.maximum(v_lo ** 2 + vC2, 0.0)
-        # OPT L4: exact bit-identical underflow cut where exp(-Ua2) == 0 in IEEE float64
-        active = Ua2 <= 745.0
+        # OPT L4: exact bit-identical underflow cut where exp(-Ua2) == 0 in IEEE float64 (exp(-746) == 0.0)
+        active = Ua2 <= 746.0
         if not np.any(active):
             return np.zeros_like(Ua2)
         out = np.zeros_like(Ua2)
@@ -154,12 +154,12 @@ def coulomb_rate_factor(alpha, s, vC2, v_lo, v_hi=np.inf):
         uC2_a = uC2[active]
         fin_a = fin[active]
         Ub2_a = alpha[active] ** 2 * np.maximum(np.where(fin_a, v_hi[active], 0.0) ** 2 + vC2[active], 0.0)
-        Pb_a = np.where(fin_a & (Ub2_a <= 745.0), (1.0 + Ub2_a - uC2_a) * np.exp(-np.minimum(Ub2_a, 745.0)), 0.0)
+        Pb_a = np.where(fin_a & (Ub2_a <= 746.0), (1.0 + Ub2_a - uC2_a) * np.exp(-np.minimum(Ub2_a, 746.0)), 0.0)
         out[active] = np.maximum((1.0 + Ua2_a - uC2_a) * np.exp(-Ua2_a) - Pb_a, 0.0)
         return out
     Ua = alpha * np.sqrt(np.maximum(v_lo ** 2 + vC2, 0.0))
-    # OPT L4: exact underflow cut with drift where (Ua - s)^2 > 745 and Ua > s
-    active = ~((Ua > s) & ((Ua - s) ** 2 > 745.0))
+    # OPT L4: exact underflow cut with drift where (Ua - s)^2 > 746 and Ua > s
+    active = ~((Ua > s) & ((Ua - s) ** 2 > 746.0))
     if not np.any(active):
         return np.zeros_like(Ua)
     Ub = np.where(fin, alpha * np.sqrt(np.maximum(np.where(fin, v_hi, 0.0) ** 2 + vC2, 0.0)), np.inf)
@@ -327,13 +327,15 @@ class RelativeVelocity:
                 if charges1 is not None:
                     _, z1_rms = self._charge_moments(charges1, a1)
                     vg1 = cvel.yan_lazarian_gyro_v(a1, m1, z1_rms, t_s1, self.B, self.v_turb, self.L,
-                                                   self.rho_gas, self.T, self.mu_particle, self.x_ion, self._nu_visc)
+                                                   self.rho_gas, self.T, self.mu_particle, self.x_ion,
+                                                   self._nu_visc, n_H=self.n_H)
                 else:
                     vg1 = np.zeros_like(a1)
                 if charges2 is not None:
                     _, z2_rms = self._charge_moments(charges2, a2)
                     vg2 = cvel.yan_lazarian_gyro_v(a2, m2, z2_rms, t_s2, self.B, self.v_turb, self.L,
-                                                   self.rho_gas, self.T, self.mu_particle, self.x_ion, self._nu_visc)
+                                                   self.rho_gas, self.T, self.mu_particle, self.x_ion,
+                                                   self._nu_visc, n_H=self.n_H)
                 else:
                     vg2 = np.zeros_like(a2)
                 dV2 = dV2 + vg1[:, None] ** 2 + vg2[None, :] ** 2

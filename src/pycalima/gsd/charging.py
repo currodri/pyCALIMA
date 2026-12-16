@@ -787,7 +787,7 @@ class ChargeState:
         off = np.sqrt(3.0) * np.array([-1.0, 0.0, 1.0])
         return mu[..., None] + sg[..., None] * off, np.array([1.0, 4.0, 1.0]) / 6.0
 
-    def collision_charges(self, a, min_weight=1e-4):
+    def collision_charges(self, a, min_weight=1e-10):
         """CODE A2: exact discrete integer (Z, P) for narrow distributions (``self.discrete`` True, i.e. sigma < 3)
         and 3-point Gauss-Hermite for wide ones.
 

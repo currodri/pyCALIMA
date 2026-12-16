@@ -156,6 +156,7 @@ class Composition:
     _erosion: dict = field(default_factory=dict, repr=False)
     _collision_model: object = field(default=None, repr=False)
     _collision_key: tuple = field(default=None, repr=False)
+    _cross_models: dict = field(default_factory=dict, repr=False)
 
     def atoms_per_gram(self) -> dict:
         """Atoms of each element per gram of these grains: the formula's (the key at ``per_gram``), or the key alone."""
@@ -1028,13 +1029,18 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                             continue
                         st_p = work[j][10]
                         ch_p = _charge_provider(st_p, opt.exact_charges)
-                        cross_models[(k, j)] = CrossShattering(
-                            ct.material, cp.material, rv_t, charges_target=ch_t, charges_proj=ch_p,
-                            law="KT10", alpha_f=opt.alpha_frag,
-                            a_frag_min=float(ct.grid.a_edges[0] if ct.a_frag_min is None else ct.a_frag_min),
-                            collector=ct.collector, n_speed=opt.n_speed, table_ppd=opt.table_ppd,
-                            molecular_bins=ct.molecular_bins,
-                        )
+                        ckey = (ct._collision_key, id(cp.material), id(st_p), cp.molecular_bins, opt.exact_charges)
+                        cached = ct._cross_models.get(j)
+                        if cached is None or cached[0] != ckey:
+                            cm = CrossShattering(
+                                ct.material, cp.material, rv_t, charges_target=ch_t, charges_proj=ch_p,
+                                law="KT10", alpha_f=opt.alpha_frag,
+                                a_frag_min=float(ct.grid.a_edges[0] if ct.a_frag_min is None else ct.a_frag_min),
+                                collector=ct.collector, n_speed=opt.n_speed, table_ppd=opt.table_ppd,
+                                molecular_bins=ct.molecular_bins, proj_molecular_bins=cp.molecular_bins,
+                            )
+                            ct._cross_models[j] = (ckey, cm)
+                        cross_models[(k, j)] = ct._cross_models[j][1]
                 c_res = collide_multi(
                     [work[k][0] for k in range(nc)], [work[k][1] for k in range(nc)],
                     [work[k][2] for k in range(nc)], self_models, cross_models, dt,
@@ -1065,8 +1071,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
 
         # Pass 1b: explosion and sputtering/emission per chain
         for k, c in enumerate(compositions):
-            g, N, M, mb = work[k][0], work[k][1], work[k][2], work[k][3]
-            jump = work[k][9]
+            g, N, M, mb, mol0, grain0, over_N, over_M, deposit, jump, state, passive, _ = work[k]
             expl = None if pre is None else pre.explosion[k]
             law_on = isinstance(expl, DisruptionSamples)
             if law_on:

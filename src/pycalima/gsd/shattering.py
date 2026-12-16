@@ -91,8 +91,10 @@ class ShatterMaterial:
 SILICATE = ShatterMaterial("silicate", 3.3, 5.0e5, 1.2, 2.7e5, 3.0e11, 5.4e12, 25.0, 5.4e11, 0.17)
 GRAPHITE = ShatterMaterial("graphite", 2.2, 1.8e5, 1.9, 1.2e5, 4.0e10, 5.8e12, 12.0, 3.4e10, 0.5)
 #: metallic iron: Hugoniot & shattering from Tielens+94 Table 1 and Jones, Tielens & Hollenbach (1996, ApJ 469, 740)
-#: Table 1 (c0 = 4.1 km/s, s = 1.5, Pv = 5.2e12, P1 = 5.5e10 dyn/cm^2, v_shat = 2.2 km/s); elastic constants for Fe
-IRON = ShatterMaterial("iron", 7.87, 4.1e5, 1.5, 2.2e5, 5.5e10, 5.2e12, 2000.0, 2.1e12, 0.29)
+#: Table 1 (c0 = 4.1 km/s, s = 1.5, Pv = 5.2e12, v_shat = 2.2 km/s; P1 = 5.5e11 dyn/cm^2 corrects JTH96 Table 1's
+#: 10x decimal typo 0.055 -> 0.55 x 10^12 so 2 u_p(P1) = 2.4 km/s matches v_shat = 2.2 km/s). Metallic Fe elastic
+#: constants: gamma = 2000 erg/cm^2 (surface energy of solid Fe), E_young = 2.1e12 dyn/cm^2, nu = 0.29.
+IRON = ShatterMaterial("iron", 7.87, 4.1e5, 1.5, 2.2e5, 5.5e11, 5.2e12, 2000.0, 2.1e12, 0.29)
 MATERIALS = {"silicate": SILICATE, "graphite": GRAPHITE, "iron": IRON}
 
 
@@ -119,11 +121,9 @@ def shock_impedance_ratio(mat_target: ShatterMaterial, mat_proj: ShatterMaterial
     A = rt * st - rp * sp
     B = rt * ct + rp * cp + 2.0 * rp * sp * vv
     C = -rp * (cp * vv + sp * vv * vv)
-    if abs(A) < 1e-12 * (rt * st + rp * sp):
-        ut = -C / B
-    else:
-        disc = np.maximum(B * B - 4.0 * A * C, 0.0)
-        ut = (-B + np.sqrt(disc)) / (2.0 * A)
+    disc = np.maximum(B * B - 4.0 * A * C, 0.0)
+    # Numerically stable root for all A (positive, negative, or zero) without catastrophic cancellation
+    ut = -2.0 * C / (B + np.sqrt(disc))
     ut = np.clip(ut, 1e-30 * vv, (1.0 - 1e-15) * vv)
     return (vv - ut) / ut
 
@@ -682,7 +682,8 @@ class CrossShattering:
     def __init__(self, target_material, proj_material, velocity: RelativeVelocity,
                  charges_target=None, charges_proj=None, law="KT10", alpha_f=3.3, f_M=0.4,
                  a_frag_min=3e-8, collector="remove", v_shat: Optional[float] = None,
-                 n_speed=4, table_ppd: Optional[float] = 24, molecular_bins: int = 0):
+                 n_speed=4, table_ppd: Optional[float] = 24, molecular_bins: int = 0,
+                 proj_molecular_bins: int = 0):
         self.target_material = MATERIALS[target_material] if isinstance(target_material, str) else target_material
         self.proj_material = MATERIALS[proj_material] if isinstance(proj_material, str) else proj_material
         self.velocity = velocity
@@ -697,6 +698,7 @@ class CrossShattering:
         self.n_speed = int(n_speed)
         self.table_ppd = table_ppd
         self.molecular_bins = int(molecular_bins)
+        self.proj_molecular_bins = int(proj_molecular_bins)
         self._table = None
 
     def _pair_fields_cross(self, a_t, m_t, a_p, m_p):
@@ -745,22 +747,24 @@ class CrossShattering:
         v_imp = np.sqrt(np.maximum(v_q ** 2 - vC2m, self.v_shat ** 2))
         return sig * v_mean * f_shat, v_imp
 
-    def _fields(self, a_t, m_t, a_p, m_p):
+    def _fields(self, a_t, m_t, a_p, m_p, rho_t_grid=None, rho_p_grid=None):
         if not self.table_ppd:
             return self._pair_fields_cross(a_t, m_t, a_p, m_p)
+        rho_tm = self.target_material.rho if rho_t_grid is None else float(rho_t_grid)
+        rho_pm = self.proj_material.rho if rho_p_grid is None else float(rho_p_grid)
         ratio = self.proj_material.rho / self.target_material.rho
         a_p_eff = a_p * ratio
         lo = min(float(a_t.min()), float(a_p_eff.min()))
         hi = max(float(a_t.max()), float(a_p_eff.max()))
         t = self._table
-        if t is None or lo < t["a"][0] or hi > t["a"][-1]:
+        if t is None or lo < t["a"][0] or hi > t["a"][-1] or t.get("rhos") != (rho_tm, rho_pm):
             n = max(int(np.ceil(np.log10(4.0 * hi / lo) * self.table_ppd)) + 1, 4)
             at = np.geomspace(lo / 2.0, hi * 2.0, n)
             ap = at / ratio
-            mt = 4.0 / 3.0 * np.pi * self.target_material.rho * at ** 3
-            mp = 4.0 / 3.0 * np.pi * self.proj_material.rho * ap ** 3
+            mt = 4.0 / 3.0 * np.pi * rho_tm * at ** 3
+            mp = 4.0 / 3.0 * np.pi * rho_pm * ap ** 3
             K, v = self._pair_fields_cross(at, mt, ap, mp)
-            t = self._table = {"a": at, "lK": np.log(np.maximum(K, 1e-300)), "v": v}
+            t = self._table = {"a": at, "lK": np.log(np.maximum(K, 1e-300)), "v": v, "rhos": (rho_tm, rho_pm)}
         la = np.log(t["a"])
         fx = np.clip((np.log(a_t) - la[0]) / (la[1] - la[0]), 0.0, la.size - 1 - 1e-9)
         fy = np.clip((np.log(a_p_eff) - la[0]) / (la[1] - la[0]), 0.0, la.size - 1 - 1e-9)
@@ -792,7 +796,7 @@ class CrossShattering:
         m_p, w_p = bin_nodes(grid_p, N_p, M_p, widths=False, method=mp_res)
         mf_t, mf_p = m_t.reshape(-1), m_p.reshape(-1)
         a_t, a_p = grid_t.radius(mf_t), grid_p.radius(mf_p)
-        K_shat, v_imp = self._fields(a_t, mf_t, a_p, mf_p)
+        K_shat, v_imp = self._fields(a_t, mf_t, a_p, mf_p, grid_t.rho, grid_p.rho)
         nb = grid_t.n_bins
         F = np.zeros((nb + 2, nb + 2))
         L = np.zeros(nb)
@@ -813,6 +817,7 @@ class CrossShattering:
         geo_a = np.array([math.log(a_edges[0]), 1.0 / math.log(a_edges[1] / a_edges[0])])
         P_t, P_p = mf_t.size, mf_p.size
         mb = self.molecular_bins
+        mb_p = self.proj_molecular_bins
         for c_idx in range(self.n_speed):
             vc = v_imp[c_idx]
             R_mat = shock_impedance_ratio(self.target_material, self.proj_material, vc) if self.law == "JTH96" else 1.0
@@ -821,7 +826,7 @@ class CrossShattering:
             a_hi = (0.0204 * f_ej) ** (1.0 / 3.0) * a_t[:, None]
             m_rem = mf_t[:, None] - mej
             _cross_accumulate(
-                P_t, P_p, mb, m_t, w_t, wid_t, w_p, K_ch, m_rem, mej, a_hi, self.a_frag_min,
+                P_t, P_p, mb, mb_p, m_t, w_t, wid_t, w_p, K_ch, m_rem, mej, a_hi, self.a_frag_min,
                 m_edges, a_edges, GM, GN, eM, eN, mfac, keep_small, geo_m, geo_a, F, L, H, D,
             )
         _finish(F, H, D, GM, GN, eM, eN, mfac)
@@ -829,7 +834,7 @@ class CrossShattering:
 
 
 @njit(cache=True)
-def _cross_accumulate(P_t, P_p, mb, m_t, w_t, wid_t, w_p, K, m_rem, m_frag, a_hi, a_lo,
+def _cross_accumulate(P_t, P_p, mb, mb_p, m_t, w_t, wid_t, w_p, K, m_rem, m_frag, a_hi, a_lo,
                       m_edges, a_edges, GM, GN, eM, eN, mfac, keep_small, geo_m, geo_a, F, L, H, D):
     """Target-only accumulation over full P_t x P_p rectangle (fp=1, fq=0, j=i, L_t only)."""
     for p in range(P_t):
@@ -843,6 +848,8 @@ def _cross_accumulate(P_t, P_p, mb, m_t, w_t, wid_t, w_p, K, m_rem, m_frag, a_hi
         lop = _node_lo(m_edges, wid_t, i, ia)
         for q in range(P_p):
             j, jb = q // 2, q % 2
+            if j < mb_p:
+                continue
             wq = w_p[j, jb]
             if wq <= 0.0:
                 continue

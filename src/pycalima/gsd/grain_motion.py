@@ -237,15 +237,14 @@ def ambipolar_dv_cross(t_s1, m1, Z1, t_s2, m2, Z2, B, V_AD):
 SIGMA_V_IN = 1.9e-9
 
 
-def yan_lazarian_gyro_v(a, m, Z_rms, t_s, B, v_turb, L, rho_gas, T, mu=1.4, x_ion=None, nu_visc=None):
+def yan_lazarian_gyro_v(a, m, Z_rms, t_s, B, v_turb, L, rho_gas, T, mu=1.4, x_ion=None, nu_visc=None, n_H=None):
     """MHD fast-mode gyroresonance grain velocity v_gyro(a) [cm/s] (Yan, Lazarian & Draine 2004, ApJ 616, 895).
 
     Charged grains with Larmor frequency ``omega_L = |Z_rms| e B / (m c)`` and magnetization parameter
     ``Gamma_L = omega_L t_s > 1`` resonate with fast magnetosonic modes at ``k_res = omega_L / v_ph``
-    (``v_ph = sqrt(v_A^2 + c_s^2)``) following a Kraichnan ``k^-3/2`` cascade from driving scale ``L`` down to the
-    damping cutoff ``k_c = min(k_c,visc, k_c,in)`` (viscous and ion-neutral ambipolar damping).
-
-    Returns 0 when ``B <= 0``, ``v_turb <= 0``, ``L <= 0``, or ``Z_rms == 0``.
+    (``v_ph = sqrt(v_A^2 + c_s^2)``) when ``k_res * L >= 1``, following a Kraichnan ``k^-3/2`` cascade from driving
+    scale ``L`` down to the damping cutoff ``k_c = min(k_c,visc, k_c,in)`` (viscous and ion-neutral ambipolar
+    damping). Returns 0 when ``B <= 0``, ``v_turb <= 0``, ``L <= 0``, ``Z_rms == 0``, or ``k_res * L < 1``.
     """
     a, m, Z_rms, t_s = (np.asarray(v, dtype=float) for v in (a, m, Z_rms, t_s))
     if B is None or B <= 0.0 or v_turb <= 0.0 or L <= 0.0 or rho_gas <= 0.0:
@@ -258,21 +257,22 @@ def yan_lazarian_gyro_v(a, m, Z_rms, t_s, B, v_turb, L, rho_gas, T, mu=1.4, x_io
     if nu_visc is not None and nu_visc > 0.0:
         k_c = min(k_c, (v_turb ** 2 / (nu_visc * v_ph * math.sqrt(L))) ** (2.0 / 3.0))
     if x_ion is not None and 0.0 < x_ion < 0.99 and v_A > 0.0:
-        n_i = float(x_ion) * float(rho_gas) / (float(mu) * MH_CGS)
+        n_h_eff = (float(rho_gas) / (1.4 * MH_CGS)) if n_H is None else float(n_H)
+        n_i = float(x_ion) * n_h_eff
         nu_ni = max(n_i * SIGMA_V_IN, 1e-30)
         k_in = (2.0 * nu_ni * v_turb ** 2 / (v_A * v_A * v_ph * math.sqrt(L))) ** (2.0 / 3.0)
         k_c = min(k_c, k_in)
     omega_L = np.abs(Z_rms) * E_STATC * float(B) / (m * C_CGS)
     Gamma_L = omega_L * t_s
     k_res = omega_L / max(v_ph, 1e-30)
-    # Kraichnan fast-mode amplitude at resonant scale, capped at driving scale and Alfvén Mach factor
+    # Kraichnan fast-mode amplitude only where resonant scale lies inside the cascade (k_res * L >= 1)
     M_A = v_turb / max(v_A, 1e-30)
     v_drive = v_turb * min(1.0, M_A)
-    kL = np.maximum(k_res * float(L), 1.0)
-    amp = v_drive * (kL ** (-0.25))
+    kL = k_res * float(L)
+    amp = np.where(kL >= 1.0, v_drive * np.maximum(kL, 1.0) ** (-0.25), 0.0)
     mag = Gamma_L / np.sqrt(1.0 + Gamma_L * Gamma_L)
     if np.isfinite(k_c) and k_c > 0.0:
-        damp = np.exp(-np.minimum((k_res / k_c) ** 2, 745.0))
+        damp = np.exp(-np.minimum((k_res / k_c) ** 2, 746.0))
     else:
         damp = 1.0
     return np.where(omega_L > 0.0, amp * mag * damp, 0.0)

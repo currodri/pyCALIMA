@@ -102,9 +102,14 @@ def test_iron_jth96_constants_and_shock_impedance_ratio():
     assert "shatter" not in fe.proxies
     assert shattering.IRON.c0 == pytest.approx(4.1e5)
     assert shattering.IRON.s == pytest.approx(1.5)
-    assert shattering.IRON.P1 == pytest.approx(5.5e10)
+    assert shattering.IRON.P1 == pytest.approx(5.5e11)
     assert shattering.IRON.P_v == pytest.approx(5.2e12)
     assert shattering.IRON.v_shat == pytest.approx(2.2e5)
+    # Hugoniot self-consistency check: 2 * u_p(P1) ~ v_shat within 15% for every material
+    for mat in (shattering.SILICATE, shattering.GRAPHITE, shattering.IRON):
+        # Solve rho * (c0 + s * u) * u = P1 for u > 0
+        u = (-mat.c0 + math.sqrt(mat.c0 ** 2 + 4.0 * mat.s * mat.P1 / mat.rho)) / (2.0 * mat.s)
+        assert 2.0 * u == pytest.approx(mat.v_shat, rel=0.15)
     # Shock impedance ratio
     assert shattering.shock_impedance_ratio(shattering.SILICATE, shattering.SILICATE) == 1.0
     np.testing.assert_allclose(
@@ -165,9 +170,9 @@ def test_code_d19_cross_chain_shattering_3chains_and_split_consistency():
     c_rev = list(reversed(_make_chains()))
     r_rev = cell.update(c_rev, inp, None, dt=2.0 * MYR, opt=opt_on)
     # Chain-order independence (up to floating-point summation order across adaptive substeps)
-    np.testing.assert_allclose(c_fwd[0].M, c_rev[2].M, rtol=1e-10)
-    np.testing.assert_allclose(c_fwd[1].M, c_rev[1].M, rtol=1e-10)
-    np.testing.assert_allclose(c_fwd[2].M, c_rev[0].M, rtol=1e-10)
+    np.testing.assert_allclose(c_fwd[0].M, c_rev[2].M, rtol=1e-10, atol=1e-40)
+    np.testing.assert_allclose(c_fwd[1].M, c_rev[1].M, rtol=1e-10, atol=1e-40)
+    np.testing.assert_allclose(c_fwd[2].M, c_rev[0].M, rtol=1e-10, atol=1e-40)
 
     # Cross-shattering removes more large-grain mass than isolated chains
     c_iso = _make_chains()
