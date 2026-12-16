@@ -152,6 +152,7 @@ class Composition:
     collisional_heating: Callable | None = None
     focus: str = "exact"
     isrf_table: object = None
+    collector: str = "remove"
     _erosion: dict = field(default_factory=dict, repr=False)
     _collision_model: object = field(default=None, repr=False)
     _collision_key: tuple = field(default=None, repr=False)
@@ -290,6 +291,9 @@ class CellInputs:
     G0_cr: float = 1.0e-4
     zeta_cr: float | None = None
     o_sticking: bool = True
+    B: float | None = None
+    V_AD: float = 0.0
+    mhd_gyro: bool = True
 
     @property
     def photon_free(self) -> bool:
@@ -343,6 +347,8 @@ class Options:
     overflow_warn: float = 0.01          # warn above this share
     strict: bool = False                 # raise instead of warning
     growth: GrowthOptions = field(default_factory=GrowthOptions)   # the growth law and its options
+    cross_shattering: bool = False       # CODE D19: cross-chain shattering across unlike compositions (opt-in)
+    exact_charges: bool = False          # CODE A2: exact discrete P(Z) collision sums for sigma < 3 (opt-in)
 
 
 @dataclass
@@ -991,7 +997,8 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
     duu, shares, keys, d_st = 0.0, [], [], {}
     jump_el = {}                                            # the spikes' jumps per element (RAMSES gsd_jump_el)
     try:
-        # Pass 1: collisions, explosion, sputtering/emission per chain (RAMSES operator order)
+        # Pass 1a: collisions (coupled lockstep collide_multi when cross_shattering=True, else per-chain collide)
+        nc = len(compositions)
         work = []
         for k, c in enumerate(compositions):
             passive = c.grid.overflow and not _overflow_active(c, opt.overflow_gate)
@@ -1001,18 +1008,65 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                 g, N, M = c.grid, c.N.copy(), c.M.copy()
             mb = c.molecular_bins
             mol0, grain0 = c.M[:mb].copy(), float(np.sum(c.M[mb:])) + c.overflow_M
-            over_N, over_M = 0.0, 0.0                       # grown past g's top this substep
-            deposit = opt.top_deposit and not c.grid.overflow   # into the top bin at once (gsd_top_deposit)
-            jump = 0.0                                      # spikes carried below the grid (RAMSES gsd_jump_m)
+            deposit = opt.top_deposit and not c.grid.overflow
             state = None if pre is None else pre.states[k]
-            if opt.processes & {"shattering", "coagulation"}:
-                r = collide(g, N, M, _collisions(c, inputs, opt, state), dt, errmax=opt.errmax, method=c.method)
-                N, M = r["N"], r["M"]
-                if deposit:
-                    N, M = _top_deposit(g, N, M, r["overflow_N"], r["overflow_M"])
-                else:
-                    over_N, over_M = over_N + r["overflow_N"], over_M + r["overflow_M"]
-                _to_gas(gas, d_st, c, r["sink_M"], inputs)
+            work.append([g, N, M, mb, mol0, grain0, 0.0, 0.0, deposit, 0.0, state, passive, None])
+
+        if opt.processes & {"shattering", "coagulation"}:
+            if opt.cross_shattering and nc > 1 and "shattering" in opt.processes:
+                from .collisions import collide_multi
+                from .shattering import CrossShattering
+
+                self_models = [_collisions(c, inputs, opt, work[k][10]) for k, c in enumerate(compositions)]
+                cross_models = {}
+                for k, ct in enumerate(compositions):
+                    st_t = work[k][10]
+                    ch_t = _charge_provider(st_t, opt.exact_charges)
+                    rv_t = self_models[k].velocity
+                    for j, cp in enumerate(compositions):
+                        if j == k:
+                            continue
+                        st_p = work[j][10]
+                        ch_p = _charge_provider(st_p, opt.exact_charges)
+                        cross_models[(k, j)] = CrossShattering(
+                            ct.material, cp.material, rv_t, charges_target=ch_t, charges_proj=ch_p,
+                            law="KT10", alpha_f=opt.alpha_frag,
+                            a_frag_min=float(ct.grid.a_edges[0] if ct.a_frag_min is None else ct.a_frag_min),
+                            collector=ct.collector, n_speed=opt.n_speed, table_ppd=opt.table_ppd,
+                            molecular_bins=ct.molecular_bins,
+                        )
+                c_res = collide_multi(
+                    [work[k][0] for k in range(nc)], [work[k][1] for k in range(nc)],
+                    [work[k][2] for k in range(nc)], self_models, cross_models, dt,
+                    errmax=opt.errmax, methods=[c.method for c in compositions],
+                )
+                for k, (c, r) in enumerate(zip(compositions, c_res)):
+                    g, deposit = work[k][0], work[k][8]
+                    N, M = r["N"], r["M"]
+                    if deposit:
+                        N, M = _top_deposit(g, N, M, r["overflow_N"], r["overflow_M"])
+                    else:
+                        work[k][6] += r["overflow_N"]
+                        work[k][7] += r["overflow_M"]
+                    work[k][1], work[k][2] = N, M
+                    _to_gas(gas, d_st, c, r["sink_M"], inputs)
+            else:
+                for k, c in enumerate(compositions):
+                    g, N, M, deposit, state = work[k][0], work[k][1], work[k][2], work[k][8], work[k][10]
+                    r = collide(g, N, M, _collisions(c, inputs, opt, state), dt, errmax=opt.errmax, method=c.method)
+                    N, M = r["N"], r["M"]
+                    if deposit:
+                        N, M = _top_deposit(g, N, M, r["overflow_N"], r["overflow_M"])
+                    else:
+                        work[k][6] += r["overflow_N"]
+                        work[k][7] += r["overflow_M"]
+                    work[k][1], work[k][2] = N, M
+                    _to_gas(gas, d_st, c, r["sink_M"], inputs)
+
+        # Pass 1b: explosion and sputtering/emission per chain
+        for k, c in enumerate(compositions):
+            g, N, M, mb = work[k][0], work[k][1], work[k][2], work[k][3]
+            jump = work[k][9]
             expl = None if pre is None else pre.explosion[k]
             law_on = isinstance(expl, DisruptionSamples)
             if law_on:
@@ -1037,7 +1091,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                     N, M, dM, jp = sputter(g, N, M, adot, dt, method=c.method, with_jump=True, jump_skip=mb)
                 jump += jp
                 _to_gas(gas, d_st, c, dM, inputs)
-            work.append([g, N, M, mb, mol0, grain0, over_N, over_M, deposit, jump, state, passive, None])
+            work[k][1], work[k][2], work[k][9] = N, M, jump
 
         # Pass 2: simultaneous multi-chain exchange (REV-P6) with single CO subtraction (CODE D12)
         if "accretion" in opt.processes:
@@ -1216,23 +1270,36 @@ def _overflow_active(c, gate):
     return tot > 0.0 and c.M[-1] > gate * tot
 
 
+def _charge_provider(state, exact_charges: bool):
+    """Return the charge-point callable for collisions: exact discrete P(Z) when ``exact_charges`` is True and
+    available (``ChargeState.collision_charges``), else 3-point Gauss-Hermite (``charge_points``)."""
+    if state is None:
+        return None
+    if exact_charges and hasattr(state, "collision_charges"):
+        return state.collision_charges
+    return state.charge_points
+
+
 def _collisions(c, inputs, opt, state):
     """The composition's collision model for the cell's conditions. It is kept while they do not change: its pair
     table is built once per condition, as RAMSES's tables are. A new precool charge state makes a new one."""
     from .shattering import GrainCollisions
     from .velocities import RelativeVelocity
 
-    key = (inputs.T, inputs.n_H, inputs.v_turb, inputs.L, inputs.rho_gas, inputs.mu_gas, inputs.x_ion, id(state),
-           opt.processes, opt.n_speed, opt.table_ppd, opt.alpha_frag)
+    key = (inputs.T, inputs.n_H, inputs.v_turb, inputs.L, inputs.rho_gas, inputs.mu_gas, inputs.x_ion,
+           inputs.B, inputs.V_AD, inputs.mhd_gyro, id(state), opt.processes, opt.n_speed, opt.table_ppd,
+           opt.alpha_frag, opt.exact_charges, c.collector)
     if c._collision_key != key:
         rv = RelativeVelocity(T=inputs.T, n_H=inputs.n_H, mu=1.4, v_turb=inputs.v_turb, L=inputs.L,
-                              charges=None if state is None else state.charge_points, rho_gas=inputs.rho_gas,
-                              mu_particle=inputs.mu_gas, x_ion=inputs.x_ion)
+                              charges=_charge_provider(state, opt.exact_charges), rho_gas=inputs.rho_gas,
+                              mu_particle=inputs.mu_gas, x_ion=inputs.x_ion,
+                              B=inputs.B, V_AD=inputs.V_AD, mhd_gyro=inputs.mhd_gyro)
         c._collision_model = GrainCollisions(
             c.material, rv, law="KT10", alpha_f=opt.alpha_frag, coagulation="coagulation" in opt.processes,
             v_shat=None if "shattering" in opt.processes else 1e30,
-            a_frag_min=float(c.grid.a_edges[0] if c.a_frag_min is None else c.a_frag_min), collector="remove",
-            n_speed=opt.n_speed, table_ppd=opt.table_ppd, threads=opt.threads, pair_rule=c.pair_rule)
+            a_frag_min=float(c.grid.a_edges[0] if c.a_frag_min is None else c.a_frag_min),
+            collector=c.collector, n_speed=opt.n_speed, table_ppd=opt.table_ppd, threads=opt.threads,
+            pair_rule=c.pair_rule)
         c._collision_key = key
     return c._collision_model
 

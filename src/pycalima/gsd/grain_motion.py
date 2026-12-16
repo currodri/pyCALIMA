@@ -67,6 +67,12 @@ def brownian_rms(T, m):
     return np.sqrt(3.0 * KB_CGS * T * (m[:, None] + m[None, :]) / (m[:, None] * m[None, :]))
 
 
+def brownian_rms_cross(T, m1, m2):
+    """rms relative thermal velocity between two grain populations of masses m1, m2."""
+    m1, m2 = np.asarray(m1, dtype=float), np.asarray(m2, dtype=float)
+    return np.sqrt(3.0 * KB_CGS * T * (m1[:, None] + m2[None, :]) / (m1[:, None] * m2[None, :]))
+
+
 def ormel_cuzzi_y_star(St):
     """y* = t* / t_s, the boundary between class I and class II eddies in units of
     the stopping time: root in (0, 1.6] of (2/3) y (y-1)**2 - 1/(1+y) = -St/(1+St)
@@ -130,6 +136,34 @@ def ormel_cuzzi_dv(t_s, v_g, tau_L, tau_eta, y_star="exact", form="full"):
     return np.sqrt(1.5 * v_g ** 2 * np.maximum(dI + dII, 0.0))
 
 
+def ormel_cuzzi_dv_cross(t_s1, t_s2, v_g, tau_L, tau_eta, y_star="exact", form="full"):
+    """Ormel & Cuzzi (2007) turbulent relative velocity between two distinct grain populations (t_s1, t_s2)."""
+    t_s1, t_s2 = np.asarray(t_s1, dtype=float), np.asarray(t_s2, dtype=float)
+    if form == "limits":
+        t1 = np.maximum(t_s1[:, None], t_s2[None, :])
+        t2 = np.minimum(t_s1[:, None], t_s2[None, :])
+        St1, St2 = t1 / tau_L, t2 / tau_L
+        x = np.where(St1 > 0.0, St2 / np.where(St1 > 0.0, St1, 1.0), 0.0)
+        tight = (tau_L / tau_eta) * (St1 - St2) ** 2
+        inter = (3.2 - (1.0 + x) + 2.0 / (1.0 + x) * (1.0 / 2.6 + x ** 3 / (1.6 + x))) * St1
+        heavy = 1.0 / (1.0 + St1) + 1.0 / (1.0 + St2)
+        return np.sqrt(1.5 * v_g ** 2 * np.where(t1 < tau_eta, tight, np.where(t1 < tau_L, inter, heavy)))
+    St_a, St_b = t_s1 / tau_L, t_s2 / tau_L
+    Se = tau_eta / tau_L
+    ys_a = ormel_cuzzi_y_star(St_a) if y_star == "exact" else np.full_like(St_a, 1.6)
+    ys_b = ormel_cuzzi_y_star(St_b) if y_star == "exact" else np.full_like(St_b, 1.6)
+    Sstar_a = np.where(St_a >= 1.0, 1.0, ys_a * St_a)
+    Sstar_b = np.where(St_b >= 1.0, 1.0, ys_b * St_b)
+    St1, St2 = St_a[:, None], St_b[None, :]
+    S12 = np.clip(np.maximum(Sstar_a[:, None], Sstar_b[None, :]), Se, 1.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cls1 = lambda S: S ** 2 / (S12 + S) - S ** 2 / (1.0 + S)
+        dI = np.where(St1 + St2 > 0.0, (St1 - St2) / (St1 + St2) * (cls1(St1) - cls1(St2)), 0.0)
+    cls2 = lambda S: S12 - Se + S ** 2 / (S + S12) - S ** 2 / (S + Se)
+    dII = cls2(St1) + cls2(St2)
+    return np.sqrt(1.5 * v_g ** 2 * np.maximum(dI + dII, 0.0))
+
+
 def mean_collision_speed(dV, V_lim=np.inf, mu=0.0):
     """Mean relative speed of the collisions that stick, <dv> = int_0^V v f(v) dv
     (Guillet et al. 2020, Eqs. 18-19 and Appendix C; Flower et al. 2005).
@@ -185,11 +219,63 @@ def ambipolar_dv(t_s, m, Z, B, V_AD):
     Gamma = omega_c t_s with omega_c = Z e B / (m c); the sign of Z sets the
     sense of the gyration, so oppositely charged grains drift apart across the field.
     """
-    t_s, m, Z = (np.asarray(v, dtype=float) for v in (t_s, m, Z))
-    Gam = Z * E_STATC * B / (m * C_CGS) * t_s
-    par = Gam ** 2 / (1.0 + Gam ** 2)
-    perp = Gam / (1.0 + Gam ** 2)
-    return V_AD * np.sqrt((par[:, None] - par[None, :]) ** 2 + (perp[:, None] - perp[None, :]) ** 2)
+    return ambipolar_dv_cross(t_s, m, Z, t_s, m, Z, B, V_AD)
+
+
+def ambipolar_dv_cross(t_s1, m1, Z1, t_s2, m2, Z2, B, V_AD):
+    """Relative ambipolar drift velocity between two grain populations (Guillet+20, Eq. 18)."""
+    t_s1, m1, Z1 = (np.asarray(v, dtype=float) for v in (t_s1, m1, Z1))
+    t_s2, m2, Z2 = (np.asarray(v, dtype=float) for v in (t_s2, m2, Z2))
+    G1 = Z1 * E_STATC * B / (m1 * C_CGS) * t_s1
+    G2 = Z2 * E_STATC * B / (m2 * C_CGS) * t_s2
+    par1, perp1 = G1 ** 2 / (1.0 + G1 ** 2), G1 / (1.0 + G1 ** 2)
+    par2, perp2 = G2 ** 2 / (1.0 + G2 ** 2), G2 / (1.0 + G2 ** 2)
+    return float(V_AD) * np.sqrt((par1[:, None] - par2[None, :]) ** 2 + (perp1[:, None] - perp2[None, :]) ** 2)
+
+
+#: ion-neutral momentum-transfer rate coefficient <sigma v>_in [cm^3 s^-1] (Draine, Roberge & Dalgarno 1983)
+SIGMA_V_IN = 1.9e-9
+
+
+def yan_lazarian_gyro_v(a, m, Z_rms, t_s, B, v_turb, L, rho_gas, T, mu=1.4, x_ion=None, nu_visc=None):
+    """MHD fast-mode gyroresonance grain velocity v_gyro(a) [cm/s] (Yan, Lazarian & Draine 2004, ApJ 616, 895).
+
+    Charged grains with Larmor frequency ``omega_L = |Z_rms| e B / (m c)`` and magnetization parameter
+    ``Gamma_L = omega_L t_s > 1`` resonate with fast magnetosonic modes at ``k_res = omega_L / v_ph``
+    (``v_ph = sqrt(v_A^2 + c_s^2)``) following a Kraichnan ``k^-3/2`` cascade from driving scale ``L`` down to the
+    damping cutoff ``k_c = min(k_c,visc, k_c,in)`` (viscous and ion-neutral ambipolar damping).
+
+    Returns 0 when ``B <= 0``, ``v_turb <= 0``, ``L <= 0``, or ``Z_rms == 0``.
+    """
+    a, m, Z_rms, t_s = (np.asarray(v, dtype=float) for v in (a, m, Z_rms, t_s))
+    if B is None or B <= 0.0 or v_turb <= 0.0 or L <= 0.0 or rho_gas <= 0.0:
+        return np.zeros_like(a)
+    v_A = float(B) / math.sqrt(4.0 * math.pi * float(rho_gas))
+    c_s = sound_speed(float(T), float(mu))
+    v_ph = math.sqrt(v_A * v_A + c_s * c_s)
+    # Fast-mode damping cutoff k_c [cm^-1]
+    k_c = np.inf
+    if nu_visc is not None and nu_visc > 0.0:
+        k_c = min(k_c, (v_turb ** 2 / (nu_visc * v_ph * math.sqrt(L))) ** (2.0 / 3.0))
+    if x_ion is not None and 0.0 < x_ion < 0.99 and v_A > 0.0:
+        n_i = float(x_ion) * float(rho_gas) / (float(mu) * MH_CGS)
+        nu_ni = max(n_i * SIGMA_V_IN, 1e-30)
+        k_in = (2.0 * nu_ni * v_turb ** 2 / (v_A * v_A * v_ph * math.sqrt(L))) ** (2.0 / 3.0)
+        k_c = min(k_c, k_in)
+    omega_L = np.abs(Z_rms) * E_STATC * float(B) / (m * C_CGS)
+    Gamma_L = omega_L * t_s
+    k_res = omega_L / max(v_ph, 1e-30)
+    # Kraichnan fast-mode amplitude at resonant scale, capped at driving scale and Alfvén Mach factor
+    M_A = v_turb / max(v_A, 1e-30)
+    v_drive = v_turb * min(1.0, M_A)
+    kL = np.maximum(k_res * float(L), 1.0)
+    amp = v_drive * (kL ** (-0.25))
+    mag = Gamma_L / np.sqrt(1.0 + Gamma_L * Gamma_L)
+    if np.isfinite(k_c) and k_c > 0.0:
+        damp = np.exp(-np.minimum((k_res / k_c) ** 2, 745.0))
+    else:
+        damp = 1.0
+    return np.where(omega_L > 0.0, amp * mag * damp, 0.0)
 
 
 def reduced_mass(m):

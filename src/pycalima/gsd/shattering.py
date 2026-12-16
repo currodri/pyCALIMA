@@ -90,7 +90,10 @@ class ShatterMaterial:
 
 SILICATE = ShatterMaterial("silicate", 3.3, 5.0e5, 1.2, 2.7e5, 3.0e11, 5.4e12, 25.0, 5.4e11, 0.17)
 GRAPHITE = ShatterMaterial("graphite", 2.2, 1.8e5, 1.9, 1.2e5, 4.0e10, 5.8e12, 12.0, 3.4e10, 0.5)
-MATERIALS = {"silicate": SILICATE, "graphite": GRAPHITE}
+#: metallic iron: Hugoniot & shattering from Tielens+94 Table 1 and Jones, Tielens & Hollenbach (1996, ApJ 469, 740)
+#: Table 1 (c0 = 4.1 km/s, s = 1.5, Pv = 5.2e12, P1 = 5.5e10 dyn/cm^2, v_shat = 2.2 km/s); elastic constants for Fe
+IRON = ShatterMaterial("iron", 7.87, 4.1e5, 1.5, 2.2e5, 5.5e10, 5.2e12, 2000.0, 2.1e12, 0.29)
+MATERIALS = {"silicate": SILICATE, "graphite": GRAPHITE, "iron": IRON}
 
 
 def _sigma(Mach, s):
@@ -98,11 +101,38 @@ def _sigma(Mach, s):
     return 0.30 * (x - 0.11) ** 1.3 / (x - 1.0)
 
 
-def jth96_shocked_mass_ratio(material: ShatterMaterial, v):
+def shock_impedance_ratio(mat_target: ShatterMaterial, mat_proj: ShatterMaterial, v=None):
+    """Shock-impedance ratio R = u_p / u_t for projectile ``mat_proj`` hitting target ``mat_target``.
+
+    For identical materials returns 1.0 exactly. For unlike materials with relative speed ``v`` [cm/s], solves the
+    exact linear-Hugoniot pressure-matching quadratic ``rho_t (c_t + s_t u_t) u_t = rho_p (c_p + s_p u_p) u_p`` with
+    ``u_t + u_p = v`` (reducing to Tielens+94 Eq. 2.13 ``sqrt(s_t rho_t / (s_p rho_p))`` as ``v -> inf``). When
+    ``v`` is None, returns the Tielens+94 Eq. 2.13 strong-shock limit."""
+    if mat_target == mat_proj:
+        return 1.0 if v is None else np.ones_like(np.asarray(v, float))
+    if v is None:
+        return math.sqrt((mat_target.s * mat_target.rho) / (mat_proj.s * mat_proj.rho))
+    vv = np.maximum(np.asarray(v, float), 1e-30)
+    rt, ct, st = mat_target.rho, mat_target.c0, mat_target.s
+    rp, cp, sp = mat_proj.rho, mat_proj.c0, mat_proj.s
+    # Solve (rt*st - rp*sp) u_t^2 + (rt*ct + rp*cp + 2*rp*sp*v) u_t - rp*(cp*v + sp*v^2) = 0
+    A = rt * st - rp * sp
+    B = rt * ct + rp * cp + 2.0 * rp * sp * vv
+    C = -rp * (cp * vv + sp * vv * vv)
+    if abs(A) < 1e-12 * (rt * st + rp * sp):
+        ut = -C / B
+    else:
+        disc = np.maximum(B * B - 4.0 * A * C, 0.0)
+        ut = (-B + np.sqrt(disc)) / (2.0 * A)
+    ut = np.clip(ut, 1e-30 * vv, (1.0 - 1e-15) * vv)
+    return (vv - ut) / ut
+
+
+def jth96_shocked_mass_ratio(material: ShatterMaterial, v, R=1.0):
     """M / m_projectile, the mass shocked to P1 per unit projectile mass
-    (HK13 eq. 2 without f_M), R = 1."""
+    (HK13 eq. 2 without f_M; Tielens+94 eq. 2.25 for general impedance ratio R)."""
     v = np.asarray(v, float)
-    R = 1.0
+    R = np.asarray(R, float)
     phi1 = material.P1 / (material.rho * material.c0 ** 2)
     M1 = 2.0 * phi1 / (1.0 + np.sqrt(1.0 + 4.0 * material.s * phi1))
     sig1 = _sigma(M1, material.s)
@@ -112,7 +142,7 @@ def jth96_shocked_mass_ratio(material: ShatterMaterial, v):
             * (Mr ** 2 / (sig1 * M1 ** 2)) ** (8.0 / 9.0))
 
 
-def ejected_mass(material, m1, m2, v, law="KT10", f_M=0.4):
+def ejected_mass(material, m1, m2, v, law="KT10", f_M=0.4, R=1.0):
     """Mass ejected from grain m1 hit by m2 at relative speed v."""
     m1 = np.asarray(m1, float)
     m2 = np.asarray(m2, float)
@@ -121,7 +151,7 @@ def ejected_mass(material, m1, m2, v, law="KT10", f_M=0.4):
         phi = E / (m1 * material.Q_D)
         return phi / (1.0 + phi) * m1
     if law == "JTH96":
-        M = m2 * jth96_shocked_mass_ratio(material, v)
+        M = m2 * jth96_shocked_mass_ratio(material, v, R=R)
         return np.where(M > 0.5 * m1, m1, np.minimum(f_M * M, m1))
     raise ValueError(f"unknown ejecta law {law!r}")
 
@@ -262,21 +292,33 @@ class GrainCollisions:
             f_stick = -np.expm1(log_flux_above(alpha * v_c, s)) if self.coagulation else None
         else:
             Z, wz = vel.charges(a)
-            Zm = Z @ wz
+            Z, wz = np.asarray(Z, float), np.asarray(wz, float)
+            if wz.ndim == 1:
+                Zm = Z @ wz
+                W = np.broadcast_to(wz[None, :], Z.shape)
+            else:
+                Zm = np.sum(Z * wz, axis=-1)
+                W = wz
             vC2m = 2.0 * _E2 * Zm[:, None] * Zm[None, :] / ((A1 + A2) * m_red)
             f_shat = np.zeros_like(sig)
             f_stick = np.zeros_like(sig) if self.coagulation else None
-            for i, wi in enumerate(wz):
-                for j, wj in enumerate(wz):
-                    vC2 = 2.0 * _E2 * Z[:, i][:, None] * Z[:, j][None, :] / ((A1 + A2) * m_red)
-                    f_shat += wi * wj * coulomb_rate_factor(alpha, s, vC2, self.v_shat)
+            n_q = Z.shape[1]
+            for i in range(n_q):
+                wi = W[:, i][:, None]
+                if not np.any(wi > 0.0):
+                    continue
+                zi = Z[:, i][:, None]
+                for j in range(n_q):
+                    wj = W[:, j][None, :]
+                    ww = wi * wj
+                    if not np.any(ww > 0.0):
+                        continue
+                    vC2 = 2.0 * _E2 * zi * Z[:, j][None, :] / ((A1 + A2) * m_red)
+                    f_shat += ww * coulomb_rate_factor(alpha, s, vC2, self.v_shat)
                     if self.coagulation:
-                        # sticking on the relative speed at infinity, v < v_coag (as
-                        # grain_motion / Guillet+20), with the Coulomb factor:
-                        # the impact-speed window of v in [0, v_coag]
                         lo_i = np.sqrt(np.maximum(-vC2, 0.0))
                         hi_i = np.sqrt(np.maximum(v_c ** 2 - vC2, 0.0))
-                        f_stick += wi * wj * coulomb_rate_factor(alpha, s, vC2, lo_i, hi_i)
+                        f_stick += ww * coulomb_rate_factor(alpha, s, vC2, lo_i, hi_i)
         # channel speeds: equal-flux quantiles above the threshold, as impact speeds
         Ua = alpha * np.sqrt(np.maximum(self.v_shat ** 2 + vC2m, 0.0))
         lc = log_flux_above(Ua, s)
@@ -364,7 +406,7 @@ class GrainCollisions:
         ``refresh()``)."""
         v = self.velocity
         return (v.T, v.n_H, v.mu, v.rho_gas, v.mu_particle, v.x_ion, v.v_turb, v.L,
-                v.sigma_neutral, v.y_star, v.brownian,
+                v.sigma_neutral, v.y_star, v.brownian, v.B, v.V_AD, v.mhd_gyro,
                 id(v.drift), id(v.charges), self.v_shat, self.n_speed, self.coagulation,
                 self.F_stick, self.material)
 
@@ -626,3 +668,194 @@ def _shatter_totals(P, m, w, f, lK, lKc, coag):
             tN += r
             tM += r * (m[i, ia] + m[j, jb])
     return tN, tM
+
+
+
+class CrossShattering:
+    """Directed cross-chain shattering operator (CODE D19): projectile chain ``proj_material`` shatters target chain
+    ``target_material`` (shattering only, no unlike-material coagulation; target products return strictly to the
+    target chain, conserving each chain's mass to machine precision).
+
+    The pair table rescales the projectile radius axis by ``rho_p / rho_t`` so that the Ormel & Cuzzi turbulent
+    velocity cusp (``rho_t a_t = rho_p a_p``) sits on the diagonal of the triangular interpolation."""
+
+    def __init__(self, target_material, proj_material, velocity: RelativeVelocity,
+                 charges_target=None, charges_proj=None, law="KT10", alpha_f=3.3, f_M=0.4,
+                 a_frag_min=3e-8, collector="remove", v_shat: Optional[float] = None,
+                 n_speed=4, table_ppd: Optional[float] = 24, molecular_bins: int = 0):
+        self.target_material = MATERIALS[target_material] if isinstance(target_material, str) else target_material
+        self.proj_material = MATERIALS[proj_material] if isinstance(proj_material, str) else proj_material
+        self.velocity = velocity
+        self.charges_target = charges_target
+        self.charges_proj = charges_proj
+        self.law = law
+        self.alpha_f = float(alpha_f)
+        self.f_M = float(f_M)
+        self.a_frag_min = float(a_frag_min)
+        self.collector = collector
+        self.v_shat = self.target_material.v_shat if v_shat is None else float(v_shat)
+        self.n_speed = int(n_speed)
+        self.table_ppd = table_ppd
+        self.molecular_bins = int(molecular_bins)
+        self._table = None
+
+    def _pair_fields_cross(self, a_t, m_t, a_p, m_p):
+        vel = self.velocity
+        A1, A2 = a_t[:, None], a_p[None, :]
+        M1, M2 = m_t[:, None], m_p[None, :]
+        sig = np.pi * (A1 + A2) ** 2
+        dV, mu = vel.pair_statistics_cross(a_t, m_t, self.target_material.rho,
+                                           a_p, m_p, self.proj_material.rho,
+                                           charges1=self.charges_target, charges2=self.charges_proj)
+        alpha = np.sqrt(1.5) / np.maximum(dV, DV_MIN)
+        s = alpha * mu
+        v_mean = vel.collision_speeds(dV, mu, 0.0, 1)[0]
+        m_red = M1 * M2 / (M1 + M2)
+        if self.charges_target is None or self.charges_proj is None:
+            vC2m = np.zeros_like(sig)
+            f_shat = flux_above_(alpha * self.v_shat, s)
+        else:
+            Z1, w1 = self.charges_target(a_t)
+            Z2, w2 = self.charges_proj(a_p)
+            Z1, w1 = np.asarray(Z1, float), np.asarray(w1, float)
+            Z2, w2 = np.asarray(Z2, float), np.asarray(w2, float)
+            W1 = np.broadcast_to(w1[None, :], Z1.shape) if w1.ndim == 1 else w1
+            W2 = np.broadcast_to(w2[None, :], Z2.shape) if w2.ndim == 1 else w2
+            Zm1 = np.sum(Z1 * W1, axis=-1)
+            Zm2 = np.sum(Z2 * W2, axis=-1)
+            vC2m = 2.0 * _E2 * Zm1[:, None] * Zm2[None, :] / ((A1 + A2) * m_red)
+            f_shat = np.zeros_like(sig)
+            for i in range(Z1.shape[1]):
+                wi = W1[:, i][:, None]
+                if not np.any(wi > 0.0):
+                    continue
+                zi = Z1[:, i][:, None]
+                for j in range(Z2.shape[1]):
+                    wj = W2[:, j][None, :]
+                    ww = wi * wj
+                    if not np.any(ww > 0.0):
+                        continue
+                    vC2 = 2.0 * _E2 * zi * Z2[:, j][None, :] / ((A1 + A2) * m_red)
+                    f_shat += ww * coulomb_rate_factor(alpha, s, vC2, self.v_shat)
+        Ua = alpha * np.sqrt(np.maximum(self.v_shat ** 2 + vC2m, 0.0))
+        lc = log_flux_above(Ua, s)
+        ks = (np.arange(self.n_speed) + 0.5) / self.n_speed
+        y = -(lc[None] + np.log1p(-ks)[:, None, None])
+        v_q = flux_quantile(np.broadcast_to(s, y.shape), y) / alpha
+        v_imp = np.sqrt(np.maximum(v_q ** 2 - vC2m, self.v_shat ** 2))
+        return sig * v_mean * f_shat, v_imp
+
+    def _fields(self, a_t, m_t, a_p, m_p):
+        if not self.table_ppd:
+            return self._pair_fields_cross(a_t, m_t, a_p, m_p)
+        ratio = self.proj_material.rho / self.target_material.rho
+        a_p_eff = a_p * ratio
+        lo = min(float(a_t.min()), float(a_p_eff.min()))
+        hi = max(float(a_t.max()), float(a_p_eff.max()))
+        t = self._table
+        if t is None or lo < t["a"][0] or hi > t["a"][-1]:
+            n = max(int(np.ceil(np.log10(4.0 * hi / lo) * self.table_ppd)) + 1, 4)
+            at = np.geomspace(lo / 2.0, hi * 2.0, n)
+            ap = at / ratio
+            mt = 4.0 / 3.0 * np.pi * self.target_material.rho * at ** 3
+            mp = 4.0 / 3.0 * np.pi * self.proj_material.rho * ap ** 3
+            K, v = self._pair_fields_cross(at, mt, ap, mp)
+            t = self._table = {"a": at, "lK": np.log(np.maximum(K, 1e-300)), "v": v}
+        la = np.log(t["a"])
+        fx = np.clip((np.log(a_t) - la[0]) / (la[1] - la[0]), 0.0, la.size - 1 - 1e-9)
+        fy = np.clip((np.log(a_p_eff) - la[0]) / (la[1] - la[0]), 0.0, la.size - 1 - 1e-9)
+        x, y = fx[:, None] + 0.0 * fy[None, :], fy[None, :] + 0.0 * fx[:, None]
+        i, j = x.astype(int), y.astype(int)
+        p, q = x - i, y - j
+        low = p >= q
+
+        def tri(T):
+            T00, T11 = T[..., i, j], T[..., i + 1, j + 1]
+            T10, T01 = T[..., i + 1, j], T[..., i, j + 1]
+            return np.where(low, T00 + p * (T10 - T00) + q * (T11 - T10),
+                            T00 + q * (T01 - T00) + p * (T11 - T01))
+
+        K_out = np.exp(tri(t["lK"]))
+        K_out = np.where(K_out < 1e-299, 0.0, K_out)
+        return K_out, tri(t["v"])
+
+    def cross_terms(self, grid_t, N_t, M_t, grid_p, N_p, M_p, method_t=None, method_p=None):
+        """Target-only ``(F, L, H)`` on ``grid_t`` due to projectile population ``(grid_p, N_p, M_p)``."""
+        from .closures import resolve
+        from .collisions import _finish, bin_nodes
+
+        mt_res = resolve(method_t)
+        mp_res = resolve(method_p)
+        if mt_res.kernel_average > 1 or mp_res.kernel_average > 1:
+            raise ValueError("cross_shattering does not yet support kernel_average > 1")
+        m_t, w_t, wid_t = bin_nodes(grid_t, N_t, M_t, widths=True, method=mt_res)
+        m_p, w_p = bin_nodes(grid_p, N_p, M_p, widths=False, method=mp_res)
+        mf_t, mf_p = m_t.reshape(-1), m_p.reshape(-1)
+        a_t, a_p = grid_t.radius(mf_t), grid_p.radius(mf_p)
+        K_shat, v_imp = self._fields(a_t, mf_t, a_p, mf_p)
+        nb = grid_t.n_bins
+        F = np.zeros((nb + 2, nb + 2))
+        L = np.zeros(nb)
+        H = np.zeros((nb + 1, nb))
+        D = np.zeros((nb + 1, nb))
+        if not np.any(K_shat > 0.0):
+            return F, L, H
+        K_ch = K_shat / self.n_speed
+        m_edges = np.asarray(grid_t.m_edges, float)
+        a_edges = np.asarray(grid_t.a_edges, float)
+        rho_t = float(grid_t.rho)
+        alpha = float(self.alpha_f)
+        mfac = 4.0 / 3.0 * math.pi * rho_t
+        eM, eN = 4.0 - alpha, 1.0 - alpha
+        GM, GN = a_edges ** eM, a_edges ** eN
+        keep_small = self.collector == "smallest"
+        geo_m = np.array([math.log(m_edges[0]), 1.0 / math.log(m_edges[1] / m_edges[0])])
+        geo_a = np.array([math.log(a_edges[0]), 1.0 / math.log(a_edges[1] / a_edges[0])])
+        P_t, P_p = mf_t.size, mf_p.size
+        mb = self.molecular_bins
+        for c_idx in range(self.n_speed):
+            vc = v_imp[c_idx]
+            R_mat = shock_impedance_ratio(self.target_material, self.proj_material, vc) if self.law == "JTH96" else 1.0
+            mej = ejected_mass(self.target_material, mf_t[:, None], mf_p[None, :], vc, self.law, self.f_M, R=R_mat)
+            f_ej = np.clip(mej / mf_t[:, None], 0.0, 1.0)
+            a_hi = (0.0204 * f_ej) ** (1.0 / 3.0) * a_t[:, None]
+            m_rem = mf_t[:, None] - mej
+            _cross_accumulate(
+                P_t, P_p, mb, m_t, w_t, wid_t, w_p, K_ch, m_rem, mej, a_hi, self.a_frag_min,
+                m_edges, a_edges, GM, GN, eM, eN, mfac, keep_small, geo_m, geo_a, F, L, H, D,
+            )
+        _finish(F, H, D, GM, GN, eM, eN, mfac)
+        return F, L, H
+
+
+@njit(cache=True)
+def _cross_accumulate(P_t, P_p, mb, m_t, w_t, wid_t, w_p, K, m_rem, m_frag, a_hi, a_lo,
+                      m_edges, a_edges, GM, GN, eM, eN, mfac, keep_small, geo_m, geo_a, F, L, H, D):
+    """Target-only accumulation over full P_t x P_p rectangle (fp=1, fq=0, j=i, L_t only)."""
+    for p in range(P_t):
+        i, ia = p // 2, p % 2
+        if i < mb:
+            continue
+        wp = w_t[i, ia]
+        if wp <= 0.0:
+            continue
+        mp = m_t[i, ia]
+        lop = _node_lo(m_edges, wid_t, i, ia)
+        for q in range(P_p):
+            j, jb = q // 2, q % 2
+            wq = w_p[j, jb]
+            if wq <= 0.0:
+                continue
+            r = K[p, q] * wp * wq
+            if r <= 0.0:
+                continue
+            L[i] += r
+            mr = m_rem[p, q]
+            if mr > 0.0:
+                s_own = min(mr / mp, 1.0)
+                hw = _bounded_hw(0.5 * wid_t[i, ia] * s_own, mr, lop * s_own, (lop + wid_t[i, ia]) * s_own)
+                _deposit_segment(F, H, i, i, 1.0, 0.0, r, mr, hw, m_edges, keep_small, geo_m)
+            mf = m_frag[p, q]
+            if mf > 0.0:
+                _fragments(F, H, D, i, i, 1.0, 0.0, r, mf, a_lo, a_hi[p, q],
+                           m_edges, a_edges, GM, GN, eM, eN, mfac, keep_small, geo_a)

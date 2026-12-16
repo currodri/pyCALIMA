@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from .shattering import GRAPHITE, SILICATE, ShatterMaterial
+from .shattering import GRAPHITE, IRON, SILICATE, ShatterMaterial
 
 
 #: atomic masses [amu] of the growth elements: RTZ's (amr/constants.f90), except carbon at 12.011, the unit mass of
@@ -224,11 +224,12 @@ MATERIALS = {
                      sublimation="enstatite (sublimation_models.toml 'fiducial')"),
         growth=_ENSTATITE_GROWTH),
     "iron": _record(
-        "iron", "Fe", 7.87, "astrosilicate", SILICATE, "iron", "silicate",
-        "iron", proxies=("optics", "shatter", "charging"),
+        "iron", "Fe", 7.87, "astrosilicate", IRON, "iron", "silicate",
+        "iron", proxies=("optics", "charging"),
         sources=dict(rho="metallic Fe (7.87 g/cm^3, Nozawa+2006 Table 2)",
+                     shatter="Tielens+94 Table 1 & Jones, Tielens & Hollenbach 1996 Table 1 (c0=4.1 km/s, s=1.5, P1=5.5e10, v_shat=2.2 km/s)",
                      sputtering="iron, Nozawa+2006 Table 4 / Tielens+1994 (U0=4.31 eV, K=0.23; bulk)",
-                     charging="silicate fallback until dedicated metallic-Fe charging (Topic 3)",
+                     charging="silicate fallback until dedicated metallic-Fe charging",
                      sublimation="iron (sublimation_models.toml 'fiducial')"),
         growth=_IRON_GROWTH),
 }
