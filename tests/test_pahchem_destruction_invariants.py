@@ -225,3 +225,13 @@ def test_fission_barrier_is_the_disruption_laws():
 
     assert impact.FISSION_BARRIER is disruption.HOLM11_BARRIER
     assert not hasattr(impact, "COLD_CHARGE_PER_C")
+
+
+def test_fold_starts_at_c66():
+    """D-3 (the user's D5): folding into a cage is a bare-skeleton channel from N_C 66 (Zhen+14: planar C60H20+ does not
+    fold), none below; the other channels do not depend on N_C."""
+    p = Params()
+    names = lambda nc: [c[0] for c in P.bare_channels(type("M", (), {"nc": nc})(), p)]     # noqa: E731
+    assert P.BARE_FOLD_MIN_NC == 66
+    assert "fold" not in names(60) and "fold" not in names(65) and "fold" in names(66)
+    assert [n for n in names(66) if n != "fold"] == names(65)

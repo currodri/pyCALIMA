@@ -576,7 +576,7 @@ def test_c2h2_loss_and_proton_emission_open_where_their_physics_allows():
 
 def test_bare_skeletons_cool_as_calibrated_and_are_destroyed_only_where_stripped():
     """``bare_species``: without PAHdb modes, the parent's stripped(0) frequencies with the Einstein A times BARE_IR_LAW;
-    folding only from N_C 60. ``destruction_rates``: nothing from the bare skeleton where no molecule is bare (a large
+    folding only from N_C BARE_FOLD_MIN_NC (66). ``destruction_rates``: nothing from the bare skeleton where no molecule is bare (a large
     PAH in a mild field), C loss where a small one is stripped, more in a stronger field; the parts add up to the events,
     and the carbon lost to the channels' atoms."""
     from pycalima.pahchem.baseline import Params
@@ -588,7 +588,7 @@ def test_bare_skeletons_cool_as_calibrated_and_are_destroyed_only_where_stripped
     a, b = population.BARE_IR_LAW
     assert np.array_equal(sp.freqs_cm, st.freqs_cm) and np.allclose(sp.einstein_a, st.einstein_a * a * small.nc ** b)
     assert all(c[0] != "fold" for c in population.bare_channels(small, Params()))
-    assert any(c[0] == "fold" for c in population.bare_channels(population.extend_ladder(big), Params())) == (big.nc >= 60)
+    assert any(c[0] == "fold" for c in population.bare_channels(population.extend_ladder(big), Params())) == (big.nc >= population.BARE_FOLD_MIN_NC)
     pop = population.Population([small, big], WINDOWS)
     d = {g: pop.destruction_rates(Environment("pdr", g, 1e4, 1.0, 500.0, 40000)) for g in (1e3, 1e5)}
     p0 = {g: [float(c[0]) for c in pop._chain_distributions(Environment("pdr", g, 1e4, 1.0, 500.0, 40000))] for g in d}
