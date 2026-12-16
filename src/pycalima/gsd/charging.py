@@ -195,9 +195,27 @@ def _table_path(material, a, L0, L1, u_grid=None):
     return _cache_dir() / f"{material}_{a:.6e}_{key}_{physics_hash()}_v{rg.FORMAT_VERSION}.npz"
 
 
-def bin_table(material, a, L0=AGN_GROUP_L0, L1=AGN_GROUP_L1, cache=True, u_grid=None):
+#: tabulated arrays safe to store in float32 (P_tr stays float64 so 1 - P_tr remains accurate at 1e9 K)
+_FLOAT32_SAFE_KEYS = ("K", "H", "K_bg", "H_bg", "delta", "f_cool", "E_bar", "stick_n", "stick_e")
+#: hot-gas arrays indexed by (log10_Thot, U)
+_HOT_KEYS = ("delta", "P_tr", "f_cool", "E_bar", "stick_n", "stick_e")
+
+
+def _compact_table(tab, dtype):
+    """Return a shallow copy of ``tab`` with float32-safe arrays cast to ``dtype`` (P_tr stays float64)."""
+    if dtype is None or np.dtype(dtype) == np.dtype(np.float64):
+        return tab
+    out = dict(tab)
+    for k in _FLOAT32_SAFE_KEYS:
+        if k in out:
+            out[k] = np.asarray(out[k], dtype=dtype)
+    return out
+
+
+def bin_table(material, a, L0=AGN_GROUP_L0, L1=AGN_GROUP_L1, cache=True, u_grid=None, dtype=None):
     """rt_group_charging table of one radius, from the disk cache if present. ``u_grid``: its potentials, a dict
-    (n, u_min, u_max) of ``rt_group_charging.u_grid``; default ``U_GRID`` (``RAMSES_U_GRID``: RAMSES's)."""
+    (n, u_min, u_max) of ``rt_group_charging.u_grid``; default ``U_GRID`` (``RAMSES_U_GRID``: RAMSES's). ``dtype``:
+    optional float dtype (e.g. ``np.float32``) for the float32-safe kernels (``P_tr`` stays ``float64``)."""
     u = U_GRID if u_grid is None else u_grid
     path = _table_path(material, a, L0, L1, u)
     if cache and path.exists():
@@ -207,11 +225,11 @@ def bin_table(material, a, L0=AGN_GROUP_L0, L1=AGN_GROUP_L1, cache=True, u_grid=
             tab[k] = float(tab[k])
         tab["material"] = str(tab["material"])
         tab["label"] = str(tab["label"])
-        return tab
+        return _compact_table(tab, dtype)
     tab = rg.build_bin_table(material, a, L0, L1, U=rg.u_grid(n=u["n"], u_min=u["u_min"], u_max=u["u_max"]))
     if cache:
         np.savez(path, **{k: np.asarray(v) for k, v in tab.items()})
-    return tab
+    return _compact_table(tab, dtype)
 
 
 class ChargingModel:
@@ -223,9 +241,11 @@ class ChargingModel:
     0.11 charges in diffuse gas, against the full solve's 0.03). False: the full WDB06rt solve (root, width, a window grown
     to its tails), RAMSES's default without the GSD (NGSD=0; with NGSD=1 its default is LG5, as here)."""
 
-    def __init__(self, material, a_grid, groups=AGN_GROUPS, cache=True, lattice=True, u_grid=None):
+    def __init__(self, material, a_grid, groups=AGN_GROUPS, cache=True, lattice=True, u_grid=None,
+                 recomb_gate=False):
         self.material = material
         self.lattice = bool(lattice)
+        self.recomb_gate = bool(recomb_gate)
         self.wdb06_material = charging_material(material)
         self.a = np.asarray(a_grid, float)
         self.L0, self.L1 = (np.asarray(g, float) for g in groups)
@@ -252,24 +272,29 @@ class ChargingModel:
         for k, gt in enumerate(self.tables):
             zg = res[-1]["Zstar"] * self.a[k] / self.a[k - 1] if res else None
             r = gt.solve(photons.N, c_red, T, n_e, ions, G0_bg=G0_bg, recomb=None, Z_guess=zg,
-                         warm=self._warm[k], lattice=self.lattice)
+                         warm=self._warm[k], lattice=self.lattice, recomb_gate=self.recomb_gate)
             self._warm[k] = r
             res.append(r)
         return ChargeState(self, res, dict(T=float(T), n_e=float(n_e), ions=ions,
                                             G0_bg=float(G0_bg), N=np.array(photons.N, float),
-                                            c_red=float(c_red)))
+                                            c_red=float(c_red), recomb_gate=self.recomb_gate))
 
 
 #: the tabulated arrays that are per grain (photoemission and its heating): blended per unit area
 _PER_GRAIN_KEYS = ("K", "H", "K_bg", "H_bg")
 
 
-def blend_table(t_lo, t_hi, a):
+def blend_table(t_lo, t_hi, a, egy=None, T=None):
     """A bin table at radius a [cm] between the tables of two radii a_lo <= a <= a_hi on the same potential grid.
 
-    The tabulated arrays are taken linear in ln a on that grid:
+    The tabulated arrays are taken linear in ln a on that grid (always upcast to float64):
+
     - the photoemission kernels K, H, K_bg and H_bg, per unit area (they are per grain, so they scale with a^2);
     - the hot-gas factors and the group energies, as they are.
+
+    When ``egy`` (per-group mean photon energies [eV]) is given, only the two T_s columns bracketing each ``egy[g]``
+    are blended and collapsed into 2-D ``Kg`` and ``Hg`` arrays (OPT L0), avoiding allocating full 3-D ``K`` and ``H``.
+    When ``T`` [K] is given, only the two ``log10_Thot`` rows bracketing ``log10(T)`` are blended.
 
     The analytic parts are recomputed at a: W, Zmin, Zmax and the recombination thresholds. At a = a_lo the result
     is t_lo, up to round-off."""
@@ -281,15 +306,53 @@ def blend_table(t_lo, t_hi, a):
     keys = rg.TABULATED_KEYS + tuple(k for k in rg.KEV_KEYS if k in t_lo)
     a0, a1, a = float(t_lo["a"]), float(t_hi["a"]), float(a)
     w = 0.0 if a1 == a0 else math.log(a / a0) / math.log(a1 / a0)
+    c0, c1 = (1.0 - w) * (a * a) / (a0 * a0), w * (a * a) / (a1 * a1)
     out = {k: v for k, v in t_lo.items() if k not in keys}
-    for k in keys:
-        lo, hi = np.asarray(t_lo[k], float), np.asarray(t_hi[k], float)
-        if k in _PER_GRAIN_KEYS:
-            out[k] = a * a * ((1.0 - w) * lo / (a0 * a0) + w * hi / (a1 * a1))
-        else:
-            out[k] = (1.0 - w) * lo + w * hi
-    material, U = t_lo["material"], np.asarray(t_lo["U"], float)
-    W, Zmin, Zmax = rg._charge_bounds(material, a, U, np.asarray(t_lo["L1"], float))
+    egy_arr = (1.0 - w) * np.asarray(t_lo["egy"], dtype=np.float64) + w * np.asarray(t_hi["egy"], dtype=np.float64)
+    out["egy"] = egy_arr
+    if egy is not None:
+        egy_in = np.asarray(egy, dtype=np.float64)
+        nG = egy_arr.shape[0]
+        nU = int(np.asarray(t_lo["U"]).size)
+        Kg = np.empty((nG, nU), dtype=np.float64)
+        Hg = np.empty((nG, nU), dtype=np.float64)
+        K_lo, K_hi = t_lo["K"], t_hi["K"]
+        H_lo, H_hi = t_lo["H"], t_hi["H"]
+        for g in range(nG):
+            e = egy_arr[g]
+            eg = min(max(float(egy_in[g]), e[0]), e[-1])
+            j = int(np.clip(np.searchsorted(e, eg) - 1, 0, e.size - 2))
+            wj = 0.0 if e[j + 1] == e[j] else (eg - e[j]) / (e[j + 1] - e[j])
+            k0 = c0 * np.asarray(K_lo[g, j], dtype=np.float64) + c1 * np.asarray(K_hi[g, j], dtype=np.float64)
+            k1 = c0 * np.asarray(K_lo[g, j + 1], dtype=np.float64) + c1 * np.asarray(K_hi[g, j + 1], dtype=np.float64)
+            h0 = c0 * np.asarray(H_lo[g, j], dtype=np.float64) + c1 * np.asarray(H_hi[g, j], dtype=np.float64)
+            h1 = c0 * np.asarray(H_lo[g, j + 1], dtype=np.float64) + c1 * np.asarray(H_hi[g, j + 1], dtype=np.float64)
+            Kg[g] = (1.0 - wj) * k0 + wj * k1
+            Hg[g] = (1.0 - wj) * h0 + wj * h1
+        out["Kg"] = Kg
+        out["Hg"] = Hg
+        out["egy_collapsed"] = egy_in.copy()
+    else:
+        for k in ("K", "H"):
+            out[k] = c0 * np.asarray(t_lo[k], dtype=np.float64) + c1 * np.asarray(t_hi[k], dtype=np.float64)
+    for k in ("K_bg", "H_bg"):
+        out[k] = c0 * np.asarray(t_lo[k], dtype=np.float64) + c1 * np.asarray(t_hi[k], dtype=np.float64)
+    hot_slice = None
+    if T is not None:
+        lt = np.asarray(t_lo["log10_Thot"], dtype=np.float64)
+        y = min(max(math.log10(float(T)), float(lt[0])), float(lt[-1]))
+        dl = (float(lt[-1]) - float(lt[0])) / (lt.size - 1)
+        kT = min(max(int((y - float(lt[0])) / dl), 0), lt.size - 2)
+        hot_slice = slice(kT, kT + 2)
+        out["log10_Thot"] = lt[hot_slice].copy()
+    for k in _HOT_KEYS:
+        if k not in t_lo:
+            continue
+        lo = np.asarray(t_lo[k][hot_slice] if hot_slice is not None else t_lo[k], dtype=np.float64)
+        hi = np.asarray(t_hi[k][hot_slice] if hot_slice is not None else t_hi[k], dtype=np.float64)
+        out[k] = (1.0 - w) * lo + w * hi
+    material, U = t_lo["material"], np.asarray(t_lo["U"], dtype=np.float64)
+    W, Zmin, Zmax = rg._charge_bounds(material, a, U, np.asarray(t_lo["L1"], dtype=np.float64))
     out.update(a=a, W=float(W), Zmin=Zmin, Zmax=Zmax,
                recomb_Zth=rg.recombination_thresholds(material, a, W, Zmin, Zmax))
     return out
@@ -336,14 +399,44 @@ def effective_ions(ions):
     The capture current of a z = 1 ion differs between species only by its thermal speed (the sticking is 1 and the
     Coulomb factor J~(Z, 1, tau) depends on T alone), so the charge balance sees the z = 1 ions only through n_eff:
     exact up to round-off (CALIMA_GSD_dev studies/charging_nort_20261130, follow-up 2). Ions of other charges are
-    kept as they are. ``ions``: [(n [cm^-3], z, m [g])]; returns [(n_eff, 1, M_H)] and the ions with z != 1, in
-    order. The grain-assisted recombination is per ion species (``RECOMB_IONS``) and does not use this list."""
-    ions = [(float(n), float(z), float(m)) for n, z, m in ions]
+    kept as they are. ``ions``: [(n [cm^-3], z, m [g])] (or 4-tuples with species/Zth, ignored here); returns
+    [(n_eff, 1, M_H)] and the ions with z != 1, in order. The grain-assisted recombination is per ion species
+    (``RECOMB_IONS``) and does not use this list."""
+    parsed = [(float(item[0]), float(item[1]), float(item[2])) for item in ions]
     n_eff = 0.0
-    for n, z, m in ions:
+    for n, z, m in parsed:
         if z == 1.0:
             n_eff += n * math.sqrt(M_H / m)
-    return [(n_eff, 1.0, M_H)] + [(n, z, m) for n, z, m in ions if z != 1.0]
+    return [(n_eff, 1.0, M_H)] + [(n, z, m) for n, z, m in parsed if z != 1.0]
+
+
+#: ionisation-potential channel grouping for CODE A3 (recomb_gate=True)
+_RECOMB_SPECIES = frozenset(name for name, _, _ in rg.RECOMB_IONS)
+
+
+def effective_ions_split(ions):
+    """IP-aware reduction of ``ions`` for ``recomb_gate=True`` (CODE A3).
+
+    Accepts 3-tuples ``(n, z, m)`` (treated as high-IP ungated / ``"H"``) or 4-tuples ``(n, z, m, tag)`` where
+    ``tag`` is a ``rt_group_charging.RECOMB_IONS`` species name (e.g. ``"H"``, ``"He"``, ``"C"``, ``"Mg"``, ``"Si"``,
+    ``"Fe"``) or a numeric threshold charge ``Z_th``. Singly charged ions sharing the same tag are summed into one
+    effective H+ channel ``(n_eff, 1.0, M_H, tag)``; higher-charge ions are kept as given."""
+    buckets = {}
+    order = []
+    rest = []
+    for item in ions:
+        n, z, m = float(item[0]), float(item[1]), float(item[2])
+        tag = item[3] if len(item) >= 4 else None
+        if z == 1.0:
+            key = tag
+            if key not in buckets:
+                buckets[key] = 0.0
+                order.append(key)
+            buckets[key] += n * math.sqrt(M_H / m)
+        else:
+            rest.append((n, z, m) if tag is None else (n, z, m, tag))
+    out = [(buckets[k], 1.0, M_H) if k is None else (buckets[k], 1.0, M_H, k) for k in order]
+    return out + rest
 
 
 #: the photodesorption band's lower edge [eV]: RAMSES's G0_total, the local field of the ice coverage, sums the groups
@@ -409,7 +502,8 @@ class AreaNodeCharging:
     rate of some ion (``rt_group_charging.solve_cell``'s gate, the bins weighted by w)."""
 
     def __init__(self, material, grid, radii_per_bin=3, groups=AGN_GROUPS, cache=True, lattice=True, method=None,
-                 gap_bins=(), gap_nodes=ACX_GAP_NODES, u_grid=None, wide="gh3"):
+                 gap_bins=(), gap_nodes=ACX_GAP_NODES, u_grid=None, wide="gh3", dtype=np.float32,
+                 shared_pool=None, recomb_gate=False):
         counts = np.broadcast_to(np.asarray(radii_per_bin, int), (grid.n_bins,))
         if np.any(counts < 2):
             raise ValueError("radii_per_bin must be at least 2 (the bin's edges)")
@@ -419,18 +513,54 @@ class AreaNodeCharging:
         self.wdb06_material = charging_material(material)
         self.lattice = bool(lattice)
         self.wide = wide
+        self.dtype = None if dtype is None else np.dtype(dtype)
+        self.recomb_gate = bool(recomb_gate)
         self.L0, self.L1 = (np.asarray(g, float) for g in groups)
         a_e = grid.a_edges
         self.node_radii = [np.geomspace(a_e[i], a_e[i + 1], int(counts[i])) for i in range(grid.n_bins)]
         self.u_grid = U_GRID if u_grid is None else dict(u_grid)
-        self.node_tables = [[bin_table(self.wdb06_material, float(r), self.L0, self.L1, cache, self.u_grid)
-                             for r in radii] for radii in self.node_radii]
+        pool = {} if shared_pool is None else shared_pool
+        self._pool = pool
+        u_key = (int(self.u_grid["n"]), float(self.u_grid["u_min"]), float(self.u_grid["u_max"]))
+        g_key = (tuple(self.L0.tolist()), tuple(self.L1.tolist()), u_key, str(self.dtype))
+
+        def _get_pooled(mat, r_val):
+            rk = (mat, f"{float(r_val):.12e}", g_key)
+            if rk not in pool:
+                pool[rk] = bin_table(mat, float(r_val), self.L0, self.L1, cache, self.u_grid, dtype=self.dtype)
+            return pool[rk]
+
+        self.node_tables = [[_get_pooled(self.wdb06_material, r) for r in radii] for radii in self.node_radii]
+        self.unique_radii = np.unique(np.concatenate(self.node_radii))
         from pycalima.models.dust_charge import wdb06_yields as wy
 
         self.gap_bins = np.asarray(gap_bins, int)
         self.gap_nodes = np.asarray(gap_nodes, float)
-        self.gap_tables = {int(i): [[bin_table(wy.acx_label(e), float(r), self.L0, self.L1, cache, self.u_grid)
+        self.gap_tables = {int(i): [[_get_pooled(wy.acx_label(e), r)
                                      for r in self.node_radii[i]] for e in self.gap_nodes] for i in self.gap_bins}
+
+    def table_bytes(self) -> int:
+        """Total byte size of the unique tabulated arrays held in memory by this instance."""
+        seen = set()
+        total = 0
+
+        def _acc(tab):
+            nonlocal total
+            if id(tab) in seen:
+                return
+            seen.add(id(tab))
+            for v in tab.values():
+                if isinstance(v, np.ndarray):
+                    total += v.nbytes
+
+        for row in self.node_tables:
+            for tab in row:
+                _acc(tab)
+        for rows in self.gap_tables.values():
+            for row in rows:
+                for tab in row:
+                    _acc(tab)
+        return total
 
     @functools.cached_property
     def photo_threshold(self) -> float:
@@ -444,20 +574,22 @@ class AreaNodeCharging:
               for i in self.gap_bins for g, t in zip(self.gap_nodes, self.gap_tables[int(i)], strict=True)]
         return min(e)
 
-    def table_at(self, i, a, gap=None):
+    def table_at(self, i, a, gap=None, egy=None, T=None):
         """Bin i's table at radius a, which must lie inside the bin; for a covalent bin with ``gap`` [eV], at that
-        band gap."""
+        band gap. Optional ``egy`` and ``T`` restrict blending to the bracketing energy and temperature slices
+        (OPT L0)."""
         r = self.node_radii[i]
         j = int(np.clip(np.searchsorted(r, a, side="right") - 1, 0, r.size - 2))
         if gap is None or int(i) not in self.gap_tables:
-            return blend_table(self.node_tables[i][j], self.node_tables[i][j + 1], a)
+            return blend_table(self.node_tables[i][j], self.node_tables[i][j + 1], a, egy=egy, T=T)
         from pycalima.models.dust_charge import wdb06_yields as wy
         from pycalima.models.dust_radiation import jones2012_optics as jo
 
         g = self.gap_nodes
         e = float(np.clip(gap, g[0], g[-1]))
         k = int(np.clip(np.searchsorted(g, e, side="right") - 1, 0, g.size - 2))
-        lo, hi = (blend_table(self.gap_tables[int(i)][q][j], self.gap_tables[int(i)][q][j + 1], a) for q in (k, k + 1))
+        lo, hi = (blend_table(self.gap_tables[int(i)][q][j], self.gap_tables[int(i)][q][j + 1], a, egy=egy, T=T)
+                  for q in (k, k + 1))
         x0, x1, x = (float(jo.h_per_carbon(a, v)) for v in (g[k], g[k + 1], e))
         w = 0.0 if x1 == x0 else (x - x0) / (x1 - x0)
         return rg.interpolate_bin_tables(lo, hi, w, wy.acx_label(e))
@@ -478,20 +610,21 @@ class AreaNodeCharging:
 
         a_star, w = area_node(self.grid, N, M, self.method)
         gap_of = {} if gaps is None else dict(zip(self.gap_bins.tolist(), np.asarray(gaps, float), strict=True))
-        tables = [rg.GroupChargingTable(self.table_at(i, a, gap_of.get(i)), egy=photons.egy)
+        tables = [rg.GroupChargingTable(self.table_at(i, a, gap_of.get(i), egy=photons.egy, T=T), egy=photons.egy)
                   for i, a in enumerate(a_star)]
         if recomb not in (None, "cell"):
             raise ValueError("recomb must be None or 'cell'")
-        ions = effective_ions([(n_e, 1.0, M_H)] if ions is None else ions)
+        raw_ions = [(n_e, 1.0, M_H)] if ions is None else ions
+        ions = effective_ions_split(raw_ions) if self.recomb_gate else effective_ions(raw_ions)
         res = [gt.solve(photons.N, c_red, T, n_e, ions, G0_bg=G0_bg, recomb=None if recomb is None else "gauss",
-                        lattice=self.lattice) for gt in tables]
+                        lattice=self.lattice, recomb_gate=self.recomb_gate) for gt in tables]
         if self.wide == "gh3":
             for gt, r in zip(tables, res):
                 wide_gh3(gt, r)
         if recomb == "cell":
             _refine_important(tables, res, w)
         env = dict(T=float(T), n_e=float(n_e), ions=ions, G0_bg=float(G0_bg), N=np.array(photons.N, float),
-                   c_red=float(c_red))
+                   c_red=float(c_red), recomb_gate=self.recomb_gate)
         return ChargeState(SimpleNamespace(a=a_star, tables=tables, lattice=self.lattice), res, env), w
 
     def solve_radii(self, i, radii, photons: PhotonGroups, T, n_e, ions: Sequence | None = None, G0_bg=0.0,
@@ -505,12 +638,15 @@ class AreaNodeCharging:
         from types import SimpleNamespace
 
         radii = np.asarray(radii, float)
-        tables = [rg.GroupChargingTable(self.table_at(i, float(a), gap), egy=photons.egy) for a in radii]
-        ions = effective_ions([(n_e, 1.0, M_H)] if ions is None else ions)
-        res = [gt.solve(photons.N, c_red, T, n_e, ions, G0_bg=G0_bg, recomb=None, lattice=self.lattice)
+        tables = [rg.GroupChargingTable(self.table_at(i, float(a), gap, egy=photons.egy, T=T), egy=photons.egy)
+                  for a in radii]
+        raw_ions = [(n_e, 1.0, M_H)] if ions is None else ions
+        ions = effective_ions_split(raw_ions) if self.recomb_gate else effective_ions(raw_ions)
+        res = [gt.solve(photons.N, c_red, T, n_e, ions, G0_bg=G0_bg, recomb=None, lattice=self.lattice,
+                        recomb_gate=self.recomb_gate)
                for gt in tables]
         env = dict(T=float(T), n_e=float(n_e), ions=ions, G0_bg=float(G0_bg), N=np.array(photons.N, float),
-                   c_red=float(c_red))
+                   c_red=float(c_red), recomb_gate=self.recomb_gate)
         return ChargeState(SimpleNamespace(a=radii, tables=tables, lattice=self.lattice), res, env)
 
 
@@ -608,6 +744,7 @@ class ChargeState:
         self.alpha = None if not al or any(x is None for x in al) else np.array(al, float)
         self.z_top = None                     # the charge cap of ``capped`` (None: the solve's P(Z))
         self._capped = frozenset()
+        self._dist_cache = {}                 # cached (Z, P) per (k, model) for repeated ion_focusing calls
 
     @property
     def Lambda(self):
@@ -685,7 +822,8 @@ class ChargeState:
     def _set(self, k):
         """Restore this state's cell in table k (a later solve overwrites it)."""
         e = self.env
-        self.model.tables[k]._set_cell(e["N"], e["c_red"], e["T"], e["n_e"], e["ions"], e["G0_bg"])
+        self.model.tables[k]._set_cell(e["N"], e["c_red"], e["T"], e["n_e"], e["ions"], e["G0_bg"],
+                                       recomb_gate=bool(e.get("recomb_gate", False)))
 
     def ion_focusing(self, z_ion=1.0, model=False, cap=None):
         """Coulomb factor of ion capture, <J~(Z, z_ion)> over the exact P(Z) (``model``: the solve's own model of it,
@@ -696,8 +834,26 @@ class ChargeState:
 
         T = self.env["T"]
         out = np.empty(self.a.size)
+        use_model = bool(model)
         for k in range(self.a.size):
-            Z, P = self.model_distribution(k) if model else self.exact_distribution(k)
+            # OPT L11 fast skip: if the distribution is guaranteed wider than cap, jump straight to WD99 Gaussian
+            if cap is not None and k not in self._capped and self.results:
+                r = self.results[k]
+                if not r["discrete"]:
+                    t = self.model.tables[k].t
+                    lo_est = max(float(t["Zmin"]), r["Zstar"] - 6.5 * r["Zsigma"])
+                    hi_est = min(float(t["Zmax"]), r["Zstar"] + 6.5 * r["Zsigma"])
+                    if hi_est - lo_est > cap:
+                        j = int(round(z_ion))
+                        out[k] = coulomb_factors(float(self.Zmean[k]), float(self.Zsigma[k]), float(T),
+                                                 float(self.a[k]), j)[1 + j]
+                        continue
+            ckey = (k, use_model)
+            dist = self._dist_cache.get(ckey)
+            if dist is None:
+                dist = self.model_distribution(k) if use_model else self.exact_distribution(k)
+                self._dist_cache[ckey] = dist
+            Z, P = dist
             if cap is not None and Z[-1] - Z[0] + 1 > cap:
                 # this state's <Z>, sigma: the solve's, or the capped ones (``capped``), as RAMSES's Z_dust, Z_sigma
                 j = int(round(z_ion))
@@ -866,8 +1022,15 @@ class ChargeState:
         alpha = None if out.alpha is None else out.alpha.copy()
         capped = set()
         for k in range(self.a.size):
-            Ze, Pe = self._solve_distribution(k)
             zt = float(out.z_top[k])
+            r, gt = self.results[k], self.model.tables[k]
+            if r["discrete"] and not self.model.lattice:
+                hi_bound = float(r["nodes"][-1]) if len(r["nodes"]) else -np.inf
+            else:
+                hi_bound = min(float(gt.t["Zmax"]), math.ceil(r["Zstar"] + 8.0 * r["Zsigma"] + 10.0))
+            if hi_bound <= zt:
+                continue
+            Ze, Pe = self._solve_distribution(k)
             if Ze.size == 0 or Ze[-1] <= zt:
                 continue
             capped.add(k)

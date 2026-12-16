@@ -42,6 +42,9 @@ from pycalima.models.dust_charge import charging_isrf_tables as cit
 from pycalima.models.dust_charge import rt_group_charging as rg
 
 FORMAT_VERSION = 1
+FORMAT_VERSION_NAMED = 2
+_LEGACY_MATERIAL_CODE = {"graphite": 1, "silicate": 2}
+_LEGACY_CODE_MATERIAL = {v: k for k, v in _LEGACY_MATERIAL_CODE.items()}
 RADII = 1e-7 * 10.0 ** (np.arange(13) / 4.0)          # [cm]
 LT = cit.LT[::2]                                       # log10 T [K]: 81 nodes, 1 to 9
 LX = cit.LX[::2]                                       # log10 (n_e/G0) [cm^-3]: 81 nodes, -8 to 8
@@ -86,22 +89,30 @@ class AreaNodeISRF:
     """The compact table of one material (module doc). ``q`` (nR, nQ, nT, nX): the y = 1 planes per radius; ``qb``
     (nR, nY - 1, nQ, iT, nX - jX): the block's planes at ``y_nodes[1:]``."""
 
-    def __init__(self, material, q, qb, radii=RADII, lT=LT, lX=LX, y_nodes=Y_NODES):
+    def __init__(self, material, q, qb, radii=RADII, lT=LT, lX=LX, y_nodes=Y_NODES, dtype=np.float32):
         self.material = str(material)
         self.radii, self.lT, self.lX = (np.asarray(v, float) for v in (radii, lT, lX))
         self.y_nodes = np.asarray(y_nodes, float)
-        self.q, self.qb = np.asarray(q, float), np.asarray(qb, float)
+        store_dtype = float if dtype is None else np.dtype(dtype)
+        self.dtype = np.dtype(store_dtype)
+        self.q = np.asarray(q, dtype=store_dtype)
+        self.qb = np.asarray(qb, dtype=store_dtype)
         self.iT, self.jX = _block_index(self.lT, self.lX)
         self.nq = self.q.shape[1]
         if self.qb.shape != (self.radii.size, self.y_nodes.size - 1, self.nq, self.iT, self.lX.size - self.jX):
             raise ValueError("the block planes do not match the grid")
+
+    def table_bytes(self) -> int:
+        """Total bytes held by the tabulated planes ``q`` and ``qb``."""
+        return int(self.q.nbytes + self.qb.nbytes)
 
     @property
     def has_alpha(self):
         return self.nq == len(cit.QUANTITIES)
 
     @classmethod
-    def build(cls, material, alpha=True, workers=1, cache=True, radii=RADII, lT=LT, lX=LX, y_nodes=Y_NODES):
+    def build(cls, material, alpha=True, workers=1, cache=True, radii=RADII, lT=LT, lX=LX, y_nodes=Y_NODES,
+              dtype=np.float32):
         """Every radius's planes (``build_radius``), from the disk cache where present."""
         from .charging import _cache_dir, physics_hash
 
@@ -118,19 +129,20 @@ class AreaNodeISRF:
             if cache:
                 np.savez(path, q=q, qb=qb)
             out.append((q, qb))
-        return cls(material, np.stack([o[0] for o in out]), np.stack([o[1] for o in out]), radii, lT, lX, y_nodes)
+        return cls(material, np.stack([o[0] for o in out]), np.stack([o[1] for o in out]), radii, lT, lX, y_nodes,
+                   dtype=dtype)
 
     # ------------------------------------------------------------------ the lookup
     def _corner(self, k, i, j, ly):
         """The planes of radius k at node (i, j) for log10 y = ly (step 1 of the module doc)."""
-        v = self.q[k, :, i, j]
+        v = np.asarray(self.q[k, :, i, j], dtype=np.float64)
         if i >= self.iT or j < self.jX:
             return v
         ys = np.log10(self.y_nodes)
         ly = min(max(ly, ys[-1]), ys[0])
         m = 0 if ly >= ys[1] else 1
-        lo = v if m == 0 else self.qb[k, 0, :, i, j - self.jX]
-        hi = self.qb[k, m, :, i, j - self.jX]
+        lo = v if m == 0 else np.asarray(self.qb[k, 0, :, i, j - self.jX], dtype=np.float64)
+        hi = np.asarray(self.qb[k, m, :, i, j - self.jX], dtype=np.float64)
         w = (ly - ys[m]) / (ys[m + 1] - ys[m])
         out = (1.0 - w) * lo + w * hi
         if lo[3] > 0.0 and hi[3] > 0.0:
@@ -177,35 +189,44 @@ class AreaNodeISRF:
     #   of nX - jX (x nodes jX+1..nX)
     def write(self, path, label=""):
         path = Path(path)
-        mat = {"graphite": 1, "silicate": 2}[self.material]
+        if self.material in _LEGACY_MATERIAL_CODE:
+            ver, mat_tok = FORMAT_VERSION, str(_LEGACY_MATERIAL_CODE[self.material])
+        else:
+            ver, mat_tok = FORMAT_VERSION_NAMED, self.material
         names = cit.QUANTITIES[:self.nq]
         with open(path, "w") as f:
-            f.write(f"# pyCALIMA gsd.isrf_table: the area-node charge without local RT photons, format {FORMAT_VERSION}"
+            f.write(f"# pyCALIMA gsd.isrf_table: the area-node charge without local RT photons, format {ver}"
                     f"; {self.material}{(' ' + label) if label else ''}\n")
             f.write("# the Mathis ISRF at G0 = 1 Habing; x = n_e/G0 [cm^-3]; the ions one H+ at y n_e "
                     "(y = n_eff/n_e, gsd.charging.effective_ions); every node on the exact P(Z)\n")
             f.write("# planes: " + " ".join(names) + "; Gamma = G0 exp(lnGamma1), Lambda = n_e sqrt(T) lambda1\n")
             f.write(f"# the y block: log10 T <= {BLOCK[0]:g}, log10 x >= {BLOCK[1]:g}\n")
-            f.write(f"{FORMAT_VERSION} {mat} {self.radii.size} {self.lT.size} {self.lX.size} {self.y_nodes.size} "
+            f.write(f"{ver} {mat_tok} {self.radii.size} {self.lT.size} {self.lX.size} {self.y_nodes.size} "
                     f"{self.nq} {self.iT} {self.jX}\n")
             for v in (self.radii, self.lT, self.lX, self.y_nodes):
                 f.write(" ".join(f"{x:.15e}" for x in v) + "\n")
             for k in range(self.radii.size):
                 for p in range(self.nq):
                     for row in self.q[k, p]:
-                        f.write(" ".join(f"{x:.15e}" for x in row) + "\n")
+                        f.write(" ".join(f"{float(x):.15e}" for x in row) + "\n")
                 for m in range(self.y_nodes.size - 1):
                     for p in range(self.nq):
                         for row in self.qb[k, m, p]:
-                            f.write(" ".join(f"{x:.15e}" for x in row) + "\n")
+                            f.write(" ".join(f"{float(x):.15e}" for x in row) + "\n")
         return path
 
     @classmethod
-    def read(cls, path):
+    def read(cls, path, dtype=np.float32):
         lines = [l for l in Path(path).read_text().splitlines() if l.strip() and not l.startswith("#")]
-        ver, mat, nR, nT, nX, nY, nQ, iT, jX = (int(v) for v in lines[0].split())
-        if ver != FORMAT_VERSION:
-            raise ValueError(f"{path}: format {ver}, expected {FORMAT_VERSION}")
+        head = lines[0].split()
+        ver = int(head[0])
+        if ver == FORMAT_VERSION:
+            mat = _LEGACY_CODE_MATERIAL[int(head[1])]
+        elif ver == FORMAT_VERSION_NAMED:
+            mat = str(head[1])
+        else:
+            raise ValueError(f"{path}: format {ver}, expected {FORMAT_VERSION} or {FORMAT_VERSION_NAMED}")
+        nR, nT, nX, nY, nQ, iT, jX = (int(v) for v in head[2:9])
         radii, lT, lX, y = (np.array(lines[1 + n].split(), float) for n in range(4))
         nb = nX - jX
         q = np.zeros((nR, nQ, nT, nX))
@@ -217,7 +238,7 @@ class AreaNodeISRF:
             for m in range(nY - 1):
                 qb[k, m] = np.array([l.split() for l in lines[r:r + nQ * iT]], float).reshape(nQ, iT, nb)
                 r += nQ * iT
-        return cls({1: "graphite", 2: "silicate"}[mat], q, qb, radii, lT, lX, y)
+        return cls(mat, q, qb, radii, lT, lX, y, dtype=dtype)
 
 
 def main(argv=None):

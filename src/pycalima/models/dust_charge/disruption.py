@@ -51,6 +51,11 @@ AMU = 1.66053906660e-24            # g
 M_C = 12.011 * AMU                 # g: a carbon atom
 #: g: the mean atom of the silicate formula unit MgFeSiO4 (172.24 amu over 7 atoms)
 M_SILICATE_ATOM = 172.24 / 7.0 * AMU
+#: g: mean atom masses of Mg-rich silicates and metallic iron
+M_FORSTERITE_ATOM = 140.69 / 7.0 * AMU     # Mg2SiO4 (7 atoms)
+M_ENSTATITE_ATOM = 100.39 / 5.0 * AMU      # MgSiO3 (5 atoms)
+M_MG_SILICATE_ATOM = 542.26 / 27.0 * AMU   # Mg6Si5O16 (27 atoms)
+M_IRON_ATOM = 55.845 * AMU                 # Fe
 #: g cm^-3: pahchem's (WD01's) PAH radius convention, a = 10 A (N_C / 468)^1/3
 RHO_PAH = 2.24
 #: (a, b) [eV] of Holm et al. 2011's proton-emission barrier B = a - b q / N_C^1/2 (pahchem ``impact.FISSION_BARRIER``)
@@ -206,6 +211,9 @@ PAH = CARBON
 #: silicate: TIK20's S_inf = 1e10, a pristine-fibre ideal strength, no molecular terms (no cluster data), the
 #: particle's own radius for the field term
 SILICATE = DisruptionLaw(S_id=1.3e11, c_em=0.0, q_th=0.0, rho_em=None, m_atom=M_SILICATE_ATOM)
+#: metallic iron: bulk tensile strength S_inf = 1e10 erg cm^-3 (1 GPa), pristine iron-whisker ideal strength
+#: S_id = 1.5e11 erg cm^-3 (15 GPa; Brenner 1956), macroscopic field-emission limit E_inf = 3e8 V/cm, m_atom = 55.845 amu
+IRON = DisruptionLaw(S_inf=1e10, S_id=1.5e11, c_em=0.0, q_th=0.0, rho_em=None, m_atom=M_IRON_ATOM)
 #: the PAH rule before the law (pahchem 2026-11-04 to 2026-12-09)
 HOLM11 = DisruptionLaw(rule="holm11")
 
@@ -215,9 +223,24 @@ RANGES = {
                "c_em": (C_C60, C_HOLM11), "nu_em": (1.0, 2.0)},
     "silicate": {"S_inf": (1e9, 1e11), "S_id": (8e10, 3e11), "a_S": (1e-7, 1.1e-6), "E_inf": (2e8, 6e8),
                  "c_em": (0.0, C_C60), "nu_em": (1.0, 2.0)},
+    "iron": {"S_inf": (3e9, 3e10), "S_id": (1e11, 2e11), "a_S": (1e-7, 1.1e-6), "E_inf": (2e8, 6e8),
+             "c_em": (0.0, 0.0), "nu_em": (1.0, 2.0)},
 }
 
-_SILICATES = ("silicate", "astrosil", "olivine", "pyroxene")
+_CARBON_NAMES = frozenset({
+    "carbon", "graphite", "graphite_t94", "amorphous_carbon", "themis_ac", "ac", "a-c", "cm20", "pah", "diamond",
+})
+_CARBON_PREFIXES = ("acx", "ach", "graphite", "carbon", "amorphous_carbon", "pah")
+_SILICATE_NAMES = frozenset({
+    "silicate", "astrosil", "olivine", "pyroxene", "mg_silicate", "forsterite", "enstatite",
+})
+_SILICATE_PREFIXES = ("silicate", "astrosil", "olivine", "pyroxene", "mg_silicate", "forsterite", "enstatite")
+_IRON_NAMES = frozenset({"iron", "fe", "metallic_iron"})
+_SILICATE_M_ATOM = {
+    "mg_silicate": M_MG_SILICATE_ATOM,
+    "forsterite": M_FORSTERITE_ATOM,
+    "enstatite": M_ENSTATITE_ATOM,
+}
 
 
 def continuum(S_max=1e10, E_ife=3e8):
@@ -228,13 +251,28 @@ def continuum(S_max=1e10, E_ife=3e8):
 
 
 def family(material):
-    """'silicate' or 'carbon' for a material name of the charging tables."""
-    return "silicate" if str(material).lower().startswith(_SILICATES) else "carbon"
+    """'silicate', 'iron' or 'carbon' for a known grain material name; raises ``ValueError`` for unknown names."""
+    key = str(material).strip().lower()
+    if key in _SILICATE_NAMES or key.startswith(_SILICATE_PREFIXES):
+        return "silicate"
+    if key in _IRON_NAMES:
+        return "iron"
+    if key in _CARBON_NAMES or key.startswith(_CARBON_PREFIXES):
+        return "carbon"
+    raise ValueError(f"unknown disruption material {material!r}; expected a carbon, silicate, or iron material")
 
 
 def for_material(material, **changes):
-    """The default law of ``material`` ('graphite', 'ac', 'acx', 'ach', 'silicate', ...), with ``changes``."""
-    base = SILICATE if family(material) == "silicate" else CARBON
+    """The default law of ``material`` ('graphite', 'themis_ac', 'ac', 'acx*', 'silicate', 'mg_silicate',
+    'forsterite', 'enstatite', 'iron', ...), with optional ``changes``."""
+    key = str(material).strip().lower()
+    fam = family(key)
+    if fam == "silicate":
+        base = replace(SILICATE, m_atom=_SILICATE_M_ATOM[key]) if key in _SILICATE_M_ATOM else SILICATE
+    elif fam == "iron":
+        base = IRON
+    else:
+        base = CARBON
     return replace(base, **changes) if changes else base
 
 

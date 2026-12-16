@@ -106,3 +106,64 @@ def test_the_emission_erosion_speed():
 def test_materials_take_their_family():
     assert D.for_material("silicate") is D.SILICATE and D.for_material("ac") is D.CARBON
     assert D.for_material("graphite", S_inf=1e9).S_inf == 1e9
+
+
+
+def test_multi_material_registry_and_unknown_raises():
+    """Mg-silicates, forsterite, enstatite and iron resolve to their true family and m_atom; unknown raises."""
+    assert D.family("mg_silicate") == "silicate"
+    assert D.family("forsterite") == "silicate"
+    assert D.family("enstatite") == "silicate"
+    assert D.family("iron") == "iron"
+    assert D.family("themis_ac") == "carbon"
+    assert D.for_material("mg_silicate").m_atom == pytest.approx(D.M_MG_SILICATE_ATOM)
+    assert D.for_material("forsterite").m_atom == pytest.approx(D.M_FORSTERITE_ATOM)
+    assert D.for_material("enstatite").m_atom == pytest.approx(D.M_ENSTATITE_ATOM)
+    assert D.for_material("iron") == D.IRON
+    assert D.for_material("iron").m_atom == pytest.approx(D.M_IRON_ATOM)
+    with pytest.raises(ValueError, match="unknown disruption material"):
+        D.for_material("unobtainium")
+
+
+@pytest.mark.parametrize("material,rho", [
+    ("themis_ac", 1.6),
+    ("graphite", 2.24),
+    ("mg_silicate", 3.23),
+    ("silicate", 3.3),
+    ("iron", 7.87),
+])
+def test_d10_monotone_and_continuous_across_arbitrary_densities(material, rho):
+    """CODE D10: Z_top(a) is non-decreasing and finite from 0.3 nm to 10 um for every material and density."""
+    law = D.for_material(material)
+    a = np.geomspace(3e-8, 1e-3, 1000)
+    z, ch = law.top(a, D.atoms(a, rho, law.m_atom))
+    assert np.all(np.diff(z) >= 0)
+    assert np.all(z >= 0)
+
+
+def test_literature_benchmarks_ds79_wdb06_tik20_holm11_c60():
+    """Verify DisruptionLaw against published benchmarks:
+    - DS79 / WD00 / WDB06 Eq. 30 / TIK20 Eq. 5: Z_f = a^2 (4 pi S)^1/2 / e at S = 1e10 erg cm^-3
+      (7.4e4 at a = 0.1 um, 7.4e2 at a = 10 nm);
+    - DS79 / WD00 Sec. 4.2 ion field emission at E_inf = 3e8 V/cm: Z_ife = 2.08e5 at a = 0.1 um;
+    - Holm et al. 2011 (JCP 134, 044301) thermodynamic limits: q_max = 2, 2, 2, 3, 4 at N_C = 10, 12, 14, 16, 24;
+    - Diaz-Tendero et al. 2005 (PRL 95, 013401) C60 Coulomb limit: Z_top(N_C=60) = 14."""
+    # Classical fracture at a = 0.1 um (1e-5 cm): Z_f = (1e-5)^2 * sqrt(4 pi * 1e10) / 4.8032047e-10 = 73802.7
+    a_01 = 1e-5
+    zf_expected = a_01 ** 2 * math.sqrt(4.0 * math.pi * 1e10) / D.E_STATC
+    for mat, rho in (("graphite", 2.24), ("silicate", 3.3), ("iron", 7.87)):
+        law = D.for_material(mat)
+        z, ch = law.top(a_01, D.atoms(a_01, rho, law.m_atom))
+        assert ch == D.FRACTURE
+        assert int(z) == pytest.approx(int(math.ceil(zf_expected) - 1), rel=1e-4)
+    # DS79 / WD00 ion field emission at E_inf = 3e8 V/cm, a = 0.1 um
+    z_ife_expected = a_01 ** 2 * (3e8 / D.V_PER_STATV) / D.E_STATC
+    assert float(D.SILICATE.x_field(a_01)) == pytest.approx(z_ife_expected, rel=1e-12)
+    assert z_ife_expected == pytest.approx(2.08338e5, rel=1e-4)
+    # Holm+11 PAH thermodynamic limits
+    for nc, q_exp in ((10, 2), (12, 2), (14, 2), (16, 3), (24, 4)):
+        z, ch = D.CARBON.top(D.radius(nc, D.RHO_PAH), nc)
+        assert int(z) == q_exp and ch == D.THERMODYNAMIC
+    # C60 Coulomb limit (Diaz-Tendero+05: C60^14+ is highest surviving emission charge; q_th=0 for pure C60)
+    z60, ch60 = D.for_material("carbon", q_th=0.0).top(D.radius(60, D.RHO_PAH), 60)
+    assert int(z60) == 14 and ch60 == D.EMISSION

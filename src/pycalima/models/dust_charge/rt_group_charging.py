@@ -270,11 +270,14 @@ def interpolate_bin_tables(t0, t1, w, material):
             raise ValueError(f"tables differ in {k!r}")
     if any((k in t0) != (k in t1) for k in KEV_KEYS):
         raise ValueError("tables differ in their electron sticking (stick_n, stick_e)")
-    keys = TABULATED_KEYS + tuple(k for k in KEV_KEYS if k in t0)
+    base_keys = tuple(k for k in TABULATED_KEYS if k in t0 and k in t1)
+    extra_keys = tuple(k for k in ("Kg", "Hg") + KEV_KEYS if k in t0 and k in t1)
+    keys = base_keys + extra_keys
     out = {k: v for k, v in t0.items() if k not in keys}
     for k in keys:
-        out[k] = (1.0 - w) * np.asarray(t0[k]) + w * np.asarray(t1[k])
-    W, Zmin, Zmax = _charge_bounds(material, t0["a"], np.asarray(t0["U"]), np.asarray(t0["L1"]))
+        out[k] = (1.0 - w) * np.asarray(t0[k], dtype=float) + w * np.asarray(t1[k], dtype=float)
+    W, Zmin, Zmax = _charge_bounds(material, t0["a"], np.asarray(t0["U"], dtype=float),
+                                   np.asarray(t0["L1"], dtype=float))
     out.update(material=material, W=float(W), Zmin=Zmin, Zmax=Zmax,
                recomb_Zth=recombination_thresholds(material, t0["a"], W, Zmin, Zmax))
     return out
@@ -511,7 +514,16 @@ class GroupChargingTable:
             return z if z is not None and tab["Zmin"] < z < tab["Zmax"] else None
         self._edge_groups = [(edge(l0), edge(l1)) for l0, l1 in zip(tab["L0"], tab["L1"])]
         self._edge_bg = [z for z in (edge(E) for E in MATHIS_BREAKS) if z is not None]
-        self.set_group_energies(tab["egy"][:, tab["egy"].shape[1] // 2] if egy is None else egy)
+        if "Kg" in tab and "Hg" in tab and (egy is None or "egy_collapsed" in tab
+                                            and np.allclose(tab["egy_collapsed"], egy)):
+            self.Kg = np.asarray(tab["Kg"], dtype=float)
+            self.Hg = np.asarray(tab["Hg"], dtype=float)
+            if self.kernels == "pchip":
+                self._mK, self._mH = _pchip_slopes(self.Kg), _pchip_slopes(self.Hg)
+                self._mKb = _pchip_slopes(np.asarray(tab["K_bg"], dtype=float))
+                self._mHb = _pchip_slopes(np.asarray(tab["H_bg"], dtype=float))
+        else:
+            self.set_group_energies(tab["egy"][:, tab["egy"].shape[1] // 2] if egy is None else egy)
 
     # -- group collapse at the run's group energies (RAMSES: init / SED update)
     def set_group_energies(self, egy):
@@ -526,11 +538,12 @@ class GroupChargingTable:
             eg = min(max(float(egy[g]), e[0]), e[-1])
             j = int(np.clip(np.searchsorted(e, eg) - 1, 0, e.size - 2))
             w = 0.0 if e[j + 1] == e[j] else (eg - e[j]) / (e[j + 1] - e[j])
-            self.Kg[g] = (1 - w) * t["K"][g, j] + w * t["K"][g, j + 1]
-            self.Hg[g] = (1 - w) * t["H"][g, j] + w * t["H"][g, j + 1]
+            self.Kg[g] = (1 - w) * np.asarray(t["K"][g, j], dtype=float) + w * np.asarray(t["K"][g, j + 1], dtype=float)
+            self.Hg[g] = (1 - w) * np.asarray(t["H"][g, j], dtype=float) + w * np.asarray(t["H"][g, j + 1], dtype=float)
         if self.kernels == "pchip":     # Fritsch-Carlson slopes on the U-node index (once per run in RAMSES)
             self._mK, self._mH = _pchip_slopes(self.Kg), _pchip_slopes(self.Hg)
-            self._mKb, self._mHb = _pchip_slopes(t["K_bg"]), _pchip_slopes(t["H_bg"])
+            self._mKb = _pchip_slopes(np.asarray(t["K_bg"], dtype=float))
+            self._mHb = _pchip_slopes(np.asarray(t["H_bg"], dtype=float))
 
     def _kern(self, y, m, i, w):
         """Kernel(s) y (last axis: U nodes) at node index i + w; m: PCHIP slopes."""
@@ -592,8 +605,14 @@ class GroupChargingTable:
                         + c["G0_bg"] * self._kern(self.t["K_bg"], self._mKb, i, w), 0.0)
         arrive_e = np.pi * a * a * c["ne"] * c["v_e"] * float(DS87_J_function_vec(Z, -1.0, a, c["T"]))
         ion = 0.0
-        for n_i, z_i, v_i in c["ions"]:
-            ion += np.pi * a * a * n_i * v_i * float(DS87_J_function_vec(Z, z_i, a, c["T"]))
+        for n_i, z_i, v_i, zth in c["ions"]:
+            if np.isfinite(zth):
+                if Z >= zth + 1.0:
+                    continue
+                gate = 1.0 if Z <= zth else (zth + 1.0 - Z)
+            else:
+                gate = 1.0
+            ion += np.pi * a * a * n_i * v_i * float(DS87_J_function_vec(Z, z_i, a, c["T"])) * gate
         return photo + ion + arrive_e * self._hot("delta", c["T"], i, w)
 
     def _down(self, Z, i, w):
@@ -657,8 +676,11 @@ class GroupChargingTable:
     def _up_arr(self, Z, i, w):
         c, a = self.cell, self.a
         up = self._photo_arr(self.Kg, getattr(self, "_mK", None), self.t["K_bg"], getattr(self, "_mKb", None), i, w)
-        for n_i, z_i, v_i in c["ions"]:
-            up = up + np.pi * a * a * n_i * v_i * DS87_J_function_vec(Z, z_i, a, c["T"])
+        for n_i, z_i, v_i, zth in c["ions"]:
+            term = np.pi * a * a * n_i * v_i * DS87_J_function_vec(Z, z_i, a, c["T"])
+            if np.isfinite(zth):
+                term = term * np.clip(zth + 1.0 - Z, 0.0, 1.0)
+            up = up + term
         arrive_e = np.pi * a * a * c["ne"] * c["v_e"] * DS87_J_function_vec(Z, -1.0, a, c["T"])
         return up + arrive_e * self._hot("delta", c["T"], i, w)
 
@@ -934,12 +956,20 @@ class GroupChargingTable:
             b_, fb = a_, fa
             step *= 2.0
 
-    def _set_cell(self, N_g, c_red, T, ne, ions, G0_bg):
+    def _set_cell(self, N_g, c_red, T, ne, ions, G0_bg, recomb_gate=False):
         self._inputs = (N_g, c_red, ne, ions, G0_bg)
         self._gcache = {}               # g at the integer charges of this cell (_gi)
+        zth_map = {name: float(z) for (name, _, _), z in zip(RECOMB_IONS, self.t["recomb_Zth"])}
+        parsed = []
+        for item in ions:
+            n_i, z_i, m_i = float(item[0]), float(item[1]), float(item[2])
+            zth = np.inf
+            if recomb_gate and z_i == 1.0 and len(item) >= 4 and item[3] is not None:
+                zth = zth_map[item[3]] if isinstance(item[3], str) else float(item[3])
+            parsed.append((n_i, z_i, np.sqrt(8 * KB_CGS * T / (np.pi * m_i)), zth))
         self.cell = dict(cN=c_red * np.asarray(N_g, dtype=float), T=float(T), ne=float(ne), G0_bg=float(G0_bg),
-                         v_e=np.sqrt(8 * KB_CGS * T / (np.pi * ME_CGS)),
-                         ions=[(float(n), float(z), np.sqrt(8 * KB_CGS * T / (np.pi * m))) for n, z, m in ions])
+                         v_e=np.sqrt(8 * KB_CGS * T / (np.pi * ME_CGS)), ions=parsed,
+                         recomb_gate=bool(recomb_gate))
 
     def _root(self, Z_guess, warm):
         """Z*, sigma = (-1/g')^1/2 and the pair (z-, z+, g(z-), g(z+)) that gave g'.
@@ -984,7 +1014,7 @@ class GroupChargingTable:
     def _recomb_inputs(self):
         """ln of the inputs a recombination fit depends on (for its reuse test)."""
         c = self.cell
-        vals = [c["T"], c["ne"]] + [n for n in c["cN"] if n > 0] + [n for n, _, _ in c["ions"] if n > 0]
+        vals = [c["T"], c["ne"]] + [n for n in c["cN"] if n > 0] + [n for n, _, _, _ in c["ions"] if n > 0]
         if c["G0_bg"] > 0:
             vals.append(c["G0_bg"])
         return np.log(vals)
@@ -1463,9 +1493,15 @@ class GroupChargingTable:
         je, dje = _ds87_J_dlnT(Z, -1.0, tau_e)
         lt, dlt = _ds87_lambda_dlnT(Z, tau_e)
         dion = 0.0
-        for n_i, z_i, v_i in c["ions"]:
+        for n_i, z_i, v_i, zth in c["ions"]:
+            if np.isfinite(zth):
+                if Z >= zth + 1.0:
+                    continue
+                gate = 1.0 if Z <= zth else (zth + 1.0 - Z)
+            else:
+                gate = 1.0
             ji, dji = _ds87_J_dlnT(Z, z_i, a * KB_CGS * c["T"] / (z_i * z_i * E_STATC ** 2))
-            dion += np.pi * a * a * n_i * v_i * ji * (0.5 + dji)
+            dion += np.pi * a * a * n_i * v_i * ji * (0.5 + dji) * gate
         st = self._sticking(Z)
         de, dde = self._hot("delta", c["T"], i, w), self._hot_dlnT("delta", i, w)
         pt, dpt = self._hot("P_tr", c["T"], i, w), self._hot_dlnT("P_tr", i, w)
@@ -2149,7 +2185,7 @@ class GroupChargingTable:
         return out
 
     def solve(self, N_g, c_red, T, ne, ions=(), G0_bg=0.0, Z_guess=None, recomb="fit", warm=None, dlnT=None,
-              coulomb=False, lattice=False, wide_moments=True):
+              coulomb=False, lattice=False, wide_moments=True, recomb_gate=False):
         """Equilibrium charge and rates for one cell.
 
         N_g : photon densities per group [cm^-3]; c_red : RT speed of light
@@ -2182,7 +2218,7 @@ class GroupChargingTable:
         coefficients of RECOMB_IONS [cm^3 s^-1 per grain], and the charge nodes
         and weights over which Gamma and Lambda were averaged.
         """
-        self._set_cell(N_g, c_red, T, ne, ions, G0_bg)
+        self._set_cell(N_g, c_red, T, ne, ions, G0_bg, recomb_gate=recomb_gate)
         self._b_base = None
         if lattice and self.lattice_fits():
             return self._solve_lg(Z_guess, warm, recomb, dlnT, coulomb, wide_moments)
