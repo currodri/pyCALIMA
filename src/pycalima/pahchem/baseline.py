@@ -218,6 +218,14 @@ class Params:
     # Pericondensed parents get none, a first-order choice: their cations lose C2H2 at high E or long times (West+18 CID,
     # Wolf+16, Hrodmarsson+23), ~1e-5 to 1e-4 of their H loss (an estimate; clean-up topic 6, E1)
     c2h2_loss: tuple | None = (4.50, 53.6)
+    # population only: C2H2 loss of pericondensed cations (no quartet H, z >= 1; the user's D3 of 2026-12-16, clean-up topic
+    # 6 E2): (E0 at z = +1 [eV], E0 at z >= +2 [eV], dS(1000 K) [J/K/mol]). E0: Trinquier+17b Table 9, coronene+ and ++,
+    # ZPE-corrected transition state of the direct route (computed; 0.5-0.6 eV above the dissociation energy; brackets:
+    # pyrene's (7.35, 6.93, 53.6) and Holm+11/Wolf+16's D, (6.3, 6.4, 53.6)). No size law (two sizes computed, C16 and
+    # C24) and the same E0 at every N_H >= 2 (an assumption: no N_H-dependent barrier is known). dS: anthracene+'s
+    # (Ling & Lifshitz 1998), a probable upper bound (Trinquier's four-membered-ring TS is tighter), until a coronene+ TS
+    # frequency run replaces it. Path degeneracy 1 (an assumption). Neutrals and anions get none (audit m9). None: off
+    c2h2_peri: tuple | None = (7.86, 7.05, 53.6)
     # population only: hot ions emit protons (charge -1, one H less) over the larger of impact.fission_barrier (Holm+11)
     # and the H+ dissociation energy (the H-loss E0 + IE(H) - IP(z-1)), with the H-loss transition state; False: none
     fission: bool = True

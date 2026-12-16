@@ -665,6 +665,10 @@ def loss_extras(mol, z, n_h, params):
       of 2026-11-06): West+18's cations (Table 1, E0 2.6-5.2 eV) bracket the parameters; no barrier is measured or
       computed for a neutral or an anion, whose hot relatives (benzene, 1-naphthol, azulene at 193 nm) lose H instead.
       Dications and above take the cation's, untested (their C2Hx+ losses are mostly charge separation).
+      Pericondensed cations take ``Params.c2h2_peri`` instead (the user's D3 of 2026-12-16, clean-up topic 6 E2; on by
+      default): Trinquier+17b's coronene+ / ++ direct-route barriers, 7.86 / 7.05 eV, anthracene+'s dS (a probable upper
+      bound), degeneracy 1; same E0 at every N_H >= 2 (assumed). It feeds the same "C2H2" name: a molecule has one of the
+      two channels.
     - "Hp" (``Params.fission``): proton emission from z >= +1 (to z - 1, one H less), over max(D, B): D = the member's H-loss
       E0 + IE_H_EV - IP(z - 1 -> z) (the ladder's; within 0.4 eV of Holm+11's Table V: 11.0 against 11.4 eV at q 1, 7.7
       against 8.0 at q 2), B = ``impact.fission_barrier``;
@@ -677,6 +681,9 @@ def loss_extras(mol, z, n_h, params):
     quartets = mol.edges.get("quartet", 0) / 4.0
     if params.c2h2_loss is not None and quartets > 0 and n_h >= 2 and z >= 1:
         out.append(("C2H2", float(params.c2h2_loss[0]), float(params.c2h2_loss[1]), 0.5 * quartets, 1600.0))
+    elif params.c2h2_peri is not None and quartets == 0 and n_h >= 2 and z >= 1:
+        e1, e2, ds = params.c2h2_peri
+        out.append(("C2H2", float(e1 if z == 1 else e2), float(ds), 1.0, 1600.0))
     if params.fission and z >= 1 and n_h >= 1:
         (e0_h, ds_h), deg = _h_values(n_h, params.h_even, params.h_odd, mol.nh % 2 == 1)
         d_hp = e0_h + IE_H_EV - float(state_threshold(mol, z - 1))
@@ -2611,10 +2618,12 @@ DEEP_C2H2_VERSION = 1
 
 def deep_c2h2_members(mol, z, params):
     """N_H = 2 ... N_H0 - 4 of state z of ``mol`` that lose C2H2 (``loss_extras``): the deep dehydrogenated states, past the
-    ladder's N_H0 ... N_H0 - 3, that keep a catacondensed end ring; () for a pericondensed skeleton, z <= 0 or without
-    ``Params.c2h2_loss``. An assumption (UNRESOLVED U44): the end ring stays intact, and keeps anthracene+'s barrier, down
-    to N_H = 2; N_H = 1 has no carbon channel (an explicit zero)."""
-    if params.c2h2_loss is None or z < 1 or mol.edges.get("quartet", 0) <= 0:
+    ladder's N_H0 ... N_H0 - 3, of a cation with catacondensed end rings (``Params.c2h2_loss``) or of a pericondensed one
+    (``Params.c2h2_peri``, E2); () for z <= 0 or with the molecule's channel off. An assumption (UNRESOLVED U44): the end
+    ring stays intact, and keeps anthracene+'s barrier, down to N_H = 2 (the pericondensed barrier is held likewise);
+    N_H = 1 has no carbon channel (an explicit zero)."""
+    cata = mol.edges.get("quartet", 0) > 0
+    if z < 1 or (params.c2h2_loss if cata else params.c2h2_peri) is None:
         return ()
     return tuple(range(2, mol.nh - 3))
 

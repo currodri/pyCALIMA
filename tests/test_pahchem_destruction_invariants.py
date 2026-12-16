@@ -357,3 +357,28 @@ def test_bare_substitute_within_x3_of_pahdb(name):
             carbon.append(np.array([sum(t[c][i] * n for c, n in (("C", 1), ("C2", 2), ("C3", 3))) for i in idx]))
         r = carbon[1] / carbon[0]
         assert np.all((r > 1 / 3) & (r < 3)), (name, z, r)
+
+
+# -- E2: the pericondensed C2H2 channel (G-c2h2) -----------------------------------------------------------------------
+def test_pericondensed_c2h2_channel_is_tst_and_slower_than_the_end_ring():
+    """E2 (the user's D3): C24H12+ and ++ (no quartet H) carry "C2H2" with ``Params.c2h2_peri``'s E0 (7.86, 7.05 eV),
+    degeneracy 1, neutral and anion none; on C24H12+'s modes its RRKM thermal average is TST within 2 % at 800-1500 K
+    (0.5 cm^-1 grain), and at a fixed E (10-30 eV) its k(E) lies below the end-ring channel's (4.50 eV, same dS) on the
+    same modes; with ``c2h2_peri=None`` the channel is gone."""
+    p = Params()
+    mol = P.calibrate_thresholds(_raw(("C24H12 (18)",)), p)[0]
+    ch = {z: {c[0]: c for c in P.loss_extras(mol, z, mol.nh, p)} for z in mol.charges}
+    assert "C2H2" not in ch[0] and "C2H2" not in ch[-1]
+    assert ch[1]["C2H2"][1:4] == (7.86, 53.6, 1.0) and ch[2]["C2H2"][1] == 7.05
+    assert all(c[0] != "C2H2" for c in P.loss_extras(mol, 1, mol.nh, replace(p, c2h2_peri=None)))
+    _, e0, ds, deg, coord = ch[1]["C2H2"]
+    f = np.sort(np.asarray(mol.species[1].freqs_cm, float))
+    ts = rates.transition_state_for_entropy(f, coord, ds, n_scaled=5)
+    E, counts = dos.beyer_swinehart(f, 30.0 * dos.CM_PER_EV, 0.5)
+    k = rates.rrkm(E, counts, ts, e0 * dos.CM_PER_EV, degeneracy=deg)
+    for T in (800.0, 1000.0, 1500.0):
+        tst = KB_EV * T / H_EV_S * np.exp(_lnq(ts, T) - _lnq(f, T) - e0 / (KB_EV * T))
+        assert rates.thermal_rate(E, counts, k, T) / tst == pytest.approx(1.0, abs=0.02), T
+    k_end = rates.rrkm(E, counts, ts, p.c2h2_loss[0] * dos.CM_PER_EV, degeneracy=deg)
+    sel = (E >= 10.0 * dos.CM_PER_EV) & (E <= 30.0 * dos.CM_PER_EV)
+    assert np.all(k[sel] < k_end[sel])
