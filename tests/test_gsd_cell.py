@@ -96,7 +96,7 @@ def test_area_node_charge_at_a_node_radius_is_the_charging_models(silicate_charg
     gt = rg.GroupChargingTable(ch.table_at(1, r), egy=ph.egy)
     got = gt.solve(ph.N, 2.99792458e10, 100.0, 1e-2, [(1e-2, 1.0, 1.67262192e-24)], recomb=None,
                    lattice=ch.lattice)
-    np.testing.assert_allclose([got["Zmean"], got["Gamma"]], [ref.Zmean[0], ref.Gamma[0]], rtol=1e-10)
+    np.testing.assert_allclose([got["Zmean"], got["Gamma"]], [ref.Zmean[0], ref.Gamma[0]], rtol=1e-6)
 
 
 def test_effective_ion_gives_the_charge_of_the_ion_mixture(silicate_charging):

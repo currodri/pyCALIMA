@@ -123,7 +123,10 @@ class Composition:
       ``sublimation``. With a formula, ``per_gram`` must be its key element's atoms per gram.
     - ``focus``: the P(Z) of the growth's Coulomb factors D_z (RAMSES ``gsd_growth_focus``): 'exact', the exact P(Z)
       (``ChargeState.exact_distribution``); 'model', the charge solve's own model of it
-      (``ChargeState.model_distribution``; the same for a discrete P(Z))."""
+      (``ChargeState.model_distribution``; the same for a discrete P(Z)).
+    - ``isrf_table``: optional ``isrf_table.AreaNodeISRF`` compact table used in ``precool`` (CODE B8) when no
+      photo-active local RT photons are present and all eligibility checks pass (no disruption, ``z_max <= 3``,
+      no ``gap_bins``, radii within table bounds)."""
 
     grid: MassGrid
     N: np.ndarray
@@ -148,6 +151,7 @@ class Composition:
     grain: object = None
     collisional_heating: Callable | None = None
     focus: str = "exact"
+    isrf_table: object = None
     _erosion: dict = field(default_factory=dict, repr=False)
     _collision_model: object = field(default=None, repr=False)
     _collision_key: tuple = field(default=None, repr=False)
@@ -174,8 +178,20 @@ class Composition:
             return disruption.continuum(S_max=self.s_max), True
         if self.disruption is not None:
             return self.disruption, False
-        material = "silicate" if self.charging is None else self.charging.wdb06_material
-        return disruption.for_material(material), False
+        if self.grain is not None and getattr(self.grain, "name", None):
+            try:
+                return disruption.for_material(self.grain.name), False
+            except ValueError:
+                pass
+        if self.charging is None:
+            return disruption.for_material("silicate"), False
+        mat = getattr(self.charging, "material", None)
+        if mat is not None:
+            try:
+                return disruption.for_material(mat), False
+            except ValueError:
+                pass
+        return disruption.for_material(self.charging.wdb06_material), False
 
     def capped(self) -> bool:
         """True if the composition's P(Z) is truncated at its law's top (``charge_cap``)."""
@@ -320,7 +336,7 @@ class Options:
     table_ppd: float | None = 24         # GrainCollisions' pair table
     threads: int | None = 1
     alpha_frag: float = 3.3              # fragments' dN/da ~ a^-alpha (shattering and explosion)
-    explosion_route: str = "fragments"   # 'fragments' (decided 2026-11-23) or 'gas'
+    explosion_route: str = "fragments"   # 'fragments' (decided 2026-11-23), 'binary' (CODE D15), or 'gas'
     explosion_cascade: bool = True       # fragments landing on exploding grains explode within the substep (_explode)
     top_deposit: bool = True             # past a grid's top into its top bin (no overflow bin; RAMSES; CODE C1)
     overflow_gate: float = 1e-6          # the overflow bin is passive at or below this share of the mass
@@ -473,31 +489,35 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
         parts = _optics_parts(c, inputs) if c.optics is not None else None
         t_d, kap, gap = (None, None, None) if parts is None else (parts["t_d"], parts["kappa"], parts["gap"])
         heat, cool = np.zeros(c.grid.n_bins), np.zeros(c.grid.n_bins)
-        if c.charging is not None:
-            ph = inputs.photons
-            if ph is None:
-                L0, L1 = c.charging.L0, c.charging.L1
-                ph = PhotonGroups(L0, L1, np.zeros(L0.size), np.sqrt(L0 * L1))
-            elif inputs.photon_free:
-                ph = PhotonGroups(ph.L0, ph.L1, np.zeros(np.asarray(ph.L0).size), ph.egy)
-            gaps = None
-            if gap is not None and c.charging.gap_bins.size:
-                if not np.array_equal(c.charging.gap_bins, c.optics.gap_bins):
-                    raise ValueError("the charging's covalent bins differ from the optics'")
-                gaps = gap
-            st, w = c.charging.solve(c.N, c.M, ph, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg,
-                                     c_red=inputs.c_photons, gaps=gaps, recomb="cell" if recombination else None)
-            if c.law()[1]:
-                expl = _explosion_samples(c, st, ph, inputs, gaps)
-            else:
-                expl = _disruption_samples(c, st, ph, inputs, gaps)
-                if c.capped():
-                    st = st.capped(expl.top(st.a)[0])
-            heat = w * st.Gamma
-            if recombination:
-                rec = w[:, None] * st.alpha
-            cool = w * st.Lambda
-            focus = _coulomb_factors(c, st, inputs)
+        if c.charging is not None or c.isrf_table is not None:
+            isrf_res = _try_isrf_precool(c, a_star, w, inputs, recombination, gap)
+            if isrf_res is not None:
+                st, expl, heat, cool, rec, focus = isrf_res
+            elif c.charging is not None:
+                ph = inputs.photons
+                if ph is None:
+                    L0, L1 = c.charging.L0, c.charging.L1
+                    ph = PhotonGroups(L0, L1, np.zeros(L0.size), np.sqrt(L0 * L1))
+                elif inputs.photon_free:
+                    ph = PhotonGroups(ph.L0, ph.L1, np.zeros(np.asarray(ph.L0).size), ph.egy)
+                gaps = None
+                if gap is not None and c.charging.gap_bins.size:
+                    if not np.array_equal(c.charging.gap_bins, c.optics.gap_bins):
+                        raise ValueError("the charging's covalent bins differ from the optics'")
+                    gaps = gap
+                st, w = c.charging.solve(c.N, c.M, ph, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg,
+                                         c_red=inputs.c_photons, gaps=gaps, recomb="cell" if recombination else None)
+                if c.law()[1]:
+                    expl = _explosion_samples(c, st, ph, inputs, gaps)
+                else:
+                    expl = _disruption_samples(c, st, ph, inputs, gaps)
+                    if c.capped():
+                        st = st.capped(expl.top(st.a)[0])
+                heat = w * st.Gamma
+                if recombination:
+                    rec = w[:, None] * st.alpha
+                cool = w * st.Lambda
+                focus = _coulomb_factors(c, st, inputs)
         if grain_energy and parts is not None:
             t_d = _balanced_temperature(c, inputs, parts, w, a_star, heat, cool)
         t_bins = np.full(c.grid.n_bins, float(inputs.T_d)) if t_d is None else np.asarray(t_d, float)
@@ -727,20 +747,166 @@ class DisruptionSamples:
         return np.where(np.isin(ch, channels) & (a >= self.a_min), k, 0.0)
 
 
+class _ISRFChargeState:
+    """Lightweight ChargeState-compatible wrapper for compact ``AreaNodeISRF`` precool lookups (CODE B8)."""
+
+    def __init__(self, a, Zmean, Zsigma, Gamma, Lambda, alpha=None):
+        self.a = np.asarray(a, float)
+        self.Zmean = np.asarray(Zmean, float)
+        self.Zsigma = np.asarray(Zsigma, float)
+        self.Gamma = np.asarray(Gamma, float)
+        self.Lambda = np.asarray(Lambda, float)
+        self.alpha = None if alpha is None else np.asarray(alpha, float)
+        self.discrete = np.zeros(self.a.size, dtype=bool)
+        self.z_top = None
+        self._capped = frozenset()
+
+    def _interp(self, y, a):
+        return np.interp(np.log(np.asarray(a, float)), np.log(self.a), y)
+
+    def mean_charge(self, a):
+        return self._interp(self.Zmean, a)
+
+    def charge_width(self, a):
+        return self._interp(self.Zsigma, a)
+
+    def potential_volts(self, a):
+        from pycalima.models.dust_charge import rt_group_charging as rg
+
+        a = np.asarray(a, float)
+        return self.mean_charge(a) * rg.E2_EV_CM / a
+
+    def charge_points(self, a):
+        mu = self.mean_charge(a)
+        sg = self.charge_width(a)
+        off = np.sqrt(3.0) * np.array([-1.0, 0.0, 1.0])
+        return mu[..., None] + sg[..., None] * off, np.array([1.0, 4.0, 1.0]) / 6.0
+
+    def exact_distribution(self, k):
+        raise NotImplementedError("_ISRFChargeState does not hold discrete P(Z); use AreaNodeCharging.solve")
+
+    def model_distribution(self, k):
+        raise NotImplementedError("_ISRFChargeState does not hold discrete P(Z); use AreaNodeCharging.solve")
+
+    def ion_focusing(self, z_ion=1.0, model=False, cap=None):
+        raise NotImplementedError("_ISRFChargeState serves D_z via precool.focus; use AreaNodeCharging.solve")
+
+    def capped(self, z_top):
+        raise NotImplementedError("_ISRFChargeState cannot be capped; precool falls back when disruption is active")
+
+
+def _try_isrf_precool(c, a_star, w, inputs, recombination, gap):
+    """CODE B8: try serving ``precool`` from ``c.isrf_table`` when no photo-active local RT photons are present.
+
+    Returns ``(state, expl, heat, cool, rec, focus)`` if every eligibility check passes, else ``None`` to fall back
+    to the full ``AreaNodeCharging.solve``."""
+    from .charging import M_H, effective_ions
+
+    tbl = c.isrf_table
+    if tbl is None:
+        return None
+    if inputs.G0_bg <= 0.0:
+        return None
+    if inputs.photons is not None:
+        Np = np.asarray(inputs.photons.N, float)
+        act = np.ones(Np.size, bool) if inputs.photo_active is None else np.asarray(inputs.photo_active, bool)
+        if not bool(np.all((Np <= SMALL_NP) | ~act)):
+            return None
+    if gap is not None:
+        return None
+    if c.charging is not None and getattr(c.charging, "recomb_gate", False):
+        return None
+    if recombination and not tbl.has_alpha:
+        return None
+    a_arr = np.asarray(a_star, float)
+    if a_arr.min() < float(tbl.radii[0]) * (1.0 - 1e-12) or a_arr.max() > float(tbl.radii[-1]) * (1.0 + 1e-12):
+        return None
+    z_max = max((int(np.flatnonzero(f > 0.0).max()) if np.any(f > 0.0) else 0
+                 for f in (inputs.stage_fractions(e) for e in c.atoms_per_gram())), default=0)
+    if z_max > 3:
+        return None
+    if inputs.ions is not None:
+        eff = effective_ions(inputs.ions)
+        if len(eff) > 1:
+            return None
+        n_eff = float(eff[0][0])
+        if n_eff <= 0.0:
+            return None
+    else:
+        n_eff = float(inputs.n_e)
+    nb = a_arr.size
+    Zmean = np.empty(nb)
+    Zsigma = np.empty(nb)
+    Gamma = np.empty(nb)
+    Lambda = np.empty(nb)
+    D_tab = np.ones((nb, z_max + 1)) if z_max > 0 else None
+    alpha = [] if recombination else None
+    for i in range(nb):
+        res = tbl.lookup(float(a_arr[i]), float(inputs.T), float(inputs.n_e), float(inputs.G0_bg), n_eff=n_eff)
+        Zmean[i] = res["Zmean"]
+        Zsigma[i] = res["Zsigma"]
+        Gamma[i] = res["Gamma"]
+        Lambda[i] = res["Lambda"]
+        if D_tab is not None:
+            # tbl.lookup D is ordered by D_CHARGES = (-1, 1, 2, 3), so z = 1..3 are indices 1..3
+            D_tab[i, 1:z_max + 1] = res["D"][1:z_max + 1]
+        if recombination:
+            alpha.append(res["alpha"])
+    # Strict disruption eligibility check: if any grain bin can reach Z_top, fall back to full solve
+    law, legacy = c.law()
+    rho = float(c.grid.rho)
+    mb = int(c.molecular_bins)
+    if mb < nb:
+        z_lo = law.top(c.grid.a_edges[mb:-1], _atoms(law, c.grid.a_edges[mb:-1], rho))[0]
+        if np.any(np.maximum(Zmean[mb:], 0.0) + 15.0 * np.maximum(Zsigma[mb:], 0.5) + 5.0 >= z_lo):
+            return None
+    alpha_arr = np.asarray(alpha, float) if recombination else None
+    st = _ISRFChargeState(a_arr, Zmean, Zsigma, Gamma, Lambda, alpha=alpha_arr)
+    if legacy:
+        expl = (a_arr, np.zeros(nb))
+    else:
+        a_min = float(c.grid.a_edges[mb]) if mb < nb else float(c.grid.a_edges[-1])
+        z_s, ch_s = law.top(a_arr, _atoms(law, a_arr, rho))
+        expl = DisruptionSamples(law, rho, a_arr, z_s, ch_s, np.zeros(nb), np.zeros(nb, np.int64),
+                                 [np.zeros(0) for _ in range(nb)], a_min)
+    heat = w * Gamma
+    cool = w * Lambda
+    rec = w[:, None] * alpha_arr if recombination else None
+    focus = None if D_tab is None else (a_arr, D_tab)
+    return st, expl, heat, cool, rec, focus
+
+
 def _disruption_samples(c, st, photons, inputs, gaps=None):
     """The disruption law's rates as ``DisruptionSamples``: at the area nodes, and with ``Composition.explosion_refine``
     also at the charge-table radii (``AreaNodeCharging.node_radii``) of the grain bins where they vary too steeply for
     one node per bin; per sample also the rates of every step of Z_top towards its neighbours (``rate``).
 
+    OPT L1+ fast skip-gate: if no grain bin can reach its lower-edge ``Z_top`` within ``15 sigma + 5`` of
+    ``max(Zstar, Zmean)``, skips ``disruption_rates``, ``solve_radii`` and ``disruption_steps`` completely and
+    returns a zero-rate ``DisruptionSamples``.
+
     Refined are the filled grain bins whose area node has a rate (k > ``K_EXPLODE_MIN``, either channel), the bin
     above any such node, filled or not, whose filled bins are then refined (the threshold can lie between two nodes;
     the explosion_radii study: with the steps this takes 1e7 K from 48 % N / 20 % M to 3.3 % / 1.0 %), and the lowest
-    grain bin when its lower edge has a rate (one solve there). A cell where nothing has a rate pays one solve."""
+    grain bin when its lower edge has a rate (one solve there)."""
     law, _ = c.law()
     rho = float(c.grid.rho)
+    nb = c.grid.n_bins
+    mb = int(c.molecular_bins)
+    a_min = float(c.grid.a_edges[mb]) if mb < nb else float(c.grid.a_edges[-1])
+    z_star = np.array([r.get("Zstar", r["Zmean"]) for r in st.results], dtype=float)
+    z_sig = np.maximum(np.asarray(st.Zsigma, float), 0.5)
+    z_hi_est = np.maximum(z_star, np.asarray(st.Zmean, float)) + 15.0 * z_sig + 5.0
+    if mb < nb:
+        z_lo_edges = law.top(c.grid.a_edges[mb:-1], _atoms(law, c.grid.a_edges[mb:-1], rho))[0]
+        if not bool(np.any(z_hi_est[mb:] >= z_lo_edges)):
+            a_s = np.asarray(st.a, float)
+            z_s, ch_s = law.top(a_s, _atoms(law, a_s, rho))
+            return DisruptionSamples(law, rho, a_s, z_s, ch_s, np.zeros(a_s.size),
+                                     np.zeros(a_s.size, np.int64), [np.zeros(0) for _ in range(a_s.size)], a_min)
     node = st.disruption_rates(law, rho)
     k_star = node["k"]
-    grain = np.arange(c.grid.n_bins) >= c.molecular_bins
+    grain = np.arange(nb) >= mb
     filled = np.asarray(c.N, float) > 0.0
     states = [(st, np.asarray(st.a, float))]
     if c.explosion_refine:
@@ -749,8 +915,8 @@ def _disruption_samples(c, st, photons, inputs, gaps=None):
         lit = grain & (k_star > K_EXPLODE_MIN)
         refine = lit & filled
         refine[1:] |= lit[:-1]
-        i0 = int(c.molecular_bins)
-        if i0 < c.grid.n_bins and filled[i0] and not refine[i0]:
+        i0 = mb
+        if i0 < nb and filled[i0] and not refine[i0] and z_hi_est[i0] >= z_lo_edges[0]:
             a_lo = np.array([float(c.grid.a_edges[i0])])
             edge = c.charging.solve_radii(i0, a_lo, photons, inputs.T, inputs.n_e, inputs.ions, inputs.G0_bg,
                                           c_red=inputs.c_photons, gap=gap_of.get(i0))
@@ -766,7 +932,6 @@ def _disruption_samples(c, st, photons, inputs, gaps=None):
     pos = np.concatenate([np.arange(r.size) for _, r in states])
     a_s, idx = np.unique(a_all, return_index=True)
     src, pos = src[idx], pos[idx]
-    a_min = float(c.grid.a_edges[c.molecular_bins]) if c.molecular_bins < c.grid.n_bins else float(c.grid.a_edges[-1])
     z_s, ch_s = law.top(a_s, _atoms(law, a_s, rho))
     ends = np.array([min(a_min, a_s[0]), max(float(c.grid.a_edges[-1]), a_s[-1])])
     z_end = law.top(ends, _atoms(law, ends, rho))[0]
@@ -1159,8 +1324,8 @@ def _explode(c, g, N, M, expl, dt, opt):
     exploding grain the result is the single pass's, bit for bit."""
     from .sinks import sink_per_moment
 
-    if opt.explosion_route not in ("fragments", "gas"):
-        raise ValueError("explosion_route must be 'fragments' or 'gas'")
+    if opt.explosion_route not in ("fragments", "binary", "gas"):
+        raise ValueError("explosion_route must be 'fragments', 'binary' or 'gas'")
     if isinstance(expl, DisruptionSamples):
         def k_of_a(a):
             return expl.rate(a, _CATASTROPHIC)
@@ -1178,7 +1343,9 @@ def _explode(c, g, N, M, expl, dt, opt):
     if opt.explosion_route == "gas":
         return N, M, float(dM.sum())
     a_lo = float(g.a_edges[0] if c.a_frag_min is None else c.a_frag_min)
-    parts, to_gas = _fragments(g, dN, dM, a_lo, opt.alpha_frag)
+    make_frags = (lambda dn, dm: _binary_fragments(g, dn, dm, a_lo)) if opt.explosion_route == "binary" else (
+        lambda dn, dm: _fragments(g, dn, dm, a_lo, opt.alpha_frag))
+    parts, to_gas = make_frags(dN, dM)
     if opt.explosion_cascade:
         total = float(dM.sum())
         for _ in range(CASCADE_MAX):
@@ -1194,11 +1361,34 @@ def _explode(c, g, N, M, expl, dt, opt):
             xN, xM = np.where(hot, xN, 0.0), np.where(hot, xM, 0.0)
             lone = (xM > 0.0) & (xN <= 0.0)
             M, xM = np.where(lone, M + xM, M), np.where(lone, 0.0, xM)
-            parts, gas_part = _fragments(g, xN, xM, a_lo, opt.alpha_frag)
+            parts, gas_part = make_frags(xN, xM)
             to_gas += gas_part
     for fN, fM in parts:
         N, M = N + fN, M + fM
     return N, M, to_gas
+
+
+def _binary_fragments(g, dN, dM, a_lo):
+    """CODE D15: symmetric binary fission of exploded grains into two equal-mass daughters (m_f = 0.5 m_bar,
+    a_f = a / 2^(1/3)), conserving exact mass and doubling number; daughters below a_lo or the grid go to gas."""
+    fN = np.zeros(g.n_bins)
+    fM = np.zeros(g.n_bins)
+    to_gas = 0.0
+    m_lo = max(float(g.m_edges[0]), float(g.mass(a_lo)))
+    for i in np.flatnonzero(dM > 0.0):
+        if dN[i] <= 0.0:
+            to_gas += float(dM[i])
+            continue
+        m_bar = min(max(float(dM[i] / dN[i]), float(g.m_edges[i])), float(g.m_edges[i + 1]))
+        m_f = 0.5 * m_bar
+        if m_f < m_lo or m_f > float(g.m_edges[-1]):
+            to_gas += float(dM[i])
+            continue
+        j = int(np.clip(np.searchsorted(g.m_edges, m_f, side="right") - 1, 0, g.n_bins - 1))
+        fN[j] += 2.0 * float(dN[i])
+        fM[j] += float(dM[i])
+    parts = [(fN, fM)] if np.any(fM > 0.0) else []
+    return parts, to_gas
 
 
 def _fragments(g, dN, dM, a_lo, alpha):
