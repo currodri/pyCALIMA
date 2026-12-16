@@ -19,8 +19,12 @@ The physics is ``pahchem.baseline``:
 - r_C is the carbon atoms lost per second by the bare skeleton, which
   compact PAHs reach before losing carbon (Zhen+14; Montillaud+13): C, C2
   and C3 loss with the Leger+89 graphite parameters by default
-  (``baseline.CARBON_LOSS``), on the bare skeleton's own PAHdb modes where
-  available;
+  (``baseline.CARBON_LOSS``) and folding into a cage from N_C 66
+  (``population.bare_channels``), on PAHdb v4.00's own bare skeleton of
+  each charge (``pahdb_bare_skeletons``: C24 and C54 at 0, +1; C96 at 0, +1,
+  +2, UIDs 708-710; other charges the nearest), read from the PAHdb XML
+  (clean-up topic 6, F-3; until then ``C*_0.dat`` for every charge, and the
+  stripped parent without the IR law where that file was missing, C96);
 - the atomic H density is taken as nH.
 
 Carbon loss does not feed back on f: it is slow compared with the
@@ -58,9 +62,13 @@ from pycalima.models.grain_size_config import (get_bins, get_export_parameters, 
 
 DEFAULT_AXES = {"log_g0": (-1.0, 6.0, 0.5), "log_nh": (-1.0, 6.0, 0.5),
                 "log_t": (1.0, 4.0, 0.5), "log_xe": (-5.0, -1.0, 1.0)}
-PARENT_FILES = {24: ("C24", "C24H12_0.dat", "C24_0.dat", "C24H12_-1.dat"),
-                54: ("C54", "C54H18_0.dat", "C54_0.dat", "C54H18_-1.dat"),
-                96: ("C96", "C96H24_0.dat", "C96_0.dat", "C96H24_-1.dat")}
+PARENT_FILES = {24: ("C24", "C24H12_0.dat", "C24H12_-1.dat"),
+                54: ("C54", "C54H18_0.dat", "C54H18_-1.dat"),
+                96: ("C96", "C96H24_0.dat", "C96H24_-1.dat")}
+#: PAHdb v4.00 UID of each parent's neutral (coronene, circumcoronene, circumcircumcoronene), whose carbon framework
+#: names its bare skeletons
+PARENT_UIDS = {24: 18, 54: 37, 96: 108}
+PAHDB_XML = "pahdb-complete-theoretical-v4.00.xml"
 FLOOR = -100.0
 
 
@@ -78,6 +86,34 @@ def parent_for(nc):
     if not 16 <= nc <= 150:
         return None
     return min(PARENT_FILES, key=lambda p: abs(np.log(p / nc)))
+
+
+def pahdb_bare_skeletons(parent_uid, records=None, cache_dir=None):
+    """{Z: (UID, PAHSpecies)} of PAHdb v4.00's bare skeletons (N_H = 0, pure carbon) with the carbon framework
+    (``carbon_graph``) of the neutral of ``parent_uid``, the lower UID per charge, as ``population.library_v400`` attaches
+    them (C96H24, UID 108: 708, 709, 710 at 0, +1, +2). ``records``: ``ames_suite.xml_index`` of the v4.00 XML (read,
+    and cached in ``cache_dir``, if None); without the XML a FileNotFoundError names it."""
+    from pycalima._datasets import DatasetUnavailable
+    from pycalima.pahchem import ames_suite
+
+    if records is None:
+        try:
+            path = ames_suite.xml_path("pahdb-theoretical-v4-00")
+        except DatasetUnavailable as e:
+            raise FileNotFoundError(f"export_pah_tables reads the bare skeletons from PAHdb v4.00 ({PAHDB_XML}), which is "
+                                    f"not installed: {e}") from e
+        records = ames_suite.xml_index(path, cache_dir)
+    parent = next((r for r in records if r["uid"] == parent_uid and r["charge"] == 0), None)
+    if parent is None or not parent.get("carbon_graph"):
+        raise ValueError(f"PAHdb v4.00 has no neutral UID {parent_uid} with a carbon framework")
+    out = {}
+    for r in sorted(records, key=lambda r: r["uid"] if r["uid"] is not None else 10**9):
+        if (r["pure_ch"] and r["nh"] == 0 and r["uid"] is not None and r.get("carbon_graph") == parent["carbon_graph"]
+                and r["charge"] not in out):
+            out[r["charge"]] = (r["uid"], ames_suite.species_from_record(r, f"PAHdb v4.00 UID {r['uid']} (bare)"))
+    if not out:
+        raise ValueError(f"PAHdb v4.00 has no bare skeleton of UID {parent_uid}'s framework")
+    return out
 
 
 def compute_bin_table(model, bare, axes, progress=print):
@@ -114,6 +150,19 @@ def compute_bin_table(model, bare, axes, progress=print):
     return log_k, aux
 
 
+def _v400_records():
+    """PAHdb v4.00's records (``pahdb_bare_skeletons``), the index cached under the model data's pahchem_pahdb_index."""
+    from pycalima._datasets import DatasetUnavailable
+    from pycalima.pahchem import ames_suite
+
+    try:
+        path = ames_suite.xml_path("pahdb-theoretical-v4-00")
+    except DatasetUnavailable as e:
+        raise FileNotFoundError(f"export_pah_tables reads the bare skeletons from PAHdb v4.00 ({PAHDB_XML}), which is not "
+                                f"installed: {e}") from e
+    return ames_suite.xml_index(path, _paths.get_model_data_dir() / "pahchem_pahdb_index")
+
+
 def write_nd_table(path, axes, values, header_lines):
     names = ("log_g0", "log_nh", "log_t", "log_xe")
     with open(path, "w", encoding="utf-8") as fh:
@@ -135,20 +184,20 @@ def _bin_table(task):
     from pycalima.pahchem.baseline import BaselineModel, Params
     from pycalima.pahchem.molecule import PAHSpecies
 
-    key, parent_file, bare_file, anion_file, params, axes = task
+    key, parent_file, bare, anion_file, params, axes = task
     species = PAHSpecies.from_states_file(parent_file)
-    bare = PAHSpecies.from_states_file(bare_file) if bare_file else None
     anion = PAHSpecies.from_states_file(anion_file) if anion_file else None
     model = BaselineModel(key, species, params or Params(), anion)
     return compute_bin_table(model, bare, axes, progress=lambda message: None)
 
 
-def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=None, workers=None):
+def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=None, workers=None, records=None):
     """Write the tables of every free-PAH bin; bins run in parallel.
 
     ``workers``: processes for the bins (default: one per bin, up to
     ``population.default_workers``: $CALIMA_WORKERS, else min(8, cores);
-    1 runs them in this process).
+    1 runs them in this process). ``records``: PAHdb v4.00's
+    ``ames_suite.xml_index`` (read from the dataset if None; ``pahdb_bare_skeletons``).
     """
     from concurrent.futures import ProcessPoolExecutor
 
@@ -170,16 +219,20 @@ def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=N
         if parent is None:
             print(f"[{b['id']}] N_C = {nc}: no PAHdb parent; skipped (cluster bins: see pahchem-spec.md)")
             continue
-        key, fparent, fbare, fanion = PARENT_FILES[parent]
+        key, fparent, fanion = PARENT_FILES[parent]
         if not (states / fparent).exists():
             print(f"[{b['id']}] missing {states / fparent}; skipped")
             continue
         species = PAHSpecies.from_states_file(states / fparent)
-        bare = PAHSpecies.from_states_file(states / fbare) if (states / fbare).exists() else None
-        print(f"[{b['id']}] N_C = {nc} -> {species.formula} (bare: {bare.formula if bare else 'stripped'})")
+        if records is None:
+            records = _v400_records()
+        skel = pahdb_bare_skeletons(PARENT_UIDS[parent], records)
+        bare = {z: sp for z, (_, sp) in skel.items()}
+        uids = {z: uid for z, (uid, _) in skel.items()}
+        print(f"[{b['id']}] N_C = {nc} -> {species.formula} (bare: PAHdb v4.00 UIDs {uids})")
         anion = states / fanion if (states / fanion).exists() else None
-        task = (key, states / fparent, states / fbare if bare else None, anion, params, axes)
-        jobs.append((b, nc, species, bare, task))
+        task = (key, states / fparent, bare, anion, params, axes)
+        jobs.append((b, nc, species, uids, task))
 
     n_workers = min(len(jobs), default_workers()) if workers is None else max(1, int(workers))
     if n_workers > 1 and len(jobs) > 1:
@@ -189,11 +242,11 @@ def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=N
         tables = [_bin_table(job[-1]) for job in jobs]
 
     written = []
-    for (b, nc, species, bare, _), (log_k, aux) in zip(jobs, tables):
+    for (b, nc, species, uids, _), (log_k, aux) in zip(jobs, tables):
         header = get_header_lines(
             "pahchem carbon-loss (photolysis) rate per molecule", "pahchem/export_pah_tables.py",
-            bin_info=f"PAH Bin: {b['id']} (N_C = {nc}; molecule {species.formula}; "
-                     f"bare skeleton {bare.formula if bare else 'stripped modes'})",
+            bin_info=f"PAH Bin: {b['id']} (N_C = {nc}; molecule {species.formula}; bare skeleton PAHdb v4.00 "
+                     f"UIDs {', '.join(f'{z:+d}: {u}' for z, u in sorted(uids.items()))}, other charges the nearest)",
             val_desc="Values: log10(k [s^-1]), carbon atoms lost per second / 2; floor -100 = no carbon loss")
         header += [f"# Physics: pahchem.baseline (method_cards/pahchem_baseline.toml), carbon loss "
                    f"'{(params or Params()).carbon_loss}'; Draine 1978 field shape; n(H) = nH"]

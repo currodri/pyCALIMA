@@ -655,43 +655,58 @@ class BaselineModel:
         return y, photo.heating_spectrum(field, sigma, heat_y, E_PH)
 
     def carbon_loss_rates(self, env, bare=None):
-        """{Z: carbon atoms lost per second} of the bare skeleton (N_H = 0).
+        """{Z: carbon atoms lost per second} of the bare skeleton (N_H = 0), one cascade per charge on the bare skeleton of
+        that charge, as the population's (``population.bare_channels``: ``CARBON_LOSS[params.carbon_loss]`` and, from
+        N_C ``population.BARE_FOLD_MIN_NC``, folding into a cage, which removes the PAH but no carbon). The channels
+        compete with each other and with IR cooling; the result is sum_channel n_C k_channel.
 
-        Each fragment of ``CARBON_LOSS[params.carbon_loss]`` is a sink of the
-        cascade, so the channels compete with each other and with IR cooling;
-        the result is sum_fragment n_C k_fragment. ``bare`` is the PAHSpecies
-        of the bare skeleton (e.g. PAHdb C54); if None, ``species.stripped(0)``.
-        An RRKM entry builds its transition state by removing the C-C stretch
-        nearest 1600 cm^-1 and scaling the 5 lowest modes to its dS. Sources
-        and confidence are in the card.
+        ``bare``: {Z: PAHSpecies} of the bare skeletons by charge (``export_pah_tables.pahdb_bare_skeletons``; a charge
+        PAHdb did not compute takes the nearest one, as ``population.bare_species``), or one PAHSpecies for every charge,
+        or None: the stand-in ``species.stripped(0)`` with its Einstein A times ``population.BARE_IR_LAW`` (BaselineModel
+        holds the neutral parent's modes only, so its cations cannot take the population's cation law: the export always
+        passes PAHdb's skeletons). An RRKM entry builds its transition state by removing the C-C stretch nearest
+        1600 cm^-1 and scaling the 5 lowest modes to its dS. Sources and confidence are in the card.
+
+        Clean-up topic 6 (F-1, F-2; the user's D6): until then one mode set for every charge, ``stripped(0)`` without the
+        law by default, no fold channel, and a cache that ignored ``bare``, so the C96 bin ran ~5e4x above the
+        population.
         """
-        sp = self.species.stripped(0) if bare is None else bare
-        form, fragments = CARBON_LOSS[self.p.carbon_loss]
-        # keyed on the skeleton's modes (clean-up topic 6, F-1: until then on "bare" alone, so a second call with another
-        # ``bare`` returned the first's rates, x30 for C24: 1.31e-7 instead of 4.38e-9)
-        key = ("bare", np.asarray(sp.freqs_cm, float).tobytes(), np.asarray(sp.einstein_a, float).tobytes())
-        if key not in self._cm:
-            cm = energy_me.CascadeModel(sp.freqs_cm, scaled_einstein_a(sp, self.p),
-                                        e_max_cm=self.p.e_max_ev * dos.CM_PER_EV, de_cm=self.p.de_cm)
-            E, counts = dos.beyer_swinehart(sp.freqs_cm, cm.energy_cm[-1] + 200.0)
-            pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
-            k = {}
-            for name, (_, a_or_ds, e0) in fragments.items():
-                if form == "ilt":
-                    k[name] = rates.inverse_laplace_arrhenius(E, counts, a_or_ds, e0 * dos.CM_PER_EV)[pick]
-                else:
-                    ts = rates.transition_state_for_entropy(sp.freqs_cm, 1600.0, a_or_ds, n_scaled=5)
-                    k[name] = rates.rrkm(E, counts, ts, e0 * dos.CM_PER_EV)[pick]
-            self._cm[key] = (cm, k)
-        cm, k = self._cm[key]
+        from types import SimpleNamespace
+
+        from pycalima.pahchem import population
+
+        channels = population.bare_channels(SimpleNamespace(nc=self.nc), self.p)
         field = env.field()
         out = {}
         for z in self.charges:
+            sp = self._bare_skeleton(z, bare)
+            # keyed on the skeleton's modes and the channels (F-1: until then on "bare" alone, so a second call with
+            # another ``bare`` returned the first's rates, x30 for C24: 1.31e-7 instead of 4.38e-9)
+            key = ("bare", np.asarray(sp.freqs_cm, float).tobytes(), np.asarray(sp.einstein_a, float).tobytes(), channels)
+            if key not in self._cm:
+                cm = energy_me.CascadeModel(sp.freqs_cm, scaled_einstein_a(sp, self.p),
+                                            e_max_cm=self.p.e_max_ev * dos.CM_PER_EV, de_cm=self.p.de_cm)
+                E, counts = dos.beyer_swinehart(sp.freqs_cm, cm.energy_cm[-1] + 200.0)
+                pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
+                self._cm[key] = (cm, population._bare_rates(sp.freqs_cm, E, counts, pick, 0.0, channels))
+            cm, k = self._cm[key]
             sigma = photo.sigma_uv(self.nc, z, E_PH, self.p.uv_cross_section) * self.p.sigma_scale
             _, h = self._absorption(field, sigma, z, 0)
             r = cm.steady_state(E_PH, h, k).rates
-            out[z] = float(sum(fragments[name][0] * r[name] for name in fragments))
+            out[z] = float(sum(n * r[name] for name, n, *_ in channels))
         return out
+
+    def _bare_skeleton(self, z, bare):
+        """The PAHSpecies of the bare skeleton at charge z for ``carbon_loss_rates``' ``bare``."""
+        from pycalima.pahchem import population
+
+        if isinstance(bare, dict) and bare:
+            return bare[min(bare, key=lambda q: (abs(q - z), q))]
+        if bare is not None and not isinstance(bare, dict):
+            return bare
+        st = self.species.stripped(0)
+        a, b = population.BARE_IR_LAW
+        return replace(st, einstein_a=st.einstein_a * a * self.nc ** b)
 
     def network(self, photo_rates, env):
         from pycalima.pahchem.population import ASSOCIATIVE_DETACHMENT

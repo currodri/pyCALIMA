@@ -1409,6 +1409,25 @@ def test_carbon_loss_cache_follows_the_bare_skeleton(pah_states):
     assert second[0] != first[0] and second == fresh
 
 
+def test_export_header_records_the_pahdb_bare_uids(pah_states, tmp_path):
+    """F-3 (clean-up topic 6): ``export_pah_tables.main`` takes each bin's bare skeletons by charge from PAHdb v4.00 and
+    records their UIDs in the table header (one G0 node, one n_H, T and x_e; the C96 bin, if the config has one: 708,
+    709, 710)."""
+    import v400_records
+
+    from pycalima.pahchem import export_pah_tables as X
+
+    axes = {"log_g0": np.array([3.0]), "log_nh": np.array([2.0]), "log_t": np.array([2.0]), "log_xe": np.array([-3.0])}
+    out = X.main(output_dir=tmp_path, axes=axes, states_dir=pah_states, workers=1, records=v400_records.records())
+    files = sorted(tmp_path.glob("pahchem_dissociation_*.dat"))
+    assert out["file_count"] == len(files) > 0
+    for f in files:
+        head = "".join(line for line in f.read_text().splitlines(True) if line.startswith("#"))
+        assert "bare skeleton PAHdb v4.00 UIDs" in head
+        if "C96H24" in head:
+            assert "+0: 708, +1: 709, +2: 710" in head
+
+
 def test_conditions_card_has_sources_and_brackets():
     """environments/orion_bar.toml: every quantity has a source, an A-E confidence and
     `stated`; the least-ionising corner has the lower G0 sqrt(T)/n_e."""

@@ -406,3 +406,59 @@ def test_bare_rf_is_opt_in_and_cools():
         e, Y = P.bare_event_yields(sp.freqs_cm, P._einstein_a(sp, p0), ch, 30.0, rf)
         out.append(sum(n * np.interp(13.6 * dos.CM_PER_EV, e, Y[c]) for c, n, *_ in ch))
     assert 0.0 < out[1] < out[0]
+
+
+# -- F-2/F-3: BaselineModel and the RAMSES export (G-BM) -----------------------------------------------------------------
+def _v400():
+    import v400_records
+
+    return v400_records.records()
+
+
+def test_pahdb_bare_skeletons_by_charge():
+    """F-3: ``export_pah_tables.pahdb_bare_skeletons`` takes PAHdb v4.00's bare skeletons of a parent's framework by
+    charge, those ``library_v400`` attaches (C96H24: UIDs 708, 709, 710 at 0, +1, +2; C24H12 and C54H18 at 0, +1)."""
+    from pycalima.pahchem.export_pah_tables import PARENT_UIDS, pahdb_bare_skeletons
+
+    recs = _v400()
+    assert {z: u for z, (u, _) in pahdb_bare_skeletons(PARENT_UIDS[96], recs).items()} == {0: 708, 1: 709, 2: 710}
+    for nc, name in ((24, "C24H12 (18)"), (54, "C54H18 (37)"), (96, "C96H24 (108)")):
+        skel = pahdb_bare_skeletons(PARENT_UIDS[nc], recs)
+        mol = _raw((name,))[0]
+        assert sorted(skel) == sorted(mol.bare)
+        for z, (_, sp) in skel.items():
+            assert sp.nh == 0 and sp.nc == nc and np.array_equal(sp.freqs_cm, mol.bare[z].freqs_cm)
+
+
+def test_pahdb_bare_skeletons_name_the_missing_xml(monkeypatch):
+    """F-3: without PAHdb v4.00 the export raises a FileNotFoundError naming the XML file."""
+    from pycalima._datasets import DatasetUnavailable
+    from pycalima.pahchem import ames_suite
+    from pycalima.pahchem.export_pah_tables import PAHDB_XML, pahdb_bare_skeletons
+
+    def missing(*_):
+        raise DatasetUnavailable("not installed")
+    monkeypatch.setattr(ames_suite, "xml_path", missing)
+    with pytest.raises(FileNotFoundError, match=PAHDB_XML.replace(".", r"\.")):
+        pahdb_bare_skeletons(108)
+
+
+@pytest.mark.parametrize("name, key", [("C24H12 (18)", "C24"), ("C54H18 (37)", "C54"), ("C96H24 (108)", "C96")])
+def test_baseline_carbon_loss_matches_the_population(name, key):
+    """G-BM (i) (F-2, the user's D6): BaselineModel.carbon_loss_rates on PAHdb's bare skeletons by charge, fold included
+    (C96), within 35 % of the population's bare tables at z 0 and +1 (G0 1e3, Kurucz 40 kK cut at 13.6 eV)."""
+    from pycalima.pahchem.baseline import BaselineModel
+    from pycalima.pahchem.export_pah_tables import PARENT_UIDS, pahdb_bare_skeletons
+
+    mol = _raw((name,))[0]
+    pop = P.Population([mol], WINDOWS)
+    env = _env(1e3)
+    shape = P.field_shape(env)
+    stack = {c: pop._interp_g0(t, env.g0, shape) for c, t in pop._bare_stack(shape).items()}
+    bare = {z: sp for z, (_, sp) in pahdb_bare_skeletons(PARENT_UIDS[mol.nc], _v400()).items()}
+    r = BaselineModel(key, mol.species[0], Params()).carbon_loss_rates(env, bare)
+    channels = P.bare_channels(mol, pop.p)
+    assert any(c[0] == "fold" for c in channels) == (mol.nc >= 66)
+    for z in (0, 1):
+        want = sum(n * stack[c][0, z - pop.zmin] for c, n, *_ in channels)
+        assert r[z] == pytest.approx(want, rel=0.35), (z, r[z], want)
