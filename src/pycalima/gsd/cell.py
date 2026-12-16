@@ -153,6 +153,7 @@ class Composition:
     focus: str = "exact"
     isrf_table: object = None
     collector: str = "remove"
+    pah_operator: object = None
     _erosion: dict = field(default_factory=dict, repr=False)
     _collision_model: object = field(default=None, repr=False)
     _collision_key: tuple = field(default=None, repr=False)
@@ -382,6 +383,7 @@ class Precool:
     f_bare: list = field(default_factory=list)
     recombination: list = field(default_factory=list)
     keys: list = field(default_factory=list)
+    pah_states: list = field(default_factory=list)
 
     @property
     def total_heating(self):
@@ -492,7 +494,7 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
         if np.any((np.asarray(c.N, float) > 0.0) & (np.asarray(c.M, float) <= 0.0)):
             c = replace(c, N=np.where(np.asarray(c.M, float) > 0.0, c.N, 0.0))
         a_star, w = area_node(c.grid, c.N, c.M, c.method)
-        st, expl, focus, rec = None, None, None, None
+        st, expl, focus, rec, pah_st = None, None, None, None, None
         parts = _optics_parts(c, inputs) if c.optics is not None else None
         t_d, kap, gap = (None, None, None) if parts is None else (parts["t_d"], parts["kappa"], parts["gap"])
         heat, cool = np.zeros(c.grid.n_bins), np.zeros(c.grid.n_bins)
@@ -525,6 +527,23 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
                     rec = w[:, None] * st.alpha
                 cool = w * st.Lambda
                 focus = _coulomb_factors(c, st, inputs)
+        if c.pah_operator is not None and c.molecular_bins > 0:
+            from .pah_cell import SeamChargeState
+
+            mb = int(c.molecular_bins)
+            pah_st = c.pah_operator.solve(
+                c.N, c.M, inputs.photons, inputs.T, inputs.n_e, n_HI=inputs.n_HI, ions=inputs.ions,
+                G0_bg=inputs.G0_bg, c_red=inputs.c_photons, photon_free=inputs.photon_free,
+            )
+            N_mol = np.asarray(c.N, float)[:mb]
+            heat[:mb] = N_mol * pah_st.heating
+            cool[:mb] = N_mol * pah_st.cooling
+            if recombination:
+                if rec is None:
+                    rec = np.zeros((c.grid.n_bins, pah_st.alpha.shape[1]))
+                rec[:mb] = N_mol[:, None] * pah_st.alpha
+            if st is not None:
+                st = SeamChargeState(st, pah_st, float(c.grid.a_edges[mb]))
         if grain_energy and parts is not None:
             t_d = _balanced_temperature(c, inputs, parts, w, a_star, heat, cool)
         t_bins = np.full(c.grid.n_bins, float(inputs.T_d)) if t_d is None else np.asarray(t_d, float)
@@ -542,7 +561,7 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
         for lst, v in ((out.heating, heat), (out.cooling, cool), (out.states, st), (out.weights, w),
                        (out.area, np.pi * w * a_star ** 2), (out.explosion, expl), (out.t_dust, t_d),
                        (out.absorption, kap), (out.e_gap, gap), (out.focus, focus), (out.f_bare, f_bare),
-                       (out.recombination, rec), (out.keys, law_key)):
+                       (out.recombination, rec), (out.keys, law_key), (out.pah_states, pah_st)):
             lst.append(v)
     return out
 
@@ -1069,9 +1088,11 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                     work[k][1], work[k][2] = N, M
                     _to_gas(gas, d_st, c, r["sink_M"], inputs)
 
-        # Pass 1b: explosion and sputtering/emission per chain
+        # Pass 1b: explosion, sputtering/emission, and PAH evolution (CODE D17) per chain
         for k, c in enumerate(compositions):
             g, N, M, mb, mol0, grain0, over_N, over_M, deposit, jump, state, passive, _ = work[k]
+            N_mol0 = np.asarray(c.N, float)[:mb].copy() if mb else None
+            M_mol0 = np.asarray(c.M, float)[:mb].copy() if mb else None
             expl = None if pre is None else pre.explosion[k]
             law_on = isinstance(expl, DisruptionSamples)
             if law_on:
@@ -1096,6 +1117,22 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                     N, M, dM, jp = sputter(g, N, M, adot, dt, method=c.method, with_jump=True, jump_skip=mb)
                 jump += jp
                 _to_gas(gas, d_st, c, dM, inputs)
+            if c.pah_operator is not None and mb > 0 and pre is not None and k < len(pre.pah_states) \
+                    and pre.pah_states[k] is not None:
+                # CODE D17: extract net Pass 1a/1b fragment source without double counting
+                dN_src = N[:mb] - N_mol0
+                dM_src = M[:mb] - M_mol0
+                N_base = np.where(dN_src < 0.0, N[:mb], N_mol0)
+                M_base = np.where(dM_src < 0.0, M[:mb], M_mol0)
+                sN = np.maximum(dN_src, 0.0) / float(dt)
+                sM = np.maximum(dM_src, 0.0) / float(dt)
+                N_pah, M_pah, dM_pah, jp_pah = c.pah_operator.advance(
+                    N_base, M_base, pre.pah_states[k], dt, source_N=sN, source_M=sM, method=c.method,
+                )
+                N = np.concatenate([N_pah, N[mb:]])
+                M = np.concatenate([M_pah, M[mb:]])
+                jump += jp_pah
+                _to_gas(gas, d_st, c, dM_pah, inputs)
             work[k][1], work[k][2], work[k][9] = N, M, jump
 
         # Pass 2: simultaneous multi-chain exchange (REV-P6) with single CO subtraction (CODE D12)
@@ -1160,7 +1197,14 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             for e, pg in c.atoms_per_gram().items():
                 jump_el[e] = jump_el.get(e, 0.0) + jump * pg
             if mb:
-                duu = max(duu, float(np.max(np.abs(c.M[:mb] - mol0) / (mol0 + floor))))
+                pah_st_k = None if pre is None or k >= len(pre.pah_states) else pre.pah_states[k]
+                if pah_st_k is not None:
+                    non_stiff = pah_st_k.k_cat * float(dt) <= 1.0
+                    if np.any(non_stiff):
+                        duu = max(duu, float(np.max(np.abs(c.M[:mb][non_stiff] - mol0[non_stiff])
+                                                    / (mol0[non_stiff] + floor))))
+                else:
+                    duu = max(duu, float(np.max(np.abs(c.M[:mb] - mol0) / (mol0 + floor))))
             share = float(c.M[-1] / c.M.sum()) if c.grid.overflow and c.M.sum() > 0 else 0.0
             shares.append(share)
             if share > opt.overflow_warn:
@@ -1291,9 +1335,10 @@ def _collisions(c, inputs, opt, state):
     from .shattering import GrainCollisions
     from .velocities import RelativeVelocity
 
+    rel_id = None if c.pair_rule is None else id(c.pair_rule.release)
     key = (inputs.T, inputs.n_H, inputs.v_turb, inputs.L, inputs.rho_gas, inputs.mu_gas, inputs.x_ion,
            inputs.B, inputs.V_AD, inputs.mhd_gyro, id(state), opt.processes, opt.n_speed, opt.table_ppd,
-           opt.alpha_frag, opt.exact_charges, c.collector)
+           opt.alpha_frag, opt.exact_charges, c.collector, rel_id)
     if c._collision_key != key:
         rv = RelativeVelocity(T=inputs.T, n_H=inputs.n_H, mu=1.4, v_turb=inputs.v_turb, L=inputs.L,
                               charges=_charge_provider(state, opt.exact_charges), rho_gas=inputs.rho_gas,

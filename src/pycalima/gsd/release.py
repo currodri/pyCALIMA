@@ -78,8 +78,16 @@ def peak_temperature(energy_ev, n_atoms):
 
 def _ir_per_atom():
     """4 pi int C_abs B_lambda dlambda per carbon atom [erg/s] on ``_T``, from a 1 nm a-C grain (Rayleigh limit)."""
+    from pycalima._datasets import DatasetUnavailable
+
     n_ref = 4.0 / 3.0 * np.pi * 1.6 * (1e-7) ** 3 / M_C
-    c_abs = CARRIERS["aromatic"].cross_sections(np.array([n_ref * M_C]), _LAM_IR)["C_abs"][:, 0] / n_ref
+    try:
+        c_abs = CARRIERS["aromatic"].cross_sections(np.array([n_ref * M_C]), _LAM_IR)["C_abs"][:, 0] / n_ref
+    except DatasetUnavailable:
+        # Analytic Rayleigh-limit IR opacity fallback for aromatic a-C/graphite when DustEM CM20 is absent
+        # (kappa_abs(100 um) = 30 cm^2/g, beta = 2, capped at geometric pi a^2 / n_ref at short IR wavelengths).
+        kappa = 30.0 * (100.0 / _LAM_IR) ** 2
+        c_abs = np.minimum(kappa * M_C, np.pi * (1e-7) ** 2 / n_ref)
     lam = _LAM_IR * 1e-4
     out = np.empty(_T.size)
     for k, t in enumerate(_T):
@@ -140,3 +148,74 @@ def s_eff(r_abs, p_th, t_bury, y_pd=Y_PD_DEFAULT):
     with np.errstate(invalid="ignore", over="ignore"):
         x = np.where(rate > 0.0, rate * t, 0.0)
     return 1.0 / (1.0 + x)
+
+
+
+def cell_release_fn(a_mol_edges, a_host_edges, photons, G0_bg=0.0, c_red=C_L, da_dt=0.0,
+                    y_pd=Y_PD_DEFAULT, rho=1.6, n_mol=6, n_host=12):
+    """Build a fast, vectorized ``S_eff(a_molecule, a_host)`` callable for ``PairRule.release``.
+
+    Tabulates single-photon thermal release ``p_thermal`` on a ``(n_mol, n_host)`` log-radius grid over the
+    molecule and host size ranges and interpolates bilinearly in ``(ln a_mol, ln a_host)``, avoiding scalar Python
+    loops inside ``PairRule.apply``. ``da_dt`` [cm/s] is the host's growth rate (0 -> ``t_bury = inf``)."""
+    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+
+    a_m_grid = np.geomspace(float(a_mol_edges[0]), float(a_mol_edges[1]), int(n_mol))
+    a_h_grid = np.geomspace(float(a_host_edges[0]), float(a_host_edges[1]), int(n_host))
+    nc_grid = 4.0 / 3.0 * np.pi * rho * a_m_grid ** 3 / M_C
+    # Group fluxes F_g [photons cm^-2 s^-1] and mean energies E_g [eV]
+    energies = []
+    fluxes = []
+    if photons is not None:
+        N = np.asarray(photons.N, float)
+        egy = np.asarray(photons.egy, float)
+        for ng, eg in zip(N, egy):
+            if ng > 0.0 and eg > 0.0:
+                energies.append(float(eg))
+                fluxes.append(float(c_red) * float(ng))
+    if G0_bg > 0.0:
+        E_hab = np.geomspace(6.0, 13.6, 64)
+        u_E = np.array([Mathis83_radiation_field(float(x)) for x in E_hab], float)
+        u_hab = float(np.trapezoid(u_E, E_hab))
+        n_E = u_E * (float(G0_bg) * 5.29e-14 / max(u_hab, 1e-300)) / (E_hab * EV)
+        n_tot = float(np.trapezoid(n_E, E_hab))
+        f_bg = C_L * n_tot
+        e_bg = float(np.trapezoid(n_E * E_hab, E_hab) / max(n_tot, 1e-300))
+        if f_bg > 0.0:
+            energies.append(e_bg)
+            fluxes.append(f_bg)
+
+    if not fluxes:
+        return lambda a_mol, a_host: np.ones(np.broadcast(np.asarray(a_mol, float), np.asarray(a_host, float)).shape)
+
+    # Approximate UV absorption cross-section per C atom (~1e-18 cm^2/C, THEMIS/LD01 UV plateau)
+    sigma_c_uv = 1.0e-17
+    R_tab = np.zeros((a_m_grid.size, a_h_grid.size))
+    for i, nc in enumerate(nc_grid):
+        for j, ah in enumerate(a_h_grid):
+            rate = 0.0
+            for eg, fg in zip(energies, fluxes):
+                r_abs = nc * sigma_c_uv * fg
+                rate += r_abs * (p_thermal(float(nc), float(ah), eg, rho=rho) + float(y_pd))
+            R_tab[i, j] = rate
+
+    t_b = float(burial_time(da_dt)) if np.ndim(da_dt) == 0 else None
+    la_m = np.log(a_m_grid)
+    la_h = np.log(a_h_grid)
+
+    def _seff(a_mol, a_host):
+        am, ah = np.broadcast_arrays(np.asarray(a_mol, float), np.asarray(a_host, float))
+        fm = np.clip((np.log(np.maximum(am, 1e-30)) - la_m[0]) / max(la_m[-1] - la_m[0], 1e-30) * (la_m.size - 1),
+                     0.0, la_m.size - 1 - 1e-9)
+        fh = np.clip((np.log(np.maximum(ah, 1e-30)) - la_h[0]) / max(la_h[-1] - la_h[0], 1e-30) * (la_h.size - 1),
+                     0.0, la_h.size - 1 - 1e-9)
+        im, ih = fm.astype(int), fh.astype(int)
+        wm, wh = fm - im, fh - ih
+        R = ((1.0 - wm) * ((1.0 - wh) * R_tab[im, ih] + wh * R_tab[im, ih + 1])
+             + wm * ((1.0 - wh) * R_tab[im + 1, ih] + wh * R_tab[im + 1, ih + 1]))
+        tb = t_b if t_b is not None else burial_time(np.asarray(da_dt, float))
+        with np.errstate(over="ignore", invalid="ignore"):
+            x = R * tb
+            return np.where(R <= 0.0, 1.0, np.where(np.isinf(x), 0.0, 1.0 / (1.0 + x)))
+
+    return _seff
