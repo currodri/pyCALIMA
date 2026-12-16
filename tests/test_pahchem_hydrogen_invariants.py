@@ -543,15 +543,17 @@ def test_h_sink_holds_proton_source_with_a_routed_top():
 
 # -- second review (S1-S4) ------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("cell", ["translucent", "hot"])
-def test_loss_rates_protons_are_the_chains_weighted_by_member(cell):
-    """Review S4: ``loss_rates``' "Hp" is the chain's own proton emission (``_chain_terms``' lhp: N_H0 on charge_matrix's
-    fractions, N_H0-1 ... on ``_charge_deh``'s) weighted by the hydrogenation fractions, to 1e-12 (before: its deposits
-    all on f, 5.5e-5 off for C54H18 in the hot cell)."""
+def test_loss_rates_protons_are_the_chains_proton_flow(cell):
+    """Clean-up topic 6, C1 (G-Hp): ``loss_rates``' "Hp" is every proton the charge-averaged chain emits,
+    ``_chain_h_flows``' "protons" (the deep states and the past-top protons included), to 1e-12; it is at least the
+    emitting states' share (review S4's quantity: ``_chain_terms``' lhp weighted by the hydrogenation fractions)."""
     pop, env = (_pop(Params(hot_gas=True)), HOT) if cell == "hot" else (_pop(), CELLS[cell])
     assert pop._two_solves(env)
+    hp = pop.loss_rates(env)["Hp"]
+    np.testing.assert_allclose(hp, pop._chain_h_flows(env)["protons"], rtol=1e-12, atol=0.0)
     h = pop.emission_weights(env).sum(axis=1)
-    want = (h * pop._chain_terms(env, protons=True)[5]).sum(axis=1)
-    np.testing.assert_allclose(pop.loss_rates(env)["Hp"], want, rtol=1e-12, atol=0.0)
+    emitting = (h * pop._chain_terms(env, protons=True)[5]).sum(axis=1)
+    assert np.all(hp >= emitting * (1.0 - 1e-12))
 
 
 def test_bare_skeleton_destruction_takes_the_dehydrogenated_fractions(monkeypatch):

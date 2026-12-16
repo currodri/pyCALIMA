@@ -5283,26 +5283,32 @@ class Population:
         return out
 
     def loss_rates(self, env):
-        """{"C2H2": C2H2 losses, "Hp": proton emissions} [s^-1 per molecule] at ``env``: the loss tables at its G0 and the
-        deposits (``_deposit_losses``; N_H0's on ``charge_matrix``'s fractions, the others on ``_charge_deh``'s), weighted
-        over charge and the emitting hydrogenation states N_H0 ... N_H0-3
-        (``emission_weights``; the deeper states and the bare skeleton are not in them). A C2H2 loss destroys the molecule
-        as the library holds it (C_{N-2}H_{N_H-2} is another). With ``Params.hydrogen_chain = "joint"`` each deposit's losses
-        are taken in its source state's own share (``_joint_weights``), not in the product of the charge and hydrogenation
-        marginals."""
+        """{"C2H2": C2H2 losses, "Hp": proton emissions} [s^-1 per molecule] at ``env``.
+
+        - "C2H2": the loss tables at its G0 and the deposits (``_deposit_losses``; N_H0's on ``charge_matrix``'s
+          fractions, the others on ``_charge_deh``'s), weighted over charge and the emitting hydrogenation states
+          N_H0 ... N_H0-3 (``emission_weights``; the deeper states and the bare skeleton are not in them). A C2H2 loss
+          destroys the molecule as the library holds it (C_{N-2}H_{N_H-2} is another).
+        - "Hp": every proton the chain emits, ``_chain_h_flows``' "protons" (the tables' and the deposits' of every
+          H-bearing state, the states past N_H0-3 on the chain's mapping, and those past an emission-limited top), the
+          quantity the joint chain returns too (clean-up topic 6, C1; until then the emitting states' tables and deposits
+          only, 2.6e-29 instead of 1.6e-15 s^-1 for C22H14 at G0 1e4).
+
+        With ``Params.hydrogen_chain = "joint"`` each deposit's losses are taken in its source state's own share
+        (``_joint_weights``), not in the product of the charge and hydrogenation marginals, and "Hp" is the network's
+        proton flux."""
         if self._joint_on():
             return self._joint_sums(self._joint_weights(env, bare=False), env, ("C2H2", "Hp"))
         W = self.emission_weights(env)
         shape = field_shape(env)
-        _, _, tab_c, tab_hp = self._ladders(shape)
-        _, _, dlc, dlhp = self._deposit_losses(env)
+        tab_c = self._ladders(shape)[2]
+        dlc = self._deposit_losses(env)[2]
         if self._two_solves(env):         # N_H0-1 ... on their own charge fractions, as emission_weights (review S4)
-            _, _, dc, dhp = self._deposit_losses(env, self._charge_deh(env))
+            dc = self._deposit_losses(env, self._charge_deh(env))[2]
             dlc = np.concatenate([dlc[:, :1], dc[:, 1:]], axis=1)
-            dlhp = np.concatenate([dlhp[:, :1], dhp[:, 1:]], axis=1)
         h = W.sum(axis=1)
         return {"C2H2": np.einsum("szk,szk->s", W, self._interp_g0(tab_c, env.g0, shape)) + (h * dlc).sum(axis=1),
-                "Hp": np.einsum("szk,szk->s", W, self._interp_g0(tab_hp, env.g0, shape)) + (h * dlhp).sum(axis=1)}
+                "Hp": self._chain_h_flows(env)["protons"]}
 
     def chain_overflow(self, env):
         """Steps out of each molecule's ladder that the chain does not hold [s^-1 per molecule]: the ionisations, and the
