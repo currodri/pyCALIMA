@@ -86,5 +86,4 @@ pah-photophysics/index
 radiation
 carbon-optics
 grain-hydrogen
-pah-hydrogen
 ```
