@@ -1,0 +1,198 @@
+"""Invariants of carbon-skeleton loss and destruction (clean-up topic 6, A1): the books of ``destruction_rates`` (G-book),
+its frozen key set (G-keys: ``gsd.pah_kernels`` raises on unknown keys), the inverse-Laplace channels' canonical
+average (G-ilt), the RRKM channels against transition-state theory (G-c2h2), the top charge and the proton barrier
+(G-top), and Léger+89's own numbers (G-Leger); on PAHdb v4.00's C22H14 (301), C24H12, C54H18 and C96H24, Kurucz 40 kK
+cut at 13.6 eV, G0 1e2 and 1e4, n_H 1e4, n_e 1, T 500 K.
+
+Ported from the topic's code-scan checks (results/pahchem/cleanup_2026-12/06-destruction/code, c02, c03, c05, c06).
+"""
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from pycalima.pahchem import dos, impact, rates
+from pycalima.pahchem import population as P
+from pycalima.pahchem.baseline import CARBON_LOSS, Environment, Params
+
+NAMES = ("C22H14 (301)", "C24H12 (18)", "C54H18 (37)", "C96H24 (108)")
+WINDOWS = {"all": (1.0, 1e4)}
+G0S = (1e2, 1e4)
+KB_EV = 8.617333262e-5
+H_EV_S = 4.135667696e-15
+#: the keys of ``destruction_rates`` that are not bare-skeleton channels (``gsd.pah_kernels._NOT_CHANNELS`` holds them):
+#: frozen, since the GSD kernels raise on any other
+FROZEN = {"C2H2", "explosions", "Cp", "Cp_atoms", "cr_beyond", "hot_beyond", "knockout", "events", "carbon"}
+_CACHE = {}
+
+
+def _env(g0):
+    return Environment("pdr", g0, 1e4, 1.0, 500.0, 40000)
+
+
+def _raw(names=NAMES):
+    if "lib" not in _CACHE:
+        import v400_records
+
+        _CACHE["lib"] = P.library_v400(v400_records.records())
+    by = {m.name: m for m in _CACHE["lib"]}
+    return [by[n] for n in names]
+
+
+def _pop(branch):
+    if branch not in _CACHE:
+        p = Params() if branch == "charge_averaged" else replace(Params(), hydrogen_chain="joint", superh_levels=0)
+        _CACHE[branch] = P.Population(_raw(), WINDOWS, params=p)
+    return _CACHE[branch]
+
+
+def _books(pop, d):
+    """(events, carbon) recomputed from the parts of ``destruction_rates``' output ``d`` (G-book)."""
+    events, carbon = np.zeros(len(pop.library)), np.zeros(len(pop.library))
+    for s, mol in enumerate(pop.library):
+        nc_lost = {name: n for name, n, *_ in P.bare_channels(mol, pop.p)}
+        parts = [k for k in d if k not in ("events", "carbon", "Cp_atoms")]
+        events[s] = sum(d[k][s] for k in parts)
+        carbon[s] = (sum(nc_lost.get(k, 0) * d[k][s] for k in parts) + 2.0 * d["C2H2"][s] + d["knockout"][s]
+                     + mol.nc * (d["explosions"][s] + d["cr_beyond"][s] + d["hot_beyond"][s]) + d["Cp_atoms"][s])
+    return events, carbon
+
+
+# -- G-book, G-keys -------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("branch", ["charge_averaged", "joint"])
+@pytest.mark.parametrize("g0", G0S)
+def test_destruction_books_close(branch, g0):
+    """G-book: "events" = the sum of every part but "Cp_atoms" and "carbon" = sum n_C(channel) rate + 2 C2H2 + knockout
+    + N_C (explosions + cr_beyond + hot_beyond) + Cp_atoms, both to 1e-12, in both branches; every part >= 0."""
+    pop = _pop(branch)
+    d = pop.destruction_rates(_env(g0))
+    events, carbon = _books(pop, d)
+    np.testing.assert_allclose(d["events"], events, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(d["carbon"], carbon, rtol=1e-12, atol=0.0)
+    for k, v in d.items():
+        assert np.all(v >= 0.0), k
+    assert np.all(d["events"] > 0.0)
+
+
+@pytest.mark.parametrize("g0", G0S)
+def test_destruction_key_set_is_frozen(g0):
+    """G-keys: both branches return the frozen keys and the bare skeleton's channels (``bare_channels``) only, the same
+    set; ``gsd.pah_kernels.carbon_split`` splits each molecule's joint observables."""
+    from pycalima.gsd.pah_kernels import carbon_split
+
+    env = _env(g0)
+    ca, jt = _pop("charge_averaged"), _pop("joint")
+    channels = {name for m in ca.library for name, *_ in P.bare_channels(m, ca.p)}
+    assert set(ca.destruction_rates(env)) == FROZEN | channels
+    assert set(jt.destruction_rates(env)) == set(ca.destruction_rates(env))
+    assert set(ca.loss_rates(env)) == set(jt.loss_rates(env)) == {"C2H2", "Hp"}
+    for W, mol in zip(jt.joint_state_observables(env), jt.library):
+        assert set(W) - FROZEN - channels <= {"h2", "heating", "cooling", "absorbed", "Hp"}
+        carbon_split(W, float(mol.nc), {name: n for name, n, *_ in P.bare_channels(mol, jt.p)})
+
+
+# -- G-ilt, G-c2h2 --------------------------------------------------------------------------------------------------
+def _ilt_entries():
+    out = [(f"{key} {name}", a, e0) for key, (form, frags) in CARBON_LOSS.items() if form == "ilt"
+           for name, (_, a, e0) in frags.items()]
+    return out + [("fold", *P.BARE_FOLD)]
+
+
+@pytest.mark.parametrize("entry", _ilt_entries(), ids=lambda e: e[0])
+def test_inverse_laplace_canonical_average_is_arrhenius(entry):
+    """G-ilt: every inverse-Laplace channel (Léger+89 eq. 8) on PAHdb's bare C24 at a 1 cm^-1 grain: the canonical
+    average equals A exp(-E0/kT) within 1e-3 at 1500-4000 K."""
+    _, a, e0 = entry
+    f = np.sort(np.asarray(_raw(("C24H12 (18)",))[0].bare[0].freqs_cm, float))
+    E, counts = dos.beyer_swinehart(f, 60.0 * dos.CM_PER_EV, 1.0)
+    k = rates.inverse_laplace_arrhenius(E, counts, a, e0 * dos.CM_PER_EV)
+    for T in (1500.0, 2500.0, 4000.0):
+        assert rates.thermal_rate(E, counts, k, T) / (a * np.exp(-e0 / (KB_EV * T))) == pytest.approx(1.0, abs=1e-3)
+
+
+def _lnq(freqs, T):
+    return float(-np.sum(np.log(-np.expm1(-np.asarray(freqs) / (dos.KB_CM * T)))))
+
+
+@pytest.mark.parametrize("channel, grain, tol", [("C2H2", 1.0, 0.03), ("C2H2", 0.5, 0.02), ("Hp", 1.0, 0.02)])
+def test_rrkm_thermal_average_is_transition_state_theory(channel, grain, tol):
+    """G-c2h2: the RRKM channels of ``loss_extras`` (C2H2, the C-C stretch removed; Hp, the H-loss transition state) on
+    C22H14+'s modes, counted to 25 eV: <k>_RRKM = (kT/h) (Q_TS/Q) exp(-E0/kT) at 800-1500 K, within 2 %; for C2H2 on the
+    loss grids' 1 cm^-1 grain within 3 % (0.976: the loose transition state's lowest mode, 9.6 cm^-1, is rounded to the
+    grain; 0.99 at 0.5 cm^-1)."""
+    mol = P.calibrate_thresholds(_raw(("C22H14 (301)",)), Params())[0]
+    name, e0, ds, _, coord = next(c for c in P.loss_extras(mol, 1, mol.nh, Params()) if c[0] == channel)
+    f = np.sort(np.asarray(mol.species[1].freqs_cm, float))
+    ts = rates.transition_state_for_entropy(f, coord, ds, n_scaled=5)
+    E, counts = dos.beyer_swinehart(f, 25.0 * dos.CM_PER_EV, grain)
+    k = rates.rrkm(E, counts, ts, e0 * dos.CM_PER_EV, degeneracy=1.0)
+    for T in (800.0, 1000.0, 1500.0):
+        tst = KB_EV * T / H_EV_S * np.exp(_lnq(ts, T) - _lnq(f, T) - e0 / (KB_EV * T))
+        assert rates.thermal_rate(E, counts, k, T) / tst == pytest.approx(1.0, abs=tol), (channel, T)
+
+
+def test_loss_grid_c2h2_rate_matches_an_untilted_count():
+    """G-c2h2 (grain): C110H30+'s C2H2 rate at 20 eV on the population's loss grid (1 cm^-1, tilted where the count
+    would overflow) is within 3 % of the rate on an untilted 1 cm^-1 count (the soft transition-state modes are 2-10
+    cm^-1 for N_C >= 30)."""
+    p = Params()
+    mol = P.calibrate_thresholds(_raw(("C110H30 (183)",)), p)[0]
+    sp = mol.species[1]
+    f = np.sort(np.asarray(sp.freqs_cm, float))
+    a = np.asarray(sp.einstein_a, float)[np.argsort(np.asarray(sp.freqs_cm, float))]
+    extra = [c for c in P.loss_extras(mol, 1, mol.nh, p) if c[0] == "C2H2"]
+    cm, E, counts, beta = P._loss_grid(f, a, 45.0)
+    pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
+    i = int(np.argmin(np.abs(cm.energy_cm / dos.CM_PER_EV - 20.0)))
+    k_grid = P._extra_rates(f, E, counts, pick, beta, extra)["C2H2"][i]
+    E1, c1 = dos.beyer_swinehart(f, 21.0 * dos.CM_PER_EV, 1.0)
+    _, e0, ds, deg, coord = extra[0]
+    k1 = rates.rrkm(E1, c1, rates.transition_state_for_entropy(f, coord, ds, n_scaled=5), e0 * dos.CM_PER_EV,
+                    degeneracy=deg)
+    j = int(np.argmin(np.abs(E1 - cm.energy_cm[i])))
+    assert k_grid / k1[j] == pytest.approx(1.0, abs=0.03)
+
+
+# -- G-top, G-Leger -------------------------------------------------------------------------------------------------
+def test_top_charge_is_monotone_and_pinned():
+    """G-top: ``impact.coulomb_limit`` does not decrease over N_C 20-500, with the tops of its docstring (C96 19, C110 20,
+    C150 24, C216 29, C400 40; Holm+11's rule C150 26, C216 32)."""
+    from pycalima.models.dust_charge import disruption
+
+    tops = [impact.coulomb_limit(n) for n in range(20, 501)]
+    assert all(b >= a for a, b in zip(tops, tops[1:]))
+    assert {n: impact.coulomb_limit(n) for n in (96, 110, 150, 216, 400)} == {96: 19, 110: 20, 150: 24, 216: 29, 400: 40}
+    assert impact.coulomb_limit(150, disruption.HOLM11) == 26
+    assert impact.coulomb_limit(216, disruption.HOLM11) == 32
+
+
+def test_proton_barrier_bounded_and_falling_with_charge():
+    """G-top: the proton-emission E0 of ``loss_extras`` (max(D, B, 0)) is >= 0 and does not rise with z along the
+    extended ladders of C24H12, C54H18 and C96H24."""
+    p = Params()
+    for mol in P.calibrate_thresholds(_raw(("C24H12 (18)", "C54H18 (37)", "C96H24 (108)")), p):
+        mol = P.extend_ladder(mol, p.disruption)
+        e0 = [dict((c[0], c[1]) for c in P.loss_extras(mol, z, mol.nh, p))["Hp"] for z in mol.charges if z >= 1]
+        assert min(e0) >= 0.0 and all(b <= a + 1e-12 for a, b in zip(e0, e0[1:])), (mol.name, e0)
+
+
+def _leger_modes(n):
+    """Léger+89 Table 1's dehydrogenated mode column, scaled to 3N - 6 modes (lit/scripts/leger_k.py)."""
+    n2 = {1650: 5, 1550: 5, 1450: 9, 1350: 2, 1050: 3, 950: 9, 650: 7, 550: 7, 450: 5, 350: 9, 250: 1, 150: 4}
+    s = 3 * n - 6
+    out = [f for f, c in n2.items() for _ in range(int(round(c * s / 66.0)))]
+    out += [650] * max(s - len(out), 0)
+    return np.array(sorted(out[:s]), float)
+
+
+def test_leger89_rates_reproduce_their_size_scale():
+    """G-Leger: the "leger89" channels (C + C2 + C3) on Léger+89's own modes at U = 10 eV: within x3 of 1e-10 s^-1 at
+    N_C 26 and <= 1e-12 s^-1 at N_C 30 (their critical size for survival)."""
+    form, frags = CARBON_LOSS["leger89"]
+    k = {}
+    for n in (26, 30):
+        E, counts = dos.beyer_swinehart(_leger_modes(n), 10.5 * dos.CM_PER_EV, 1.0)
+        i = int(np.argmin(np.abs(E - 10.0 * dos.CM_PER_EV)))
+        k[n] = sum(rates.inverse_laplace_arrhenius(E, counts, a, e0 * dos.CM_PER_EV)[i] for _, a, e0 in frags.values())
+    assert 1e-10 / 3 <= k[26] <= 3e-10
+    assert k[30] <= 1e-12
