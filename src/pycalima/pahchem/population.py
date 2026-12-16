@@ -106,7 +106,11 @@ the molecules' abundances are fitted. In outline:
   photo-loss of the extra H and the molecules climb to the ladder's top
   ("at_cap" of ``hydrogenation_summary``: where it holds more than a few per
   cent the cap, not the chemistry, sets the super-hydrogenation; report it with
-  every super-H quantity). The deep chain still binds there at 24 levels.
+  every super-H quantity). With the anion and entropy defaults (topic 5b
+  G-cap, Draine 100 K) C54 and C96 stay below the cap in every chain (at_cap
+  < 0.011 in andrews16 K=4, < 1e-7 in deep K=8-24), but coronene still binds
+  in dense gas with old-star light (n_H 1e4, G0 1e-3, optical_isrf 1: at_cap
+  0.97 in andrews16 K=4, 0.39 / 0.32 / 0.18 in deep K=8 / 12 / 24).
 - **Emission** (``Population.band_fluxes``). The exact microcanonical cascade
   of each charge state for one absorbed photon (``emission.cascade_photons``),
   folded with that state's heating spectrum. Recurrent fluorescence (RF):
