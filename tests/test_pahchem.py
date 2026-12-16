@@ -1387,9 +1387,10 @@ def test_pahchem_carbon_loss_parameter_sets(pah_states):
     bare = PAHSpecies.from_states_file(pah_states / "C54_0.dat")
     env = Environment("t", 1e4, 1.0, 1.0, 100.0, teff_k=None)
     r = {name: BaselineModel("C54", sp, Params(carbon_loss=name, de_cm=600.0, e_max_ev=40.0))
-         .carbon_loss_rates(env, bare)[0] for name in ("micelotta10b", "leger89", "c60_cage")}
+         .carbon_loss_rates(env, bare)[0] for name in ("micelotta10b", "leger89", "c60_cage", "c60_berne15")}
     assert Params().carbon_loss == "leger89"
     assert r["micelotta10b"] > 1e3 * r["leger89"] > 1e5 * r["c60_cage"] > 0, r
+    assert r["c60_cage"] > r["c60_berne15"] > 0, r     # Matt+01's is the faster C60 set below ~9200 K (topic 6, D-4)
 
 
 def test_carbon_loss_cache_follows_the_bare_skeleton(pah_states):

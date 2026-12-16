@@ -433,13 +433,19 @@ RF_SPECTRA = {"C24": {1: "coronene"}, "C54": {1: "circumcoronene"}}      # mallo
 
 #: Carbon loss from the bare skeleton: name -> (rate form, {fragment: (n_C, A [s^-1] or dS [J/K/mol], E0 [eV])}).
 #:
-#: - "leger89": Leger+89 Table 2, from graphite sublimation, inverse-Laplace form (grade C; the default).
-#: - "c60_cage": C2 loss of C60+ (Matt+01): the slow bound if bare flakes fold into cages first.
+#: - "leger89": Leger+89 Table 2, from graphite sublimation, inverse-Laplace form (their eq. 8; grade C; the default).
+#: - "c60_cage": C2 loss of the C60 cage, Matt+01 (5e19 s^-1, 10.0 eV) as Berné+15 section 2.2.4 quote it (Matt+01 itself
+#:   not read): the faster of the two literature C60 sets, x148 Berné's standard at 2000 K and x18 at 3000 K (equal at
+#:   ~9200 K). Until clean-up topic 6 (D-4) labelled "the slow bound".
+#: - "c60_berne15": C2 loss of the C60 cage, Berné+15's standard (2.0e20 s^-1, 11.1 eV; Zhang+92, Gluch+04 11.2 eV),
+#:   inverse-Laplace form; opt-in (the user's D4 of 2026-12-16).
 #: - "micelotta10b": C2H2 loss from small cations raised to a 1e8 yr lifetime (Micelotta+10b, as
-#:   Murga & Wiebe 2022 "Arrh. 2"), RRKM; not a bare-skeleton value, the fast bound (grade D).
+#:   Murga & Wiebe 2022 "Arrh. 2"), RRKM, E0 lifetime-calibrated (1e8 yr for 50 C; their fit 3.65 eV); not a
+#:   bare-skeleton value, the fast bound (grade D).
 CARBON_LOSS = {
     "leger89": ("ilt", {"C": (1, 6.2e15, 7.37), "C2": (2, 3.5e17, 8.49), "C3": (3, 1.5e18, 7.97)}),
     "c60_cage": ("ilt", {"C2": (2, 5.0e19, 10.0)}),
+    "c60_berne15": ("ilt", {"C2": (2, 2.0e20, 11.1)}),
     "micelotta10b": ("rrkm", {"C2": (2, 10.0 * 4.184, 4.6)}),
 }
 
