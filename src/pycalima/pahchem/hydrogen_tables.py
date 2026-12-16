@@ -25,12 +25,14 @@ E0, drive their loss; clean-up topic 5b, F-6, the user's D6): in a shielded node
 the code scan's c05, before the defaults of D1 and D2) C24H12 0.996 with ``optical_isrf`` 0 against 0.039 with 1,
 C54H18 1.000 against 0.014; deep, 24 levels, C54H18 <N_H>/N_H0 2.21 against 1.00. The tables cannot know a node's attenuation:
 conditions are inputs, so the caller passes the shielded cell's optical field (``--optical-isrf``), and the stamp
-records it.
+hashes it (``read_bin`` checks it against the caller's).
 
 Every written table carries a stamp (``STAMP_VERSION``; ``stamp``): the .dat header line ``# pahchem-hydrogen v2;
 pycalima <version>; params <hash>`` and the npz keys ``stamp_version``, ``params_hash`` and ``params_repr`` (the Params
-fields that differ from the defaults, SUPERH_VERSION and the threshold calibration, hashed). ``read_bin`` raises on a
-missing or older stamp, or a hash that is not the caller's Params' (clean-up topic 5b, F-1).
+fields that differ from the defaults). The hash covers every Params field, SUPERH_VERSION, the threshold calibration,
+``optical_isrf`` and ``threshold_shifts``' tables (LADDER, LAWS, DRIFT, ODD_LAWS: code-level physics such as topic 5b
+item H's DRIFT). ``read_bin`` raises on a missing or older stamp, or a hash that is not the caller's (clean-up topic 5b,
+F-1 and review R3). Other code-level physics (rates, cross-sections) is not hashed: the code version is recorded only.
 
     python -m pycalima.pahchem.hydrogen_tables --bin 20 42 --workers 16 --out results/carbon_plan/hydrogen_tables
 """
@@ -59,20 +61,23 @@ def default_params(**over):
     return Params(hydrogen_chain="joint", **over)
 
 
-def stamp(params):
-    """(header line, {"stamp_version", "params_hash", "params_repr"}) of tables built with ``params``: the code version
-    (the git commit of the source tree, else the installed version) and the sha1 (16 hex digits) of every Params field,
-    SUPERH_VERSION and the threshold calibration (CALIBRATED_SHIFTS); params_repr lists the fields that differ from the
-    defaults, for the reader. Every field is hashed, so a changed default (clean-up topic 5b D2's super-H dS) changes
-    the hash too."""
+def stamp(params, optical_isrf=OPTICAL_ISRF):
+    """(header line, {"stamp_version", "params_hash", "params_repr"}) of tables built with ``params`` and
+    ``optical_isrf``: the code version (the git commit of the source tree, else the installed version) and the sha1 (16
+    hex digits) of every Params field, SUPERH_VERSION, the threshold calibration (CALIBRATED_SHIFTS), ``optical_isrf``
+    and ``threshold_shifts``' tables; params_repr lists the fields that differ from the defaults, for the reader. Every
+    field is hashed, so a changed default (clean-up topic 5b D2's super-H dS) changes the hash too."""
     import hashlib
     import subprocess
     from dataclasses import fields
 
     import pycalima
     from pycalima.pahchem import population
+    from pycalima.pahchem import threshold_shifts as ts
 
-    full = f"{params!r}; SUPERH_VERSION {population.SUPERH_VERSION}; CALIBRATED_SHIFTS {population.CALIBRATED_SHIFTS!r}"
+    shifts = (ts.LADDER, ts.LAWS, ts.DRIFT, ts.ODD_LAWS, ts.DIFFUSE_EA_EV, ts.LAW_NC)
+    full = (f"{params!r}; SUPERH_VERSION {population.SUPERH_VERSION}; CALIBRATED_SHIFTS {population.CALIBRATED_SHIFTS!r}"
+            f"; optical_isrf {float(optical_isrf)!r}; threshold_shifts {shifts!r}")
     h = hashlib.sha1(full.encode()).hexdigest()[:16]
     default = type(params)()
     diff = {f.name: getattr(params, f.name) for f in fields(params) if getattr(params, f.name) != getattr(default, f.name)}
@@ -85,14 +90,14 @@ def stamp(params):
             {"stamp_version": STAMP_VERSION, "params_hash": h, "params_repr": repr(diff)})
 
 
-def read_bin(path, params):
-    """{key: array} of a ``write_bin`` npz, after checking its stamp against ``params`` (the Params the caller would
-    build them with, ``default_params``): raises ValueError on a missing or older stamp, or another params hash."""
+def read_bin(path, params, optical_isrf=OPTICAL_ISRF):
+    """{key: array} of a ``write_bin`` npz, after checking its stamp against ``params`` and ``optical_isrf`` (what the
+    caller would build them with, ``default_params``): raises ValueError on a missing or older stamp, or another hash."""
     with np.load(path) as d:
         out = {k: d[k] for k in d.files}
     if "stamp_version" not in out or int(out["stamp_version"]) < STAMP_VERSION:
         raise ValueError(f"{path}: no pahchem-hydrogen v{STAMP_VERSION} stamp (an older table: rebuild it)")
-    want = stamp(params)[1]["params_hash"]
+    want = stamp(params, optical_isrf)[1]["params_hash"]
     if str(out["params_hash"]) != want:
         raise ValueError(f"{path}: built with params {out['params_hash']} ({out['params_repr']}), not {want}: rebuild it")
     return out
@@ -168,7 +173,7 @@ def write_bin(out, label, axes, tables, mols, weights, settings, params=None):
     nc, nh0 = float(w @ [m.nc for m in mols]), float(w @ [m.nh for m in mols])
     k = 0.5 * tables["carbon"]
     log_k = np.where(k > 10.0 ** FLOOR, np.log10(np.maximum(k, 1e-300)), FLOOR)
-    line, keys = stamp(default_params() if params is None else params)
+    line, keys = stamp(default_params() if params is None else params, settings.get("optical_isrf", OPTICAL_ISRF))
     header = [line, f"# pahchem joint-chain carbon-loss rate per molecule, bin {label}: {len(mols)} PAHdb v4.00 molecules, "
               f"N_C {min(m.nc for m in mols)}-{max(m.nc for m in mols)} (weighted mean {nc:.1f}, N_H0 {nh0:.1f})",
               "# Source: pycalima.pahchem.hydrogen_tables (Population, Params.hydrogen_chain = 'joint'; "

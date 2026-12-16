@@ -181,8 +181,9 @@ def test_joint_anion_rule_options():
 
 
 def test_joint_anion_rules_are_bitwise_without_super_h():
-    """G-AD's strict part: with no super-hydrogenated states the anion rule has nothing to act on, so every value gives
-    the same joint chain, bitwise."""
+    """G-AD's strict part: with no super-hydrogenated states (K = 0) every anion rule gives the same joint chain,
+    bitwise. It guards that the rule stays out of N_H < N_H0 (associative detachment alone there, B1): a rule leaking
+    below N_H0 would break it."""
     env = CELLS["translucent"]
     base = replace(Params(), hydrogen_chain="joint", superh_levels=0, threshold_shifts="none")
     ref = _pop(base)._chain_distributions(env)
@@ -226,6 +227,27 @@ def test_superh_loss_takes_andrews_entropy_and_perturbations_bracket_it():
     assert Params().h_superh_ds == 55.6 and Params().h_superh_e0 == (1.40, 1.55)
     lo, hi = PERTURBATIONS["superH dS 55.6 -> 12 / 20.9"]
     assert lo == {"h_superh_ds": 12.0} and hi == {"h_superh_ds": 20.9}
+
+
+def test_baseline_superh_loss_reads_its_entropy(model_data):
+    """BaselineModel's extra-H loss (RRKM over a transition state of entropy ``h_superh_ds``) rises from dS 12 to 55.6 at
+    every energy, towards the high-energy limit exp(ddS/R) from below (12.5 near threshold to 180 against 189 for
+    coronene's first extra H)."""
+    from pycalima.pahchem.baseline import BaselineModel
+    from pycalima.pahchem.molecule import PAHSpecies
+
+    f = model_data / "PAH_states" / "C24H12_0.dat"
+    if not f.exists():
+        pytest.skip("model_data/PAH_states/ has no C24H12 modes")
+    sp = PAHSpecies.from_states_file(f)
+    k = {}
+    for ds in (12.0, 55.6):
+        bm = BaselineModel("C24", sp, replace(Params(), h_superh_ds=ds))
+        k[ds] = bm._channel_rate(bm.nh0 + 1, 0, "H")
+    live = k[12.0] > 0.0
+    assert np.array_equal(live, k[55.6] > 0.0) and live.sum() > 100
+    q, limit = k[55.6][live] / k[12.0][live], np.exp((55.6 - 12.0) / 8.314462618)
+    assert np.all(q > 1.0) and np.all(q <= limit * (1 + 1e-9)) and q.max() > 0.9 * limit
 
 
 def test_cation_kept_barriers_follow_the_option():
@@ -291,7 +313,8 @@ def test_er_normalisation_scales_with_the_site_count():
 def test_loss_rates_hp_equals_the_networks_proton_flux_joint():
     """C5: in the joint chain ``loss_rates``' "Hp" is the network's own proton flux ("proton loss" and the deposits'
     "a proton lost" over the steady state), so super-hydrogenated states take none of the parent's proton table and the
-    states below N_H0 - 3 keep theirs; coronene in an EUV field to 100 eV at 1e4 K (fission on, the default)."""
+    states below N_H0 - 3 keep theirs; coronene in an EUV field to 100 eV at 1e4 K (fission on, the default). A
+    regression guard: it recomputes the code's own sum."""
     env = Environment("euv", 1e3, 1e2, 1.0, 1e4, 15000, field_e_max_ev=100.0)
     pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=replace(Params(), hydrogen_chain="joint"))
     net, = pop.joint_networks(env)
@@ -306,7 +329,9 @@ def test_loss_rates_hp_equals_the_networks_proton_flux_joint():
 def test_joint_h_uptake_equals_observables(chain):
     """E1: ``hydrogenation_summary`` in the joint chain gives "h_uptake" (NaN before) equal to the observables' weights,
     "er" the Eley-Rideal H2 (with the photolytic H2 it makes up "h2") and "h_sink" = h_uptake + er - the H atoms
-    released (G-H); the charge-averaged chain has "er" 0 and the same h_sink as ``gas_rates``."""
+    released (G-H); the charge-averaged chain has "er" 0 and the same h_sink as ``gas_rates``. A regression guard on the
+    summary's bookkeeping (``h_budget`` recomputes the code's own sums); the independent invariant is
+    ``test_joint_h_budget_counts_er_once``."""
     env = CELLS["translucent"]
     pop = _pop(replace(Params(), **CHAINS[chain]))
     sm, o = pop.hydrogenation_summary(env), ho.steady_observables(pop, env)
