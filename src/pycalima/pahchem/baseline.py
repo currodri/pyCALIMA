@@ -364,6 +364,10 @@ class Params:
     threshold_calibration: str = "measured"
     # carbon loss of the bare skeleton (a key of CARBON_LOSS)
     carbon_loss: str = "leger89"
+    # population only: recurrent fluorescence of the bare skeleton, one effective level (population.BARE_RF_LEVEL, Léger+88
+    # eq. 3, Delta E 2 eV, k_F 1e7 s^-1: an ad hoc stand-in pending computed levels; the user's D9 of 2026-12-16). Off by
+    # default: no RF for N_H = 0
+    bare_rf: bool = False
     # recurrent fluorescence of the charges in RF_SPECTRA (H-bearing states; not the bare skeleton)
     recurrent_fluorescence: bool = True
     # where the RF levels come from (photo.rf_levels): "malloci07" (the default: BaselineModel's named parents,

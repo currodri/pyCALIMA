@@ -2495,6 +2495,25 @@ BARE_FOLD, BARE_FOLD_MIN_NC = (1.0e15, 4.0), 66
 #: their edges (``fields.RadiationField.flux_on``), as the bases (BASIS_VERSION 11); 3 (2026-11-30): the portable keys of
 #: ``_feed`` (the tables are unchanged)
 BARE_VERSION = 3
+#: (Delta E [eV], k_F [s^-1]) of the bare skeleton's one effective recurrent-fluorescence level with ``Params.bare_rf``
+#: (the user's D9 of 2026-12-16, opt-in): Léger+88 eq. 3, k_RF(E) = k_F rho(E - Delta E) / rho(E), through
+#: ``cooling.recurrent_fluorescence_rates`` (f = k_F / (RF_A_PER_F nu^2) = 0.057 at 2 eV). An ad hoc stand-in, pending
+#: computed levels of bare flakes (follow-up study S-RF); it agrees with Berné+15 eq. 1 within ~10 % at the crossing
+#: (lit/scripts/rf_bare.out)
+BARE_RF_LEVEL = (2.0, 1.0e7)
+#: salts the bare tables' and yields' keys when ``Params.bare_rf`` is on (only then: the default keys are unchanged)
+BARE_RF_VERSION = 1
+
+
+def bare_rf_levels(params):
+    """((E_n [cm^-1], f), ...) of the bare skeleton's recurrent fluorescence: ``BARE_RF_LEVEL`` with ``Params.bare_rf``,
+    else ()."""
+    from pycalima.pahchem.cooling import RF_A_PER_F
+
+    if not params.bare_rf:
+        return ()
+    e_cm = BARE_RF_LEVEL[0] * dos.CM_PER_EV
+    return ((e_cm, BARE_RF_LEVEL[1] / (RF_A_PER_F * e_cm**2)),)
 
 
 def bare_species(mol, z):
@@ -2539,10 +2558,11 @@ def _bare_rates(freqs, E, counts, pick, beta, channels):
 
 
 def bare_loss_table(freqs, einstein_a, channels, nc, z, yield_, shape, sigma_scale, threshold_ev, ionising_heat=False,
-                    electron_ev=None, uv_cross_section=None, detach_ea=None):
+                    electron_ev=None, uv_cross_section=None, detach_ea=None, rf_levels=()):
     """{channel: rate [s^-1] on K_H_G0_GRID} of the bare skeleton (``freqs``, ``einstein_a``) at charge z under ``shape``:
     its ``bare_channels`` competing in its multiphoton cascade, heated as the state (its sigma, yield and deposits); the
-    ceiling rises as ``_loss_tables``' does. Top-level, so it runs in worker processes."""
+    ceiling rises as ``_loss_tables``' does; ``rf_levels``: its recurrent fluorescence (``bare_rf_levels``), cooling it
+    with the IR. Top-level, so it runs in worker processes."""
     field1 = _unit_field(shape)
     sigma = absorption_sigma(nc, z, E_PH, uv_cross_section, sigma_scale, detach_ea)
     e_dep = deposit_grid(field1, sigma, yield_)
@@ -2552,7 +2572,7 @@ def bare_loss_table(freqs, einstein_a, channels, nc, z, yield_, shape, sigma_sca
     f_ = np.asarray(freqs, dtype=float)
     e_max = _loss_ceiling(e_dep, h)
     while True:
-        cm, E, counts, beta = _loss_grid(f_, einstein_a, e_max)
+        cm, E, counts, beta = _loss_grid(f_, einstein_a, e_max, rf_levels)
         pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
         ch = _bare_rates(f_, E, counts, pick, beta, channels)
         out = {c: [] for c in ch}
@@ -2573,14 +2593,17 @@ def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
     sp = bare_species(mol, z)
     keep = ("nc", "z", "yield_", "shape", "sigma_scale", "threshold_ev", "ionising_heat", "electron_ev", "uv_cross_section",
             "detach_ea")
+    rf = bare_rf_levels(params)
     return {k: inp[k] for k in keep if k in inp} | dict(freqs=np.asarray(sp.freqs_cm, dtype=float),
                                                         einstein_a=np.asarray(_einstein_a(sp, params), dtype=float),
-                                                        channels=bare_channels(mol, params))
+                                                        channels=bare_channels(mol, params)) | (
+        {"rf_levels": rf} if rf else {})                 # only with Params.bare_rf: the default keys are unchanged
 
 
 def _bare_key(inp):
     inp = _key_inputs(inp)
-    h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + _shape_salt(inp["shape"]))
+    h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + _shape_salt(inp["shape"])
+                     + (f"rf{BARE_RF_VERSION}".encode() if inp.get("rf_levels") else b""))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
         _feed(h, v)
@@ -2594,17 +2617,18 @@ def _build_bare(inp):
     return bare_loss_table(**inp)
 
 
-def bare_event_yields(freqs, einstein_a, channels, e_max_ev):
+def bare_event_yields(freqs, einstein_a, channels, e_max_ev, rf_levels=()):
     """(loss-grid energies [cm^-1], {channel: P(E)}): the single-event destruction yields of a bare skeleton after a deposit
-    E (``CascadeModel.photon_yields``), for the deposits the tables do not hold (``Population._deposit_flows``)."""
+    E (``CascadeModel.photon_yields``), for the deposits the tables do not hold (``Population._deposit_flows``);
+    ``rf_levels`` as ``bare_loss_table``'s."""
     h = hashlib.sha1(b"bare-yields")
     for v in (np.asarray(freqs, dtype=float), np.asarray(einstein_a, dtype=float), tuple(channels), float(e_max_ev),
-              LOSS_DE_CM):
+              LOSS_DE_CM) + ((tuple(rf_levels), BARE_RF_VERSION) if rf_levels else ()):
         _feed(h, v)
     key = h.hexdigest()
     if key not in _YIELD_MEMO:
         f_ = np.asarray(freqs, dtype=float)
-        cl, E, counts, beta = _loss_grid(f_, einstein_a, e_max_ev)
+        cl, E, counts, beta = _loss_grid(f_, einstein_a, e_max_ev, rf_levels)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
         _YIELD_MEMO[key] = (cl.energy_cm, cl.photon_yields(_bare_rates(f_, E, counts, pick, beta, channels)))
     return _YIELD_MEMO[key]
@@ -5422,7 +5446,8 @@ class Population:
             mol = self.library[s]
             sp = bare_species(mol, z)
             energies, W = self._flow_energies(mol, z, which)
-            e_cl, Y = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top[s])
+            e_cl, Y = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top[s],
+                                         bare_rf_levels(self.p))
             for c, y in Y.items():
                 p = np.interp(energies * dos.CM_PER_EV, e_cl, y)
                 pe = float(W[idx] @ p) if W is not None else float(p[idx])
@@ -6572,7 +6597,8 @@ class Population:
                         continue
                     if z not in yields:
                         sp = bare_species(mol, z)
-                        yields[z] = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top)
+                        yields[z] = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top,
+                                                 bare_rf_levels(self.p))
                     e_cl, Y = yields[z]
                     energies, Wf = self._flow_energies(mol, z, which)
                     for c, y in Y.items():

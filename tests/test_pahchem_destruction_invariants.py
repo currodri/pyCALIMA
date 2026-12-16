@@ -382,3 +382,27 @@ def test_pericondensed_c2h2_channel_is_tst_and_slower_than_the_end_ring():
     k_end = rates.rrkm(E, counts, ts, p.c2h2_loss[0] * dos.CM_PER_EV, degeneracy=deg)
     sel = (E >= 10.0 * dos.CM_PER_EV) & (E <= 30.0 * dos.CM_PER_EV)
     assert np.all(k[sel] < k_end[sel])
+
+
+# -- D9: opt-in bare-skeleton RF ----------------------------------------------------------------------------------------
+def test_bare_rf_is_opt_in_and_cools():
+    """D9 (the user's decision, opt-in): with ``Params.bare_rf`` off the bare tables' inputs and disk keys are those of
+    before (no "rf_levels"); on, one level of k_F = 1e7 s^-1 at 2 eV (Léger+88 eq. 3), its own key, and less carbon lost
+    per 13.6 eV deposit by bare C24 (PAHdb) than without."""
+    from pycalima.pahchem import cooling
+
+    p0, p1 = Params(), replace(Params(), bare_rf=True)
+    mol = P.calibrate_thresholds(_raw(("C24H12 (18)",)), p0)[0]
+    shape = P.field_shape(_env(1e3))
+    i0 = P._bare_inputs(mol, 0, shape, 100.0, p0.e_max_ev * dos.CM_PER_EV, p0)
+    i1 = P._bare_inputs(mol, 0, shape, 100.0, p0.e_max_ev * dos.CM_PER_EV, p1)
+    assert "rf_levels" not in i0 and P._bare_key(i0) != P._bare_key(i1)
+    (e_cm, f), = P.bare_rf_levels(p1)
+    assert e_cm == pytest.approx(2.0 * dos.CM_PER_EV) and cooling.RF_A_PER_F * e_cm**2 * f == pytest.approx(1e7)
+    sp = P.bare_species(mol, 0)
+    ch = P.bare_channels(mol, p0)
+    out = []
+    for rf in ((), P.bare_rf_levels(p1)):
+        e, Y = P.bare_event_yields(sp.freqs_cm, P._einstein_a(sp, p0), ch, 30.0, rf)
+        out.append(sum(n * np.interp(13.6 * dos.CM_PER_EV, e, Y[c]) for c, n, *_ in ch))
+    assert 0.0 < out[1] < out[0]
