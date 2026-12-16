@@ -111,7 +111,30 @@ def test_kernels_state_their_params_and_hold_every_charge(anchor):
     assert not k.valid[0] and k.valid[1] and k.valid[2]
 
 
+def _ion_column_violations(k, ions):
+    """The ions' collision columns that break charge transfer: every rate and observable finite and >= 0, every jump
+    dZ = +1 and dN_H <= 0, and dN_H < 0 only out of the neutral. Charge transfer onto the neutral deposits IP(X) - IP0 in
+    PAH+ (pahchem clean-up topic 4 D-1, an upper bound: UNRESOLVED U23/C17), which can shed H or H2 and heats the
+    PAH; out of every other charge the only jump is (1, 0). Each column is c[T, Z, N_H], so its source Z is its row."""
+    bad = []
+    z0 = k.charges.index(0)
+    for (kind, block, i), c in zip(k.coll_cols, k.coll, strict=True):
+        if kind not in ions:
+            continue
+        if not (np.all(np.isfinite(c)) and np.all(c >= 0.0)):
+            bad.append((kind, block, i, "negative or not finite"))
+        if block != "jump":
+            continue
+        dz, dnh = k.jumps[i]
+        if dz != 1 or dnh > 0:
+            bad.append((kind, block, i, f"jump ({dz}, {dnh})"))
+        elif dnh < 0 and np.any(np.delete(c, z0, axis=1) != 0.0):
+            bad.append((kind, block, i, f"jump ({dz}, {dnh}) out of Z != 0"))
+    return bad
+
+
 def test_rates_are_non_negative(anchor):
+    """Photon and collision rates are >= 0; the ions' columns are charge transfer (``_ion_column_violations``)."""
     _, k, _ = anchor
     assert np.all(k.photon_k >= 0.0)
     e = k.observables.index("e_source")
@@ -121,7 +144,7 @@ def test_rates_are_non_negative(anchor):
             assert np.all(c >= 0.0), (kind, block, i)
     ions = {kind for kind, block, _ in k.coll_cols if kind not in ("e", "H")}
     assert ions == set(IONS_TEST)
-    assert all(block == "jump" and k.jumps[i] == (1, 0) for kind, block, i in k.coll_cols if kind in ions)
+    assert not _ion_column_violations(k, ions)
 
 
 def test_photon_rates_are_linear_in_the_group_fluxes(anchor):
