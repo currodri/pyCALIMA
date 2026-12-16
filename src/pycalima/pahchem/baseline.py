@@ -647,7 +647,10 @@ class BaselineModel:
         """
         sp = self.species.stripped(0) if bare is None else bare
         form, fragments = CARBON_LOSS[self.p.carbon_loss]
-        if "bare" not in self._cm:
+        # keyed on the skeleton's modes (clean-up topic 6, F-1: until then on "bare" alone, so a second call with another
+        # ``bare`` returned the first's rates, x30 for C24: 1.31e-7 instead of 4.38e-9)
+        key = ("bare", np.asarray(sp.freqs_cm, float).tobytes(), np.asarray(sp.einstein_a, float).tobytes())
+        if key not in self._cm:
             cm = energy_me.CascadeModel(sp.freqs_cm, scaled_einstein_a(sp, self.p),
                                         e_max_cm=self.p.e_max_ev * dos.CM_PER_EV, de_cm=self.p.de_cm)
             E, counts = dos.beyer_swinehart(sp.freqs_cm, cm.energy_cm[-1] + 200.0)
@@ -659,8 +662,8 @@ class BaselineModel:
                 else:
                     ts = rates.transition_state_for_entropy(sp.freqs_cm, 1600.0, a_or_ds, n_scaled=5)
                     k[name] = rates.rrkm(E, counts, ts, e0 * dos.CM_PER_EV)[pick]
-            self._cm["bare"] = (cm, k)
-        cm, k = self._cm["bare"]
+            self._cm[key] = (cm, k)
+        cm, k = self._cm[key]
         field = env.field()
         out = {}
         for z in self.charges:

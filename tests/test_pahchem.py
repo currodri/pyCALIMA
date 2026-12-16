@@ -1392,6 +1392,22 @@ def test_pahchem_carbon_loss_parameter_sets(pah_states):
     assert r["micelotta10b"] > 1e3 * r["leger89"] > 1e5 * r["c60_cage"] > 0, r
 
 
+def test_carbon_loss_cache_follows_the_bare_skeleton(pah_states):
+    """G-BM (ii), clean-up topic 6 F-1: on one BaselineModel a second ``carbon_loss_rates`` call with another bare
+    skeleton returns that skeleton's rates, those of a fresh model, not the first call's (C24 at G0 1e3: x30 before)."""
+    from dataclasses import replace
+
+    from pycalima.pahchem.baseline import BaselineModel, Environment, Params
+
+    sp = PAHSpecies.from_states_file(pah_states / "C24H12_0.dat")
+    other = replace(sp.stripped(0), einstein_a=10.0 * sp.stripped(0).einstein_a)
+    env = Environment("t", 1e3, 1.0, 1.0, 100.0, teff_k=None)
+    bm = BaselineModel("C24", sp, Params(de_cm=600.0, e_max_ev=40.0))
+    first, second = bm.carbon_loss_rates(env), bm.carbon_loss_rates(env, other)
+    fresh = BaselineModel("C24", sp, Params(de_cm=600.0, e_max_ev=40.0)).carbon_loss_rates(env, other)
+    assert second[0] != first[0] and second == fresh
+
+
 def test_conditions_card_has_sources_and_brackets():
     """environments/orion_bar.toml: every quantity has a source, an A-E confidence and
     `stated`; the least-ionising corner has the lower G0 sqrt(T)/n_e."""
