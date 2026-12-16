@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Proton emission by hot ions and C2H2 loss (gas-coupling section 2.2e): thresholds, and their effect off -> on.
+"""Proton emission by hot ions and C2H2 loss (docs/physics/pah-photophysics/destruction.md): thresholds, and their effect off -> on.
 
 ``population.loss_extras`` adds to every cascade (the bases' loss tables, the deposits' single-event yields):
 - proton emission from Z >= +1 (``Params.fission``; to Z - 1, one H less) over max(D, B): D = the H loss's E0 + IE(H) -

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Past an emission-limited top a step emits an ion, not a Coulomb explosion (pahchem audit A2; gas-coupling section 2.2e).
+"""Past an emission-limited top a step emits an ion, not a Coulomb explosion (pahchem audit A2; docs/physics/pah-photophysics/destruction.md).
 
 ``impact.coulomb_limit`` is the top of the disruption law (``Params.disruption``, since 2026-12-09; before, min(floor(0.2
 N_C), the proton-emission barrier's limit 2.19 sqrt(N_C))); ``impact.coulomb_channel`` says what a step past it does, "em"

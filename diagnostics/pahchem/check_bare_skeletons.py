@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The bare skeleton (N_H = 0) and the destruction of PAHs (gas-coupling section 2.2f): calibration and lifetimes.
+"""The bare skeleton (N_H = 0) and the destruction of PAHs (docs/physics/pah-photophysics/destruction.md): calibration and lifetimes.
 
 1. The cooling calibration ``population.BARE_IR_LAW``: for every PAHdb v4.00 neutral parent whose bare skeleton PAHdb
    computed (same carbon framework, ``carbon_graph``), the thermal IR power at 500, 800 and 1500 K of that skeleton over the
@@ -12,7 +12,9 @@ Nothing is fitted but the calibration.
 
 Result (2026-11-05):
 1. 166 pairs (9 superhydrogenated skipped), N_C 14-96: R(800 K) ~12 at N_C 14-20, 8-11 at 20-35, 5.5 (C54), 3.4 (C66), 4.4
-   (C96); fit 54.68 N_C^-0.522, rms x1.98 (BARE_IR_LAW).
+   (C96); fit 54.68 N_C^-0.522, rms x1.98 (BARE_IR_LAW). Stale (clean-up topic 6, G5): PAHdb v4.00 at 2026-12-16 gives
+   175 pairs and R(800 K) = 64.3 N_C^-0.571, rms x1.95 (the N_C >= 50 pairs -0.20 in ln below the old law; within 10 %
+   of it at N_C 24-216).
 2. Lifetimes: PDRs (Kurucz 40 kK) bare C24 22 yr at G0 1e3, 1.2 yr at 1e4, 11 days at 1e5; C54 (10 % bare) 1.9e3 yr at 1e5;
    N_C >= 96 hydrogenated, intact. EUV: C54 220, 6.9, 0.04 yr at psi 1e4, 1e5, 1e6; stripped C96 folds in ~3.5 days at
    1e6 (230, 10, 0.07 yr and ~5 days before the captured electrons' kinetic energy was deposited, pahchem audit M2).

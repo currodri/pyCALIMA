@@ -217,3 +217,11 @@ def test_cp_and_explosions_on_the_fractions_of_the_states_that_take_them():
     mix = p[0] * f[0] + (1.0 - p[0]) * fd[0]
     assert d["explosions"][0] == pytest.approx((mix * past[0]).sum(), rel=1e-12)
     assert d["Cp"][0] == 0.0 and d["explosions"][1] == 0.0
+
+
+def test_fission_barrier_is_the_disruption_laws():
+    """G-const (clean-up topic 6, G1): ``impact.FISSION_BARRIER`` is ``disruption.HOLM11_BARRIER``, one definition."""
+    from pycalima.models.dust_charge import disruption
+
+    assert impact.FISSION_BARRIER is disruption.HOLM11_BARRIER
+    assert not hasattr(impact, "COLD_CHARGE_PER_C")

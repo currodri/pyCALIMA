@@ -665,7 +665,9 @@ def loss_extras(mol, z, n_h, params):
       E0 + IE_H_EV - IP(z - 1 -> z) (the ladder's; within 0.1-1 eV of Holm+11's Table V), B = ``impact.fission_barrier``;
       the H-loss transition state (dS, degeneracy N_H for even N_H, the radical's for odd), an assumption: Holm+11
       computed barriers, not transition-state frequencies. A barrier at or below 0 (above the barrier's charge limit)
-      leaves the barrierless RRKM rate, E0 = 0."""
+      leaves the barrierless RRKM rate, E0 = 0. B's fit covers N_C <= 24 at q 3-10 only and its anchor is not the top
+      charge's (``impact.FISSION_BARRIER``; clean-up topic 6, G2). D takes the intact ladder's threshold at every N_H:
+      the joint chain's threshold shifts (``Population._threshold_shift``) are not applied to it (G4)."""
     out = []
     quartets = mol.edges.get("quartet", 0) / 4.0
     if params.c2h2_loss is not None and quartets > 0 and n_h >= 2 and z >= 1:
@@ -2531,7 +2533,9 @@ def bare_loss_table(freqs, einstein_a, channels, nc, z, yield_, shape, sigma_sca
 
 
 def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
-    """``bare_loss_table``'s inputs for state z of ``mol`` under ``shape``."""
+    """``bare_loss_table``'s inputs for state z of ``mol`` under ``shape``: the intact state's sigma, yield, threshold
+    and deposits (the joint chain's threshold shifts, ``Population._threshold_shift``, are not applied to the bare
+    skeleton; clean-up topic 6, G4)."""
     inp = _basis_inputs(mol, z, shape, de_cm, e_max_cm, params)
     sp = bare_species(mol, z)
     keep = ("nc", "z", "yield_", "shape", "sigma_scale", "threshold_ev", "ionising_heat", "electron_ev", "uv_cross_section",
