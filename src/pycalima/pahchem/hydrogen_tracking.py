@@ -1,6 +1,7 @@
 """Tabulate or track the hydrogen of PAHs? Timescales, fast charge, a one-scalar closure, parcels.
 
-The PAH half of test P2 of the carbon-carrier plan (the a-C(:H) half is ``gsd.hydrogen``). A PAH family is a (Z, N_H)
+A diagnostic: no RAMSES path since 2026-11-24 (RAMSES solves the PAH hydrogenation in equilibrium per cell); kept for
+the paused GSD side and the studies in diagnostics/gsd/. The PAH half of test P2 of the carbon-carrier plan (the a-C(:H) half is ``gsd.hydrogen``). A PAH family is a (Z, N_H)
 ``network.PAHNetwork`` (``baseline.BaselineModel.network``, ``montillaud13.Montillaud13.network``, ...); these tools
 ask of it what a RAMSES bin that stores only M_C and M_H needs to know:
 
@@ -28,6 +29,7 @@ from dataclasses import dataclass
 import numpy as np
 import scipy.linalg
 
+from pycalima.pahchem.hydrogen_observables import ch_counts
 from pycalima.pahchem.network import PAHNetwork, gth_stationary
 
 YR = 3.15576e7
@@ -103,20 +105,21 @@ def observables(net, f, nh0):
 
     - x: <N_H> / N_H0; f_intact, f_superh, f_bare: shares at N_H = N_H0, > N_H0, = 0;
     - f_cation: share at Z > 0; z_mean: <Z>;
-    - r_ali: aliphatic over aromatic CH, each extra H making a CH2 out of an aromatic CH (2 aliphatic CH, one
-      aromatic CH less): a 3.4/3.3 um proxy with one band strength per bond and one emission weight per state;
+    - r_ali: aliphatic over aromatic CH (``hydrogen_observables.ch_counts``: each extra H makes a CH2 out of an
+      aromatic CH, 2 aliphatic CH and one aromatic CH less, until no aromatic CH is left; clipped since clean-up topic
+      5b, F-4, when C24's deep chain at +24 gave a negative aromatic count): a 3.4/3.3 um proxy with one band strength
+      per bond and one emission weight per state;
     - h2: H2 released per PAH per s."""
     f = np.asarray(f, float)
     nh = np.array(net.nh_values)
     z = np.array(net.charges)
     p = f.sum(axis=-2)
     fz = f.sum(axis=-1)
-    extra = np.maximum(nh - nh0, 0)
-    aro = np.minimum(nh, nh0) - extra
+    aro, ali = ch_counts(nh, nh0)
     h2 = sum(q.h2_released * (f * q.rate).sum(axis=(-2, -1)) for q in net.processes)
     return {"x": p @ nh / nh0, "f_intact": p[..., nh == nh0].sum(axis=-1), "f_superh": p[..., nh > nh0].sum(axis=-1),
             "f_bare": p[..., 0], "f_cation": fz[..., z > 0].sum(axis=-1), "z_mean": fz @ z,
-            "r_ali": (p @ (2 * extra)) / np.maximum(p @ aro, 1e-300), "h2": np.asarray(h2, float)}
+            "r_ali": (p @ ali) / np.maximum(p @ aro, 1e-300), "h2": np.asarray(h2, float)}
 
 
 def evolve(net, f0, times):

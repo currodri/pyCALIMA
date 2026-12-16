@@ -108,8 +108,16 @@ class Params:
     # number [eV] (a test hook: a huge one gives "cold")
     loss_products: str = "cold"
     loss_ker: str | float = "klots"
+    # the loss of an extra H of a super-hydrogenated state (both models; clean-up topic 5b, C1, C2):
+    # - E0 (Z <= 0, Z > 0): Andrews+16 Table 2 from Bauschlicher & Ricca 2014 (C96H25, duo H); the lowest published value
+    #   (cations 1.5-3.6 eV: Reitsma+14, Cazaux+16, Boschman+15 2.9; neutrals 1.45-3.25 eV: Rauls & Hornekaer 08; the
+    #   solo position 2.2 / 1.8 / 2.3 eV). Flat in N_H: parity of E0 on hold (U31; the user's D2 of 2026-12-15).
+    # - dS(1000 K) [J/K/mol]: 55.6, Andrews+16 Table 2 / Murga+22 Table 3, Ling+95's odd-H value (13.3 eu x 4.184), the
+    #   dS published with this E0 (the user's D2 of 2026-12-15). Before: 12.0, West+18 R20's aromatic first-H dS, not a
+    #   super-H value (ad hoc); Boschman+15 Table A.2 gives 20.9. The loss rate is x189 between 12 and 55.6 (x2.9 to 20.9).
+    #   PERTURBATIONS brackets both
     h_superh_e0: tuple = (1.40, 1.55)        # Z <= 0, Z > 0
-    h_superh_ds: float = 12.0
+    h_superh_ds: float = 55.6
     # BaselineModel only (a Population raises on anything but "rrkm"): "rrkm", or "arrhenius_te", Andrews+16's "RRKM in
     # the Arrhenius form (Tielens 2005)" with their Table 2 values: the 2005 book's eqs 6.73-6.80 with the canonical T(E)
     # in place of the microcanonical Tm (rate x0.5-0.8 for coronene); the book warns of an order-of-magnitude error at
@@ -257,13 +265,22 @@ class Params:
     # closed-shell C10H7+ <= 5e-11, the triplet C16H9+ ~1.6e-10 (Le Page+99a/b); Montillaud+13 scale by y/x and take
     # 5e-11 for odd states
     addition_cation: float = 1.4e-10
-    # ad hoc sensitivity factor on the neutral (and "as_neutral" anion) addition, 0.07 of the geometric rate
+    # ad hoc sensitivity factor on the neutral addition (and the joint chain's anion brackets), 0.07 of the geometric rate
     # (``population.Population._addition_rates``): Andrews+16 p. 10's assumption, Demarais's 7 % of the Langevin rate for
     # cations applied to the geometric one. No gas-phase H + neutral PAH rate or cross section is measured (Rauls &
     # Hornekaer 08 give DFT barriers only, on intact coronene: 60 meV for the first H, 0 the second, 30 meV the third);
     # films 0.7-13 A^2 per molecule (Thrower+12, Mennella+12) against the code's 2.5; Montillaud+13 0, or 3e-13 / 3e-11
     addition_neutral_scale: float = 1.0
+    # Eley-Rideal abstraction of an extra H [A^2]: Mennella+12's cross section per aliphatic C-D on films. Boschman+15
+    # apply it per reactive C, Andrews+16 eq. 9 once per molecule (``eley_rideal_norm``); Foley+18's gas phase gives
+    # >= 0.45 A^2 (only its 1:2 ratio is robust). Andrews (ER inefficient, < 1 %) and Boschman (efficient above 200 K)
+    # disagree
     eley_rideal_a2: float = 0.06
+    # population "joint", superh_chemistry "andrews16" only: how many abstraction sites a super-hydrogenated state has
+    # (clean-up topic 5b, C4; the user's D4): "molecule" (the default, once per molecule, Andrews+16 eq. 9 as printed) or
+    # "aliphatic_site" (opt-in: per aliphatic H, 2j at N_H0 + j, Mennella+12's definition of the cross section). "deep"
+    # takes it per extra H, j (Boschman+15 per reactive C, approximated by j), and refuses "aliphatic_site"
+    eley_rideal_norm: str = "molecule"
     # population only: how charge and hydrogenation are solved. "charge_averaged" (the default): the intact molecule's
     # charge chain, then N_H = 0 ... N_H0 with its rates averaged over that charge (charge and hydrogenation independent, no
     # super-hydrogenated states). "joint" (opt-in, 2026-11-08): one (Z, N_H) network per molecule from bare to
@@ -271,18 +288,30 @@ class Params:
     # thresholds of each N_H shifted by ip_shift_per_h (population, "Joint hydrogenation")
     hydrogen_chain: str = "charge_averaged"
     superh_levels: int = 4
-    # population only: H addition to anions: "as_neutral" (the neutral's rates; Population's convention) or "none" (only
-    # associative detachment, as BaselineModel and Andrews+16). Nothing is measured for H + an intact PAH anion
-    # (2026-11-08); a bracket, not a settled choice. It does not reach the charge-averaged chain, which adds H below N_H0
-    # only, where the anions take associative detachment alone (Demarais+12; clean-up topic 5a, D1): it sets the joint
-    # chain's intact and super-hydrogenated anions
-    anion_h_addition: str = "as_neutral"
+    # population "joint" only: H addition to the intact and super-hydrogenated anions (N_H >= N_H0). Demarais+12 saw AD
+    # only on dehydrogenated anions (C14H9- + H -> C14H10- "is not observed", flow tube at ~0.5 Torr He); Andrews+16 use
+    # AD for anions; nothing is measured for H + intact anions. "none" (the default since clean-up topic 5b, the user's
+    # D1 of 2026-12-15: 5a's D1 at every N_H, as BaselineModel and Andrews+16), "as_neutral" (a labelled bracket, no
+    # measurement: the neutral's full geometric rate over its barrier; the default 2026-11-08 ... 2026-12-15, which made
+    # C54 in the Orion Bar's shielded gas 0.850 super-H against 0.032) or "scaled" (a bracket: 0.07 of that,
+    # population.ANION_SCALED_ADDITION, the dehydrogenated neutrals' rule). Below N_H0 the anions take associative
+    # detachment alone under every value (both chains; clean-up topic 5a D1, 5b B1)
+    anion_h_addition: str = "none"
     # population "joint" only: H addition to super-hydrogenated cations [cm^3 s^-1]; None: addition_cation at every step
     # (Andrews+16). A bracket: Montillaud+13 and Murga+20 take 1e-12
     addition_cation_superh: float | None = None
+    # population "joint" only (both superh_chemistry): the barriers on the cation's first four extra H (j = 0 ... 3, after
+    # an odd parent's shift; population.SUPERH_CATION_KEPT_EV; clean-up topic 5b, C3, the user's D3 of 2026-12-15):
+    # "boschman12" (the default: Boschman+12's measured 0.072 +- 0.006 eV on coronene+'s second extra H and 0.043 +- 0.008
+    # eV on its fourth, the text after their eq. 6; gas-phase ion trap, one molecule), "boschman15" (Boschman+15 Table
+    # A.1 one step on, 0.028 / 0.046 eV) or "andrews16" (none, Andrews+16's flat 1.4e-10, Betts+06 at 300 K on intact
+    # cations; the rule before). BaselineModel keeps Andrews'
+    superh_cation_kept: str = "boschman12"
     # population "joint" only: the chemistry of the super-hydrogenated states (2026-11-15; docs/physics/pah-photophysics/open-questions.md):
-    # - "andrews16": this module's (barriers 0.06 / 0.035 eV on the neutral's first and third extra H, Eley-Rideal once
-    #   per molecule, one extra H per photon or deposit);
+    # - "andrews16": this module's (barriers 0.06 / 0.035 eV on the neutral's first and third extra H, Andrews+16's
+    #   paraphrase of Rauls & Hornekaer 08, whose own values are 60 / 0 / 30 meV, then 4th-6th barrierless and 20 meV at
+    #   the 7th; Boschman+15 give 28 / 46 meV at j = 0 / 2; the cation's first four per superh_cation_kept;
+    #   Eley-Rideal once per molecule (eley_rideal_norm), one extra H per photon or deposit);
     # - "deep" (opt-in): those first four steps kept, above them Boschman+15's alternating barriers (cations' on odd
     #   steps) with the magic-number steps of superh_magic_barriers, Eley-Rideal per extra H, and each photon or deposit
     #   removing as many extra H as its energy allows (population._superh_outcomes; at most SUPERH_DEEP_MAX levels).
@@ -290,8 +319,8 @@ class Params:
     # "deep" only: the cation's closed-shell steps +5 -> +6, +11 -> +12, +17 -> +18: "cazaux16" (DFT, 0.11 / 0.17 / 0.32 eV,
     # the user's choice of 2026-11-15) or "boschman15" (Table A.1, 0.064 / 0.052 / 0.039 eV), a bracket
     superh_magic_barriers: str = "cazaux16"
-    # population "joint" only: the super-H addition barriers of anions, "neutral" (the default: the neutral's, as
-    # anion_h_addition "as_neutral") or "cation" (opt-in, a labelled bracket, 2026-11-25): an anion has the cation's
+    # population "joint" only, with anion_h_addition "as_neutral" or "scaled": the super-H addition barriers of anions,
+    # "neutral" (the default: the neutral's) or "cation" (opt-in, a labelled bracket, unsourced, 2026-11-25): an anion has the cation's
     # electron parity at every N_H, so it takes the cations' pattern, the magic steps of superh_magic_barriers included,
     # which stops the "deep" chain's anions at +17. Nothing is measured for H on an intact PAH anion; only the barrier
     # changes, the rate stays the neutral's geometric one
@@ -308,7 +337,10 @@ class Params:
     #   behaviour from 2026-11-08). Both were the defaults before.
     # - "none": the intact thresholds at every N_H.
     # Andrews' rule is too high for the IPs, and wrong for the EA (a step of +1.2 eV at C24's first missing H) and for
-    # super-H states (C24H13's IP 1.29 eV lower, its EA 0.95 higher)
+    # super-H states (C24H13's IP 1.29 eV lower, its EA 0.95 higher; Sebree+10's measured 1-hydronaphthyl IP, 1.5 eV
+    # below naphthalene's, supports the ladder there). The population's charge-averaged chain keeps the intact
+    # thresholds at every N_H, its dehydrogenated charge solve included: at superh_levels 0 the joint chain differs from
+    # it by this threshold effect alone (up to 0.16 in f(N_H0); clean-up topic 5b, D-1, the user's D5; U33)
     threshold_shifts: str = "dft_ladder"
     # the rise of a threshold per missing H [eV], 0.1 after Andrews+16 eq. 1, from Malloci+08 (B3LYP Delta-SCF IP1 of
     # coronene's even states, 0.103 eV per H), with threshold_shifts "andrews16"
@@ -423,6 +455,12 @@ class BaselineModel:
 
     ``anion`` is the parent anion's PAHSpecies, needed by the statistical
     neutral sticking (``Params.sticking_neutral = "statistical"``).
+
+    Its super-hydrogenated states are Andrews+16's, whatever the population's joint-chain options say: N_H runs to
+    N_H0 + 4 (``nh_values``, not ``Params.superh_levels``), anions add no H (associative detachment only), cations add
+    at ``addition_cation`` with no barrier, Eley-Rideal once per molecule; it reads ``h_superh_e0`` and ``h_superh_ds``
+    (shared with the population) but not ``anion_h_addition``, ``addition_cation_superh``, ``superh_chemistry``,
+    ``superh_cation_kept`` or ``eley_rideal_norm`` (clean-up topic 5b, E2).
     """
 
     def __init__(self, parent, species, params=Params(), anion=None):
@@ -691,6 +729,8 @@ PERTURBATIONS = {
     "H-loss E0 (odd) +-0.5 eV": ({"h_odd": (2.66, 10.0)}, {"h_odd": (3.66, 10.0)}),
     "H2-loss E0 +-0.5 eV": ({"h2": (4.08, 40.0)}, {"h2": (5.08, 40.0)}),
     "superH H-loss E0 +-0.3 eV": ({"h_superh_e0": (1.1, 1.25)}, {"h_superh_e0": (1.7, 1.85)}),
+    # clean-up topic 5b, D2: the dS before (West+18 R20's aromatic first H, ad hoc) and Boschman+15 Table A.2's
+    "superH dS 55.6 -> 12 / 20.9": ({"h_superh_ds": 12.0}, {"h_superh_ds": 20.9}),
     "rate form: Andrews Arrhenius-T_e": ({"rate_form": "arrhenius_te"}, None),
     "mode set: stripped per state": ({"modes": "stripped"}, None),
     "UV cross section x0.5 / x2": ({"sigma_scale": 0.5}, {"sigma_scale": 2.0}),

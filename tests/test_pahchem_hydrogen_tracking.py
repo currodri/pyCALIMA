@@ -130,6 +130,16 @@ def test_observables_of_single_states():
     assert ht.observables(net, f, nh0)["f_bare"] == 1.0
 
 
+def test_tracking_observables_clip_the_aromatic_count():
+    """F-4 (clean-up topic 5b): past +N_H0 extra H every CH is aliphatic (``hydrogen_observables.ch_counts``), so a
+    C24H12-like chain to +24 (the deep chain's top) half at N_H 36 and half intact has 6 aromatic and 18 aliphatic CH
+    per molecule: r_ali 3, where the unclipped count (12 - 24 aromatic CH at the top) gave 1e301."""
+    net, nh0 = toy(nh_max=36, nh0=12)
+    f = net.zeros()
+    f[0, 36] = f[0, 12] = 0.5
+    assert ht.observables(net, f, nh0)["r_ali"] == pytest.approx(3.0, rel=1e-12)
+
+
 def test_population_chains_reproduce_the_population_steady_state():
     from pycalima._datasets import DatasetUnavailable
     from pycalima.pahchem import ames_suite, population

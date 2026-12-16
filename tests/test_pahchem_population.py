@@ -2226,8 +2226,8 @@ def test_joint_chain_is_the_charge_averaged_one_where_charge_is_fast():
     circumcoronene intact): f(Z | N_H) is then the intact molecule's. Both hold associative detachment of the
     dehydrogenated anions (Demarais+12; the averaged chain since clean-up topic 5a D1, through its dehydrogenated charge
     fractions). At circumcoronene's transition (G0 1e4, n_H 1e3) that moved the averaged chain's intact share from
-    0.524 to 0.550, against the joint chain's 0.555; the rest is the joint chain's "as_neutral" addition to the
-    dehydrogenated anions, which the averaged chain does not have (0.552 without it)."""
+    0.524 to 0.550, against the joint chain's 0.552 since its dehydrogenated anions also take associative detachment
+    alone (clean-up topic 5b, B1; 0.555 with their "as_neutral" addition before)."""
     lib = _v400_parents()
     env = Environment("lit", 1e3, 1e3, 3.0, 100.0, None)
     avg = population.Population(lib, WINDOWS)
@@ -2351,9 +2351,9 @@ def test_joint_state_observables_sum_to_the_steady_state_functions():
 def test_joint_observables_follow_the_networks_thresholds_and_deposit_shares():
     """Without threshold shifts the heating and cooling weights are the intact states' at every N_H, so the joint
     heating is charge_matrix times ``_pe_stack``; with the DFT ladder (coronene) the CH2 radical N_H0 + 1, whose IP is
-    1.3 eV lower, heats more per neutral, the stripped neutral less. A deposit's losses (``loss_rates``' C2H2 and protons;
-    coronene, with no end rings, has deposit protons only) are taken in its source state's share: where F is the product
-    of its marginals, the sum is the charge-averaged chain's (the marginals times ``_deposit_losses``)."""
+    1.3 eV lower, heats more per neutral, the stripped neutral less. A deposit's C2H2 losses (``loss_rates``; coronene,
+    with no end rings, has deposit protons only, so C2H2 is 0 here) are taken in its source state's share: where F is the
+    product of its marginals, the sum is the charge-averaged chain's (the marginals times ``_deposit_losses``)."""
     lib = _v400_parents(("C24H12 (18)",))
     env = Environment("euv", 1e3, 1e2, 1.0, 1e4, 15000, field_e_max_ev=100.0)
     shape = population.field_shape(env)
@@ -2369,29 +2369,31 @@ def test_joint_observables_follow_the_networks_thresholds_and_deposit_shares():
     wd, = dft.joint_state_observables(env)
     n = -dft.zmin - lo
     assert wd["heating"][n, nh0 + 1] > 1.1 * wd["heating"][n, nh0] > 1.1 * wd["heating"][n, 0]
-    # the deposits' C2H2 in the source state's own share, against the product of the marginals
+    # the deposits' C2H2 in the source state's own share, against the product of the marginals; the super-hydrogenated
+    # states take only their own C2H2 (none by default; clean-up topic 5b, C5), and "Hp" is the network's proton flux
+    # (tests/test_pahchem_joint_invariants.py)
     p = F.sum(axis=0)
     h = np.zeros(population.N_EMITTING)
     for k in range(min(population.N_EMITTING, nh0)):
         h[k] = p[nh0 - k]
-    h[0] += p[nh0 + 1:].sum()
     product = np.outer(F.sum(axis=1), p)
     weights, = flat._joint_weights(env, bare=False)
-    deposits = 0.0
-    for name, row in (("C2H2", 2), ("Hp", 3)):
-        tab = flat._interp_g0(flat._ladders(shape)[row], env.g0)[0]
-        dl = flat._deposit_losses(env)[row][0]
-        deposits += dl.sum()
-        assert (weights[name] * product).sum() == pytest.approx(f @ tab @ h + h @ dl, rel=1e-10, abs=1e-300), name
-    assert deposits > 0.0
+    tab = flat._interp_g0(flat._ladders(shape)[2], env.g0)[0]
+    dl = flat._deposit_losses(env)
+    assert dl[2][0].sum() + dl[3][0].sum() > 0.0
+    assert (weights["C2H2"] * product).sum() == pytest.approx(f @ tab @ h + h @ dl[2][0], rel=1e-10, abs=1e-300)
 
 
 def test_super_hydrogenated_states_fill_in_shielded_gas_and_empty_under_uv():
     """Coronene and circumcoronene: in shielded gas H addition outruns the photo-loss of the extra H and the
-    Eley-Rideal abstraction releases H2; under a strong field the extra H go and <N_H>/N_H0 <= 1."""
+    Eley-Rideal abstraction releases H2; under a strong field the extra H go and <N_H>/N_H0 <= 1. With anions adding H
+    as neutrals (the bracket "as_neutral"), both fill; with the default "none" (clean-up topic 5b, D1) circumcoronene,
+    mostly anionic there, stays near N_H0 (0.004 super-H against 1.000 when its anions add H), coronene fills alike."""
     lib = _v400_parents()
-    pop = _joint(lib)
+    pop = _joint(lib, anion_h_addition="as_neutral")
+    default = _joint(lib).hydrogenation_summary(Environment("shielded", 1e-3, 1e4, 1.4, 100.0, None))
     shielded = pop.hydrogenation_summary(Environment("shielded", 1e-3, 1e4, 1.4, 100.0, None))
+    assert default["superh"][0] > 0.9 and default["superh"][1] < 0.1 * shielded["superh"][1]
     lit = pop.hydrogenation_summary(Environment("pdr", 1e4, 1e4, 1.4, 100.0, None))
     assert np.all(shielded["superh"] > 10.0 * lit["superh"]) and np.all(shielded["x"] > 1.0)
     assert np.all(lit["x"] <= 1.0 + 1e-3) and np.all(lit["superh"] < 1e-2)
