@@ -145,16 +145,31 @@ def coulomb_rate_factor(alpha, s, vC2, v_lo, v_hi=np.inf):
     fin = np.isfinite(v_hi)
     if np.all(s < 1e-4):
         Ua2 = alpha ** 2 * np.maximum(v_lo ** 2 + vC2, 0.0)
-        Ub2 = alpha ** 2 * np.maximum(np.where(fin, v_hi, 0.0) ** 2 + vC2, 0.0)
-        Pb = np.where(fin, (1.0 + Ub2 - uC2) * np.exp(-Ub2), 0.0)
-        return np.maximum((1.0 + Ua2 - uC2) * np.exp(-Ua2) - Pb, 0.0)
+        # OPT L4: exact bit-identical underflow cut where exp(-Ua2) == 0 in IEEE float64 (exp(-746) == 0.0)
+        active = Ua2 <= 746.0
+        if not np.any(active):
+            return np.zeros_like(Ua2)
+        out = np.zeros_like(Ua2)
+        Ua2_a = Ua2[active]
+        uC2_a = uC2[active]
+        fin_a = fin[active]
+        Ub2_a = alpha[active] ** 2 * np.maximum(np.where(fin_a, v_hi[active], 0.0) ** 2 + vC2[active], 0.0)
+        Pb_a = np.where(fin_a & (Ub2_a <= 746.0), (1.0 + Ub2_a - uC2_a) * np.exp(-np.minimum(Ub2_a, 746.0)), 0.0)
+        out[active] = np.maximum((1.0 + Ua2_a - uC2_a) * np.exp(-Ua2_a) - Pb_a, 0.0)
+        return out
     Ua = alpha * np.sqrt(np.maximum(v_lo ** 2 + vC2, 0.0))
+    # OPT L4: exact underflow cut with drift where (Ua - s)^2 > 746 and Ua > s
+    active = ~((Ua > s) & ((Ua - s) ** 2 > 746.0))
+    if not np.any(active):
+        return np.zeros_like(Ua)
     Ub = np.where(fin, alpha * np.sqrt(np.maximum(np.where(fin, v_hi, 0.0) ** 2 + vC2, 0.0)), np.inf)
+
     def part(U):
-        inf = ~np.isfinite(U)
+        inf = (~np.isfinite(U)) | (~active)
         Uf = np.where(inf, 0.0, U)
         val = flux_above(Uf, s) - uC2 * inverse_moment_above(Uf, s)
         return np.where(inf, 0.0, val)
+
     return np.maximum(part(Ua) - part(Ub), 0.0)
 
 
@@ -249,7 +264,8 @@ class RelativeVelocity:
     def __init__(self, T, n_H, mu=1.4, v_turb=0.0, L=0.0, sigma_neutral=2.0e-15,
                  drift: Optional[Callable] = None, y_star="exact", brownian=True,
                  charges: Optional[Callable] = None, rho_gas: Optional[float] = None,
-                 mu_particle: Optional[float] = None, x_ion: Optional[float] = None):
+                 mu_particle: Optional[float] = None, x_ion: Optional[float] = None,
+                 B: Optional[float] = None, V_AD: float = 0.0, mhd_gyro: bool = True):
         self.T, self.n_H, self.mu = float(T), float(n_H), float(mu)
         self.rho_gas = self.n_H * self.mu * cvel.MH_CGS if rho_gas is None else float(rho_gas)
         self.mu_particle = self.mu if mu_particle is None else float(mu_particle)
@@ -260,6 +276,10 @@ class RelativeVelocity:
         self.y_star = y_star
         self.brownian = brownian
         self.charges = charges
+        self.B = None if B is None else float(B)
+        self.V_AD = float(V_AD)
+        self.mhd_gyro = bool(mhd_gyro)
+        self._nu_visc = None
         if self.v_turb > 0.0 and self.L > 0.0:
             self.tau_L = self.L / self.v_turb
             v_th = cvel.thermal_speed(self.T, self.mu_particle)
@@ -270,24 +290,66 @@ class RelativeVelocity:
                 sigma_C = math.pi * (cvel.E_STATC ** 2 / (cvel.KB_CGS * self.T)) ** 2 * COULOMB_LOG
                 nu = v_th / (3.0 * self.n_H) * ((1.0 - x) / sigma_neutral
                                                 + x / (x * sigma_C + (1.0 - x) * sigma_neutral))
+            self._nu_visc = nu
             self.tau_eta = self.tau_L / math.sqrt(max(self.v_turb * self.L / nu, 1.0))
         else:
             self.tau_L = self.tau_eta = None
 
+    @staticmethod
+    def _charge_moments(charges_fn, a):
+        """(Z_mean, Z_rms) per radius from a charge provider returning (Z, w) with 1-D or 2-D weights."""
+        Z, w = charges_fn(a)
+        Z, w = np.asarray(Z, float), np.asarray(w, float)
+        if w.ndim == 1:
+            zm = Z @ w
+            z2 = (Z * Z) @ w
+        else:
+            zm = np.sum(Z * w, axis=-1)
+            z2 = np.sum((Z * Z) * w, axis=-1)
+        return zm, np.sqrt(np.maximum(z2, 0.0))
+
     def pair_statistics(self, a, m, rho_s):
         """(dV, mu) [cm/s] for all pairs of grains of radii a and masses m."""
-        a = np.asarray(a, float)
-        m = np.asarray(m, float)
-        dV2 = cvel.brownian_rms(self.T, m) ** 2 if self.brownian else np.zeros((a.size, a.size))
+        return self.pair_statistics_cross(a, m, rho_s, a, m, rho_s, charges1=self.charges, charges2=self.charges)
+
+    def pair_statistics_cross(self, a1, m1, rho1, a2, m2, rho2, charges1=None, charges2=None):
+        """(dV, mu) [cm/s] between two grain populations (a1, m1, rho1) and (a2, m2, rho2)."""
+        a1, m1 = np.asarray(a1, float), np.asarray(m1, float)
+        a2, m2 = np.asarray(a2, float), np.asarray(m2, float)
+        dV2 = cvel.brownian_rms_cross(self.T, m1, m2) ** 2 if self.brownian else np.zeros((a1.size, a2.size))
+        t_s1 = cvel.epstein_stopping_time(a1, rho1, self.T, self.rho_gas, self.mu_particle)
+        t_s2 = cvel.epstein_stopping_time(a2, rho2, self.T, self.rho_gas, self.mu_particle)
         if self.tau_L is not None:
-            t_s = cvel.epstein_stopping_time(a, rho_s, self.T, self.rho_gas, self.mu_particle)
-            dV2 = dV2 + cvel.ormel_cuzzi_dv(t_s, self.v_turb, self.tau_L, self.tau_eta,
-                                            y_star=self.y_star) ** 2
+            dV2 = dV2 + cvel.ormel_cuzzi_dv_cross(t_s1, t_s2, self.v_turb, self.tau_L, self.tau_eta,
+                                                  y_star=self.y_star) ** 2
+        if self.B is not None and self.B > 0.0:
+            if self.mhd_gyro and self.tau_L is not None:
+                if charges1 is not None:
+                    _, z1_rms = self._charge_moments(charges1, a1)
+                    vg1 = cvel.yan_lazarian_gyro_v(a1, m1, z1_rms, t_s1, self.B, self.v_turb, self.L,
+                                                   self.rho_gas, self.T, self.mu_particle, self.x_ion,
+                                                   self._nu_visc, n_H=self.n_H)
+                else:
+                    vg1 = np.zeros_like(a1)
+                if charges2 is not None:
+                    _, z2_rms = self._charge_moments(charges2, a2)
+                    vg2 = cvel.yan_lazarian_gyro_v(a2, m2, z2_rms, t_s2, self.B, self.v_turb, self.L,
+                                                   self.rho_gas, self.T, self.mu_particle, self.x_ion,
+                                                   self._nu_visc, n_H=self.n_H)
+                else:
+                    vg2 = np.zeros_like(a2)
+                dV2 = dV2 + vg1[:, None] ** 2 + vg2[None, :] ** 2
         if self.drift is None:
             mu = np.zeros_like(dV2)
         else:
-            vd = np.asarray(self.drift(a), float)
-            mu = np.abs(vd[:, None] - vd[None, :])
+            vd1 = np.asarray(self.drift(a1), float)
+            vd2 = np.asarray(self.drift(a2), float)
+            mu = np.abs(vd1[:, None] - vd2[None, :])
+        if self.B is not None and self.B > 0.0 and self.V_AD > 0.0 and (charges1 is not None or charges2 is not None):
+            z1_m = self._charge_moments(charges1, a1)[0] if charges1 is not None else np.zeros_like(a1)
+            z2_m = self._charge_moments(charges2, a2)[0] if charges2 is not None else np.zeros_like(a2)
+            mu_ad = cvel.ambipolar_dv_cross(t_s1, m1, z1_m, t_s2, m2, z2_m, self.B, self.V_AD)
+            mu = np.sqrt(mu * mu + mu_ad * mu_ad)
         return np.sqrt(dV2), mu
 
     def collision_speeds(self, dV, mu, v_cut, n_q):

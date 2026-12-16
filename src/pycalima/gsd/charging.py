@@ -787,6 +787,85 @@ class ChargeState:
         off = np.sqrt(3.0) * np.array([-1.0, 0.0, 1.0])
         return mu[..., None] + sg[..., None] * off, np.array([1.0, 4.0, 1.0]) / 6.0
 
+    def collision_charges(self, a, min_weight=1e-10):
+        """CODE A2: exact discrete integer (Z, P) for narrow distributions (``self.discrete`` True, i.e. sigma < 3)
+        and 3-point Gauss-Hermite for wide ones.
+
+        Between bracketing area nodes k and k + 1, discrete PMFs are mixed linearly in ln a on the union of their
+        integer charges (preserving exact integer charges, non-negativity, normalization, and linear-in-ln-a mean
+        charge). Falls back to 3-point Gauss-Hermite wherever either bracketing node is wide. Returns padded 2-D
+        arrays ``(Z, W)`` of shape ``(len(a), K_max)`` with zero weights in unused slots."""
+        a_arr = np.asarray(a, float)
+        scalar = a_arr.ndim == 0
+        a_1d = np.atleast_1d(a_arr)
+        la = np.log(self.a)
+        la_q = np.log(a_1d)
+        gh_off = np.sqrt(3.0) * np.array([-1.0, 0.0, 1.0])
+        gh_w = np.array([1.0, 4.0, 1.0]) / 6.0
+
+        def _get_exact(k):
+            ckey = (int(k), False)
+            dist = self._dist_cache.get(ckey)
+            if dist is None:
+                dist = self.exact_distribution(int(k))
+                self._dist_cache[ckey] = dist
+            return dist
+
+        rows = []
+        max_k = 3
+        n_nodes = self.a.size
+        for lq in la_q:
+            if n_nodes == 1 or lq <= la[0]:
+                k0 = k1 = 0
+                t = 0.0
+            elif lq >= la[-1]:
+                k0 = k1 = n_nodes - 1
+                t = 0.0
+            else:
+                k0 = int(np.clip(np.searchsorted(la, lq, side="right") - 1, 0, n_nodes - 2))
+                k1 = k0 + 1
+                t = float((lq - la[k0]) / (la[k1] - la[k0]))
+            if bool(self.discrete[k0]) and bool(self.discrete[k1]):
+                if k0 == k1:
+                    Z0, P0 = _get_exact(k0)
+                    keep = P0 >= min_weight
+                    if not np.any(keep):
+                        keep = np.argmax(P0)
+                        zs, ps = np.array([Z0[keep]]), np.array([1.0])
+                    else:
+                        zs, ps = Z0[keep], P0[keep] / P0[keep].sum()
+                else:
+                    Z0, P0 = _get_exact(k0)
+                    Z1, P1 = _get_exact(k1)
+                    mix = {}
+                    for z, p in zip(Z0, P0):
+                        mix[int(round(float(z)))] = mix.get(int(round(float(z))), 0.0) + (1.0 - t) * float(p)
+                    for z, p in zip(Z1, P1):
+                        mix[int(round(float(z)))] = mix.get(int(round(float(z))), 0.0) + t * float(p)
+                    items = [(float(z), p) for z, p in sorted(mix.items()) if p >= min_weight]
+                    if not items:
+                        z_best = max(mix, key=mix.get)
+                        items = [(float(z_best), 1.0)]
+                    zs = np.array([x[0] for x in items], float)
+                    ps = np.array([x[1] for x in items], float)
+                    ps /= ps.sum()
+            else:
+                mu_q = float((1.0 - t) * self.Zmean[k0] + t * self.Zmean[k1])
+                sg_q = float((1.0 - t) * self.Zsigma[k0] + t * self.Zsigma[k1])
+                zs = mu_q + sg_q * gh_off
+                ps = gh_w.copy()
+            rows.append((zs, ps))
+            if zs.size > max_k:
+                max_k = zs.size
+        Z_out = np.zeros((a_1d.size, max_k), float)
+        W_out = np.zeros((a_1d.size, max_k), float)
+        for idx, (zs, ps) in enumerate(rows):
+            Z_out[idx, :zs.size] = zs
+            W_out[idx, :ps.size] = ps
+        if scalar:
+            return Z_out[0], W_out[0]
+        return Z_out, W_out
+
     def exact_distribution(self, k):
         """Integer charges and exact P(Z) at grid radius k: the window of a discrete P(Z) from the full solve, else
         P(Z) on every integer charge within 8 sigma + 10 of Z* (LG5's tails are a model of g). Capped (``capped``):

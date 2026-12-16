@@ -848,3 +848,120 @@ def collide(grid, N, M, model, dt, errmax=1e-3, atol=1e-8, h0=None, max_steps=10
                       RuntimeWarning, stacklevel=2)
     return {"N": N, "M": z[:nb], "overflow_N": oN, "overflow_M": z[nb],
             "sink_M": z[nb + 1], "n_steps": steps, "n_forced": int(forced)}
+
+
+
+def collide_multi(grids, Ns, Ms, self_models, cross_models, dt, errmax=1e-3, atol=1e-8,
+                  h0=None, max_steps=100000, norm="max", methods=None):
+    """Coupled lockstep MPRK22 collision integration across arbitrary ``N_chains`` (CODE D19).
+
+    ``cross_models``: dict mapping ``(target_idx, proj_idx)`` -> ``CrossShattering`` operator.
+    All chains advance together with one shared step ``h``, summing each chain's self-collision ``(F, L, H)`` with
+    all incoming cross-chain shattering ``(F, L, H)``. Because cross-chain shattering never transfers mass between
+    chains, the joint Patankar matrix is block-diagonal: each chain solves its own ``_patankar`` system, preserving
+    positivity, exact per-chain mass conservation, and chain-order independence."""
+    from .closures import resolve
+
+    nc = len(grids)
+    meths = [resolve(None) for _ in range(nc)] if methods is None else [resolve(m) for m in methods]
+    N_cur, z_cur, oN_cur = [], [], []
+    for k in range(nc):
+        Nk = np.asarray(Ns[k], float).copy()
+        Mk = np.asarray(Ms[k], float)
+        Nk, Mk = _hold_mean_mass(grids[k], Nk, Mk, 1e-30 * max(Nk.sum(), 1e-300))
+        N_cur.append(Nk)
+        z_cur.append(np.concatenate([Mk, [0.0, 0.0]]))
+        oN_cur.append(0.0)
+
+    def _eval_all(N_list, M_list):
+        Fs, Ls, Hs = [], [], []
+        for k in range(nc):
+            Fk, Lk, Hk = _terms(grids[k], N_list[k], M_list[k], self_models[k], meths[k])
+            for j in range(nc):
+                if j == k:
+                    continue
+                cm = cross_models.get((k, j))
+                if cm is not None:
+                    Fc, Lc, Hc = cm.cross_terms(grids[k], N_list[k], M_list[k],
+                                                grids[j], N_list[j], M_list[j],
+                                                method_t=meths[k], method_p=meths[j])
+                    Fk = Fk + Fc
+                    Lk = Lk + Lc
+                    Hk = Hk + Hc
+            Fs.append(Fk)
+            Ls.append(Lk)
+            Hs.append(Hk)
+        return Fs, Ls, Hs
+
+    t = 0.0
+    h = dt if h0 is None else min(h0, dt)
+    steps = forced = 0
+    worst = 0.0
+    while t < dt * (1.0 - 1e-12):
+        if steps >= max_steps:
+            raise RuntimeError(f"collide_multi: max_steps = {max_steps} reached at t = {t:.4g} of dt = {dt:.4g}")
+        h = min(h, dt - t)
+        M_old = [z_cur[k][:grids[k].n_bins] for k in range(nc)]
+        F0, L0, H0 = _eval_all(N_cur, M_old)
+        if not any(F.any() or L.any() for F, L in zip(F0, L0)):
+            break
+        # Stage 1
+        z1_list, N1_list, M1_list, tinies = [], [], [], []
+        for k in range(nc):
+            nb = grids[k].n_bins
+            tiny = 1e-30 * max(N_cur[k].sum(), 1e-300)
+            tinies.append(tiny)
+            z1 = _patankar(z_cur[k], z_cur[k], F0[k], h)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                th1 = np.where(z_cur[k] > 0.0, z1 / z_cur[k], 0.0)
+            N1, _ = _number(N_cur[k], N_cur[k], th1, L0[k], H0[k], h, nb)
+            N1, M1 = _hold_mean_mass(grids[k], N1, z1[:nb], tiny)
+            z1[:nb] = M1
+            z1_list.append(z1)
+            N1_list.append(N1)
+            M1_list.append(M1)
+        # Stage 2
+        F1, L1, H1 = _eval_all(N1_list, M1_list)
+        err = 0.0
+        z2_list, N2h_list, M2h_list, oN2_list = [], [], [], []
+        for k in range(nc):
+            nb = grids[k].n_bins
+            Fm, Lm, Hm = 0.5 * (F0[k] + F1[k]), 0.5 * (L0[k] + L1[k]), 0.5 * (H0[k] + H1[k])
+            z2 = _patankar(z_cur[k], z1_list[k], Fm, h)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                th2 = np.where(z1_list[k] > 0.0, z2 / z1_list[k], 0.0)
+            N2, oN2 = _number(N_cur[k], N1_list[k], th2, Lm, Hm, h, nb)
+            N2h, M2h = _hold_mean_mass(grids[k], N2, z2[:nb], tinies[k])
+            scale_z = np.maximum(np.maximum(z_cur[k], z2), atol * max(z_cur[k].sum(), 1e-300))
+            scale_N = np.maximum(np.maximum(N_cur[k], N2), atol * max(N_cur[k].sum(), 1e-300))
+            ez = np.abs(z2 - z1_list[k]) / scale_z
+            eN = np.abs(N2 - N1_list[k]) / scale_N
+            eR = np.where(M2h > 0.0, np.abs(N2h - N2), 0.0) / scale_N
+            if norm == "rms":
+                ek = max(math.sqrt(np.mean(ez ** 2)), math.sqrt(np.mean(eN ** 2)), math.sqrt(np.mean(eR ** 2)))
+            else:
+                ek = max(float(ez.max()), float(eN.max()), float(eR.max()))
+            err = max(err, ek)
+            z2_list.append(z2)
+            N2h_list.append(N2h)
+            M2h_list.append(M2h)
+            oN2_list.append(oN2)
+        if err <= errmax or h <= 1e-12 * dt:
+            if err > errmax:
+                forced += 1
+                worst = max(worst, err)
+            t += h
+            steps += 1
+            for k in range(nc):
+                nb = grids[k].n_bins
+                N_cur[k] = N2h_list[k]
+                z_cur[k] = np.concatenate([M2h_list[k], z2_list[k][nb:]])
+                oN_cur[k] += oN2_list[k]
+        fac = 0.9 * math.sqrt(errmax / max(err, 1e-300))
+        h *= min(5.0, max(0.2, fac))
+    if worst > 10.0 * errmax:
+        warnings.warn(f"collide_multi: {forced} forced step(s) with error up to {worst:.3g}",
+                      RuntimeWarning, stacklevel=2)
+    return [{"N": N_cur[k], "M": z_cur[k][:grids[k].n_bins], "overflow_N": oN_cur[k],
+             "overflow_M": z_cur[k][grids[k].n_bins], "sink_M": z_cur[k][grids[k].n_bins + 1],
+             "n_steps": steps, "n_forced": int(forced)} for k in range(nc)]
