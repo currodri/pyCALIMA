@@ -2588,6 +2588,74 @@ def bare_event_yields(freqs, einstein_a, channels, e_max_ev):
     return _YIELD_MEMO[key]
 
 
+# -- C2H2 loss of the deep dehydrogenated states (clean-up topic 6, B1/B2) -------------------------------------------------
+#: bump when ``deep_c2h2_table`` changes, so stored tables are rebuilt (own cache, ``cache_dir``/deep_c2h2; the bases'
+#: BASIS_VERSION is not involved)
+DEEP_C2H2_VERSION = 1
+
+
+def deep_c2h2_members(mol, z, params):
+    """N_H = 2 ... N_H0 - 4 of state z of ``mol`` that lose C2H2 (``loss_extras``): the deep dehydrogenated states, past the
+    ladder's N_H0 ... N_H0 - 3, that keep a catacondensed end ring; () for a pericondensed skeleton, z <= 0 or without
+    ``Params.c2h2_loss``. An assumption (UNRESOLVED U44): the end ring stays intact, and keeps anthracene+'s barrier, down
+    to N_H = 2; N_H = 1 has no carbon channel (an explicit zero)."""
+    if params.c2h2_loss is None or z < 1 or mol.edges.get("quartet", 0) <= 0:
+        return ()
+    return tuple(range(2, mol.nh - 3))
+
+
+def _deep_inputs(mol, z, shape, de_cm, e_max_cm, params):
+    """``deep_c2h2_table``'s inputs for state z of ``mol`` under ``shape``: the state's deposits (sigma, yield, threshold,
+    as its basis), and per deep member its own ``stripped(n)`` modes, H2 class and ``loss_extras``, as the basis ladder
+    builds N_H0 ... N_H0 - 3."""
+    inp = _basis_inputs(mol, z, shape, de_cm, e_max_cm, params)
+    keep = ("nc", "z", "yield_", "shape", "sigma_scale", "threshold_ev", "ionising_heat", "electron_ev", "uv_cross_section",
+            "detach_ea", "h_even", "h_odd", "h2", "rf_levels", "parent_odd")
+    solo = mol.edges.get("solo", 0)
+    members = []
+    for n in deep_c2h2_members(mol, z, params):
+        sp = mol.species[z].stripped(n)
+        members.append((np.asarray(sp.freqs_cm, dtype=float), np.asarray(_einstein_a(sp, params), dtype=float), int(n),
+                        bool((mol.nh - n) % 2 == 0 and n > solo), loss_extras(mol, z, n, params)))
+    return {k: inp[k] for k in keep if k in inp} | {"members": tuple(members)}
+
+
+def deep_c2h2_table(nc, z, yield_, shape, sigma_scale, threshold_ev, members, h_even, h_odd, h2, ionising_heat=False,
+                    electron_ev=None, uv_cross_section=None, detach_ea=None, rf_levels=(), parent_odd=False):
+    """C2H2-loss rates [s^-1] on the shape's G0 nodes, [member, node], of the deep members (``deep_c2h2_members``) of one
+    state: each its own ``_loss_tables`` (stripped(n) modes, H, H2, C2H2 and proton emission competing in its multiphoton
+    cascade) on the state's deposits, as the basis ladder's members. Top-level, so it runs in worker processes."""
+    nodes = g0_nodes(shape)
+    out = np.zeros((len(members), nodes.size))
+    field1 = _unit_field(shape)
+    sigma = absorption_sigma(nc, z, E_PH, uv_cross_section, sigma_scale, detach_ea)
+    e_dep = deposit_grid(field1, sigma, yield_)
+    h = deposit_spectrum(field1, sigma, yield_, threshold_ev, ionising_heat, electron_ev, e_dep)
+    if not np.any(h > 0.0):                          # no photon deposits: no photon-driven loss
+        return out
+    for i, (f_, a_, n_, ok_, extra) in enumerate(members):
+        kx = _loss_tables(f_, a_, n_, ok_, h, h_even, h_odd, h2, None, e_dep, None, extra, parent_odd=parent_odd,
+                          nodes=nodes, rf_levels=rf_levels)[2]
+        out[i] = kx.get("C2H2", 0.0)
+    return out
+
+
+def _deep_key(inp):
+    inp = _key_inputs(inp)
+    h = hashlib.sha1(f"deep-c2h2{DEEP_C2H2_VERSION}".encode() + _shape_salt(inp["shape"]))
+    for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
+              LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
+        _feed(h, v)
+    for k in sorted(inp):
+        h.update(k.encode())
+        _feed(h, inp[k])
+    return h.hexdigest()[:20]
+
+
+def _build_deep(inp):
+    return deep_c2h2_table(**inp)
+
+
 # -- super-hydrogenated states (Params.hydrogen_chain = "joint", 2026-11-08) ---------------------------------------------
 #: bump when ``superh_loss_table`` or its stored format changes, so stored tables are rebuilt. 2: the {"H", "C2H2"}
 #: outcome tables (stored as h, c) replaced the one-H k; older code sharing a cache_dir keeps reading its own v1 files.
@@ -5234,6 +5302,63 @@ class Population:
             self._arrays[key] = out
         return self._arrays[key]
 
+    def prepare_deep(self, shape, workers=None):
+        """``deep_c2h2_table`` of every live state with deep C2H2 members (``deep_c2h2_members``) under ``shape``: from
+        memory, the disk cache (``cache_dir``/deep_c2h2) or computed in parallel. Built only when the C2H2 losses are asked
+        for (``loss_rates``, ``destruction_rates``, ``joint_state_observables``)."""
+        todo = []
+        for mol in self.library:
+            for z in self._live_charges(mol, shape):
+                ck = ("deep_c2h2", shape, z, self.de_cm, self.e_max_cm, self.p)
+                if ck in mol._cache or not deep_c2h2_members(mol, z, self.p):
+                    continue
+                inp = _deep_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p)
+                f = None if self.cache_dir is None else self.cache_dir / "deep_c2h2" / f"{_deep_key(inp)}.npz"
+                if f is not None and f.exists():
+                    with np.load(f) as d:
+                        mol._cache[ck] = d["k"]
+                else:
+                    todo.append((mol, ck, f, inp))
+
+        def keep(t, r):
+            mol, ck, f, _ = t
+            mol._cache[ck] = r
+            if f is not None:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                tmp = f.with_suffix(f".{os.getpid()}.tmp.npz")
+                np.savez(tmp, k=r)
+                os.replace(tmp, f)
+        workers = default_workers(workers)
+        if workers > 1 and len(todo) > 2:
+            from concurrent.futures import ProcessPoolExecutor
+
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                for t, r in zip(todo, ex.map(_build_deep, [t[3] for t in todo])):
+                    keep(t, r)
+        else:
+            for t in todo:
+                keep(t, deep_c2h2_table(**t[3]))
+
+    def _deep_c2h2(self, env):
+        """[k[slot, N_H]] [s^-1 per molecule in the state], N_H = 0 ... N_H0, of every molecule at ``env``'s G0: the deep
+        members' C2H2 loss (``deep_c2h2_table``, interpolated in G0), 0 elsewhere (N_H = 0, 1, the ladder's N_H0 ...
+        N_H0 - 3, pericondensed skeletons, z <= 0)."""
+        shape = field_shape(env)
+        key = ("deep_c2h2", shape)
+        if key not in self._arrays:
+            self.prepare_deep(shape)
+            tabs = []
+            for mol in self.library:
+                t = np.zeros((len(self.zs), mol.nh + 1, g0_nodes(shape).size))
+                for z in self._live_charges(mol, shape):
+                    members = deep_c2h2_members(mol, z, self.p)
+                    if members:
+                        t[z - self.zmin, list(members)] = mol._cache[("deep_c2h2", shape, z, self.de_cm, self.e_max_cm,
+                                                                      self.p)]
+                tabs.append(t)
+            self._arrays[key] = tabs
+        return [self._interp_g0(t, env.g0, shape) for t in self._arrays[key]]
+
     def _flow_energies(self, mol, z, which):
         """(energies [eV], weights rows or None) of the deposits of response set ``which`` of state z (``_response_inputs``)."""
         key = ("flow_energies", id(mol), z, which)
@@ -5302,8 +5427,9 @@ class Population:
 
         - "C2H2": the loss tables at its G0 and the deposits (``_deposit_losses``; N_H0's on ``charge_matrix``'s
           fractions, the others on ``_charge_deh``'s), weighted over charge and the emitting hydrogenation states
-          N_H0 ... N_H0-3 (``emission_weights``; the deeper states and the bare skeleton are not in them). A C2H2 loss
-          destroys the molecule as the library holds it (C_{N-2}H_{N_H-2} is another).
+          N_H0 ... N_H0-3 (``emission_weights``), plus the deep members N_H = 2 ... N_H0-4 on their own tables
+          (``_deep_c2h2_losses``; clean-up topic 6, B1). N_H = 1 and the bare skeleton lose none. A C2H2 loss destroys
+          the molecule as the library holds it (C_{N-2}H_{N_H-2} is another).
         - "Hp": every proton the chain emits, ``_chain_h_flows``' "protons" (the tables' and the deposits' of every
           H-bearing state, the states past N_H0-3 on the chain's mapping, and those past an emission-limited top), the
           quantity the joint chain returns too (clean-up topic 6, C1; until then the emitting states' tables and deposits
@@ -5322,8 +5448,31 @@ class Population:
             dc = self._deposit_losses(env, self._charge_deh(env))[2]
             dlc = np.concatenate([dlc[:, :1], dc[:, 1:]], axis=1)
         h = W.sum(axis=1)
-        return {"C2H2": np.einsum("szk,szk->s", W, self._interp_g0(tab_c, env.g0, shape)) + (h * dlc).sum(axis=1),
-                "Hp": self._chain_h_flows(env)["protons"]}
+        c2h2 = np.einsum("szk,szk->s", W, self._interp_g0(tab_c, env.g0, shape)) + (h * dlc).sum(axis=1)
+        if self.dehydrogenated_emission:
+            c2h2 = c2h2 + self._deep_c2h2_losses(env, dlc)
+        return {"C2H2": c2h2, "Hp": self._chain_h_flows(env)["protons"]}
+
+    def _deep_c2h2_losses(self, env, dlc):
+        """[s] [s^-1 per molecule]: the C2H2 losses of the deep members N_H = 2 ... N_H0 - 4 (``deep_c2h2_members``) of the
+        charge-averaged chain, sum_N_H f(N_H) [sum_z f_deh(z) k(z, N_H) + the deposits'] (clean-up topic 6, B1, the
+        user's D1 with A3(i)'s explicit tables: until then none, so that C32H18 (535) lived 2.1 yr at G0 316 and 2300 yr
+        at G0 3160). k: each member's own table (``deep_c2h2_table``). The deposits the tables do not hold take the
+        same-parity N_H0 - 2 / N_H0 - 3 member's response (``dlc``, per molecule; the responses hold N_H0 ... N_H0 - 3
+        only): the remaining mapping (U44)."""
+        out = np.zeros(len(self.library))
+        members = [np.array(deep_c2h2_members(m, max(m.charges), self.p), dtype=int) for m in self.library]
+        if not any(m.size for m in members):
+            return out
+        f_deh = self._charge_deh(env)
+        deep = self._deep_c2h2(env)
+        for s, (p, mol) in enumerate(zip(self._chain_distributions(env), self.library)):
+            m = members[s]
+            if m.size == 0:
+                continue
+            ref = np.where((mol.nh - 2) % 2 == m % 2, 2, 3)
+            out[s] = float(np.asarray(p)[m] @ (f_deh[s] @ deep[s][:, m] + dlc[s, ref]))
+        return out
 
     def _nc_lost(self, names):
         """{name: [s]}: the C atoms each molecule loses per event of its bare skeleton's channel ``name``
@@ -6321,9 +6470,11 @@ class Population:
 
     def _joint_weights(self, env, bare=True):
         """[{name: W[slot - lo, N_H]}] [s^-1 per molecule in the state] of every molecule at ``env``, from one
-        ``_joint_build``: "C2H2" of ``loss_rates`` (the ladders' tables of the emitting states N_H0 ... N_H0-3, or every
-        N_H <= N_H0 the parent's without ``dehydrogenated_emission``, as ``emission_weights``; their deposits in the source
-        state's own share; the super-hydrogenated states their own, ``Params.superh_carbon_loss``), "Hp" (the network's
+        ``_joint_build``: "C2H2" of ``loss_rates`` (the ladders' tables of the emitting states N_H0 ... N_H0-3 and the deep
+        members' own, N_H = 2 ... N_H0-4 (``deep_c2h2_table``, clean-up topic 6 B2), or every N_H <= N_H0 the parent's
+        without ``dehydrogenated_emission``, as ``emission_weights``; their deposits in the source state's own share, the
+        deep members' on the same-parity N_H0-2/-3 response; the super-hydrogenated states their own,
+        ``Params.superh_carbon_loss``), "Hp" (the network's
         proton steps, "proton loss" and the deposits' "a proton lost"; clean-up topic 5b, C5), "explosions"
         (the network's dropped steps; past an emission-limited top "Cp" and "Cp_atoms" instead), "cr_beyond", "hot_beyond",
         "knockout" (as ``destruction_rates``) and "h2" (the H2 of
@@ -6338,6 +6489,8 @@ class Population:
         tabs = {c: self._interp_g0(t, env.g0, shape) for c, t in self._bare_stack(shape).items()} if bare else {}
         K = int(self.p.superh_levels)
         sc = self._interp_g0(self._superh_stack(shape)[1], env.g0, shape) if K else None
+        deep_m = [np.array(deep_c2h2_members(m, max(m.charges), self.p), dtype=int) for m in self.library]
+        deep = self._deep_c2h2(env) if self.dehydrogenated_emission and any(m.size for m in deep_m) else None
         out = []
         for s, ((lo, net, dropped, deposits, cplus), mol) in enumerate(zip(self._joint_build(env), self.library)):
             nz, nn = net.shape
@@ -6359,6 +6512,13 @@ class Population:
                 ok = on & (kmap < P.shape[1])
                 w[i_src - lo, ok] += cm[ok] * P[2, kmap[ok]]
                 w[i_src - lo] += cm * pe["C"]
+            if self.dehydrogenated_emission and deep_m[s].size:  # the deep members' own tables, B2 (as loss_rates)
+                m = deep_m[s]
+                ref = np.where((nh0 - 2) % 2 == m % 2, 2, 3)
+                w[:, m] += deep[s][sl][:, m]
+                for _, _, _, i_src, cm, pe, P in deposits:
+                    ok = ref < P.shape[1]
+                    w[i_src - lo, m[ok]] += cm[m[ok]] * P[2, ref[ok]]
             W["C2H2"] = w
             if K:
                 W["C2H2"][:, nh0 + 1:] += sc[s, sl]

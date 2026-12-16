@@ -235,3 +235,69 @@ def test_fold_starts_at_c66():
     assert P.BARE_FOLD_MIN_NC == 66
     assert "fold" not in names(60) and "fold" not in names(65) and "fold" in names(66)
     assert [n for n in names(66) if n != "fold"] == names(65)
+
+
+# -- B1/B2: the deep states' C2H2 (G-cover, G-mono) --------------------------------------------------------------------
+CATA = ("C22H14 (301)", "C32H18 (535)")
+
+
+def _cata():
+    if "cata" not in _CACHE:
+        _CACHE["cata"] = P.Population(_raw(CATA), WINDOWS)
+    return _CACHE["cata"]
+
+
+def test_deep_table_round_trips_the_basis_ladder():
+    """``deep_c2h2_table`` on the ladder's own members N_H0-2 and N_H0-3 (C22H14+ and ++) reproduces the bases' C2H2
+    tables (``Population._ladders``) to 1e-12: the deep members are built as the ladder is."""
+    pop = _cata()
+    shape = P.field_shape(_env(1e3))
+    lad = pop._ladders(shape)[2]
+    mol = pop.library[0]
+    for z in (1, 2):
+        inp = P._deep_inputs(mol, z, shape, pop.de_cm, pop.e_max_cm, pop.p)
+        solo = mol.edges.get("solo", 0)
+        members = []
+        for k in (2, 3):
+            n = mol.nh - k
+            sp = mol.species[z].stripped(n)
+            members.append((np.asarray(sp.freqs_cm, float), np.asarray(P._einstein_a(sp, pop.p), float), n,
+                            bool(k % 2 == 0 and n > solo), P.loss_extras(mol, z, n, pop.p)))
+        got = P.deep_c2h2_table(**(inp | {"members": tuple(members)}))
+        np.testing.assert_allclose(got, lad[0, z - pop.zmin, 2:4], rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.parametrize("g0", (1e2, 1e3))
+def test_deep_states_lose_c2h2(g0):
+    """G-cover (clean-up topic 6, B1, the user's D1 with explicit tables): "C2H2" >= f(N_H = 2 ... N_H0-4) x the smallest
+    charge-weighted C2H2 rate of the emitting members N_H0-1 ... N_H0-3; N_H = 0 and 1 carry an explicit zero; the
+    joint chain at superh 0 (threshold shifts "none") agrees within 10 % (G-AD6)."""
+    env = _env(g0)
+    pop = _cata()
+    c2 = pop.loss_rates(env)["C2H2"]
+    tab = pop._interp_g0(pop._ladders(P.field_shape(env))[2], g0, P.field_shape(env))
+    fd = pop._charge_deh(env)
+    deep = pop._deep_c2h2(env)
+    for s, (p, mol) in enumerate(zip(pop._chain_distributions(env), pop.library)):
+        assert np.all(deep[s][:, :2] == 0.0) and np.all(deep[s][:, mol.nh - 3:] == 0.0)
+        k_min = min(float(fd[s] @ tab[s, :, k]) for k in (1, 2, 3))
+        assert c2[s] >= float(np.sum(p[2:mol.nh - 3])) * k_min > 0.0
+    pc = replace(Params(), threshold_shifts="none")
+    a = P.Population(_raw(CATA), WINDOWS, params=pc).destruction_rates(env)
+    j = P.Population(_raw(CATA), WINDOWS, params=replace(pc, hydrogen_chain="joint", superh_levels=0)).destruction_rates(env)
+    for k in ("events", "carbon"):
+        np.testing.assert_allclose(j[k], a[k], rtol=0.10)
+
+
+def test_catacondensed_destruction_rises_through_the_deep_states():
+    """G-mono where the deep states hold the molecule (clean-up topic 6, B1): "events" and "carbon" of C22H14 (G0 1e2 -
+    2e3) and C32H18 (G0 1e2 - 3e3) do not fall as G0 rises (before: C32H18 fell x4000 between G0 5e2 and 2.5e3). Beyond,
+    both fall again, by x4.4 and x17 to G0 1e5, as the chain strips them to the bare skeleton, whose carbon loss is slower
+    than the deep states' C2H2 (UNRESOLVED U44)."""
+    pop = _cata()
+    g0s = np.geomspace(1e2, 3e3, 9)
+    ev = np.array([pop.destruction_rates(_env(g))["events"] for g in g0s])
+    ca = np.array([pop.destruction_rates(_env(g))["carbon"] for g in g0s])
+    upto = {0: g0s <= 2e3, 1: g0s <= 3e3}
+    for s, sel in upto.items():
+        assert np.all(np.diff(ev[sel, s]) >= 0.0) and np.all(np.diff(ca[sel, s]) >= 0.0), (s, ev[:, s])
