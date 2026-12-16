@@ -8,12 +8,11 @@ Consumes ``pah_kernels.AnchorKernels`` (arbitrary number of PAH bins / anchors) 
   masking invalid photon groups (e.g. 0.1-1 eV IR), mapping ``CellInputs.ions`` to ``('H+', n_eff)``, and returning
   per-bin ``heating``, ``cooling``, ``alpha`` (on ``rt_group_charging.RECOMB_IONS``), ``carbon_erode``,
   ``carbon_cat``, ``Zmean``, ``Zsigma``, and discrete ``P(Z)``.
-- ``PAHCellModel.advance``: advances PAH bin ``(N, M)`` over ``dt`` with:
-  1. **CODE D17** analytic stiff fragment-source integration (``M_new = M0 exp(-k dt) + (S_M / k)(1 - exp(-k dt))``
-     for catastrophic destruction ``k = carbon_cat / N_C``, using the net fragment source deposited in Pass 1a/1b
-     without double counting);
-  2. sequential C erosion (``carbon_erode``) converted to ``da/dt`` and remapped via ``sputtering.sputter``
-     (exact RAMSES remap).
+- ``PAHCellModel.advance``: advances PAH bin ``(N, M)`` over ``dt`` with (1) **CODE D17** analytic stiff
+  fragment-source integration (``M_new = M0 exp(-k dt) + (S_M / k)(1 - exp(-k dt))`` for catastrophic
+  destruction ``k = carbon_cat / N_C``, using the net fragment source deposited in Pass 1a/1b without double
+  counting) and (2) sequential C erosion (``carbon_erode``) converted to ``da/dt`` and remapped via
+  ``sputtering.sputter`` (exact RAMSES remap).
 - ``SeamChargeState``: thin wrapper combining ``PAHCellState`` below ``a_mol`` with the grain ``ChargeState``
   above ``a_mol`` for ``charge_points`` and ``collision_charges`` in ``PairRule`` collisions.
 """
