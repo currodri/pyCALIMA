@@ -67,7 +67,7 @@ def test_size_laws_reproduce_the_ladder():
         for dnh in (-4, -3, -2, -1, 1, 2, 3, 4):
             for z in (EA, IP0, IP1):
                 law = ts.law_shift(nc, dnh, z, ip0, ea - ts.DIFFUSE_EA_EV)
-                assert law == pytest.approx(ts.ladder_shift(parent, dnh, z), abs=0.07)
+                assert law == pytest.approx(ts.ladder_shift(parent, dnh, z), abs=0.04 if dnh > 2 else 0.07)
 
 
 def test_lower_configuration_forms_depend_on_the_parent():
@@ -116,3 +116,16 @@ def test_odd_parents_take_the_ladder_one_h_later():
             for dnh in (-6, -1):
                 assert odd(dnh, z) == ts.law_shift(nc, dnh, z, 5.5, 1.5)
     assert ts.law_shift(31, 1, EA, 5.545, 1.518, parent_odd=True) == pytest.approx(-0.72, abs=0.02)
+
+
+def test_super_h_lower_configuration_forms_never_cross_the_parent():
+    """EA = max(EA_parent, ...) and IP0 = min(IP_parent, ...) at every odd and even extra-H count past +2 too: where the +1
+    form obeys the bound, the +3 ... +8 shifts (the +1 / +2 law plus DRIFT, extended by parity) keep it, including where
+    the form clips (high EA, large N_C)."""
+    for nc in (24, 30, 54, 96, 150, 400):
+        for ip0, ea in ((6.5, 0.5), (5.5, 1.5), (6.0, 2.5), (5.0, 3.0), (4.5, 1.0)):
+            assert ts.law_shift(nc, 1, EA, ip0, ea) >= 0.0 and ts.law_shift(nc, 1, IP0, ip0, ea) <= 0.0
+            for dnh in (3, 5, 7):
+                assert ts.law_shift(nc, dnh, EA, ip0, ea) >= 0.0, (nc, ip0, ea, dnh)
+                assert ts.law_shift(nc, dnh, IP0, ip0, ea) <= 0.0, (nc, ip0, ea, dnh)
+    assert ts.law_shift(30, 3, EA, 6.0, 2.5) == 0.0          # clipped: the +1 form's 0, not below the parent

@@ -21,7 +21,8 @@ What they show:
   EA by 0.95 / 0.48 / 0.13 eV. An even count is close to the parent. The even ladders run from -4 to +4, +3/+4
   measured on 2026-12-02: the parity holds (+3 is again a pi radical), and the EA is within 0.12 eV of the old
   "+3 = +1, +4 = +2" extension, but the IPs fall further with each CH2 pair: IP0 at +4 is 0.38 / 0.15 / 0.07 eV below
-  the old "+4 = +2" (C24/C54/C96), scaling as 1/sqrt(N_C).
+  the old "+4 = +2" (C24/C54/C96), falling about 5x from C24 to C96, faster than 1/sqrt(N_C) (``DRIFT``'s
+  a + b/sqrt(N_C) carries an intercept).
 
 Not computed, and filled in (all labelled assumptions):
 
@@ -41,8 +42,9 @@ Not computed, and filled in (all labelled assumptions):
   is beyond it: EA = max(EA_parent, ...) for the dehydrogenated and odd super-H anions, IP0 = min(IP_parent, ...) for
   the odd super-H neutral.
 - **Shift.** The others are shifts a + b/sqrt(N_C) over the parent's.
-- **+3 / +4.** The +1 / +2 law of the same z (same form) plus ``DRIFT[(dN_H, z)]`` = a + b/sqrt(min(N_C, 96)), fitted
-  to the DFT minus that law at C24/C54/C96 (residuals <= 0.033 eV).
+- **+3 / +4.** The +1 / +2 law of the same z plus ``DRIFT[(dN_H, z)]`` = a + b/sqrt(min(N_C, 96)), fitted to the DFT
+  minus that law at C24/C54/C96 (residuals <= 0.036 eV). In the lower-configuration forms the drift moves the A +
+  B/sqrt(N_C) term inside the clip, so the parent's threshold still bounds the state's.
 
 The fits are least squares to C24/C54/C96, or exact through C24/C54 where C96 is missing (-2 ... -4 EA, -3 IP1).
 
@@ -65,7 +67,8 @@ ladder's +1 state of a closed-shell molecule with one H fewer: C31H15's IP0 and 
 
 - odd k close the shell: LADDER[+2] - LADDER[+1], fitted as a + b/sqrt(N_C) (residuals <= 0.07 eV). The IP0 term
   is fitted instead to the odd parents' own +1 H (2026-11-26, below);
-- even k are again pi radicals: 0, by the +3 = +1 extension.
+- even k are again pi radicals: 0, the parent's own thresholds (not ``DRIFT``: the even parents' +3/+4 drift is not
+  applied to odd parents, whose +2/+3 Delta-SCF below shows a drift of its own, not modelled).
 
 Delta-SCF of C27H13, C31H15 and C43H17 (UIDs 66, 3226, 3235; results/pahchem/dft_oddparent_2026-11-25), each count's
 lowest isomer:
@@ -110,7 +113,7 @@ LAWS = {
 LAW_NC = (24, 96)
 
 #: {(dN_H, z): (a, b)}: at +3 / +4 (even parents) the shift is the +1 / +2 law plus a + b/sqrt(min(N_C, 96)), fitted to
-#: the DFT minus that law at C24/C54/C96 (residuals <= 0.033 eV; clean-up topic 5b, item H)
+#: the DFT minus that law at C24/C54/C96 (residuals <= 0.036 eV; clean-up topic 5b, item H)
 DRIFT = {(3, -1): (0.033, -0.730), (3, 0): (0.042, -0.955), (3, 1): (0.360, -3.632),
          (4, -1): (-0.132, 0.982), (4, 0): (0.248, -3.039), (4, 1): (0.296, -3.260)}
 
@@ -182,5 +185,5 @@ def law_shift(nc, dnh, z, ip0, ea, parent_odd=False):
     x = a + b / sqrt(nc)
     if form == "max":
         parent = ea + DIFFUSE_EA_EV
-        return max(parent, x) - parent + drift
-    return min(ip0, x) - ip0 + drift
+        return max(parent, x + drift) - parent         # the drift inside the clip (topic 5b review R1)
+    return min(ip0, x + drift) - ip0
