@@ -301,3 +301,59 @@ def test_catacondensed_destruction_rises_through_the_deep_states():
     upto = {0: g0s <= 2e3, 1: g0s <= 3e3}
     for s, sel in upto.items():
         assert np.all(np.diff(ev[sel, s]) >= 0.0) and np.all(np.diff(ca[sel, s]) >= 0.0), (s, ev[:, s])
+
+
+# -- D-1/D-2: the bare skeleton's IR (G-bareIR) -------------------------------------------------------------------------
+HC_K = 1.4387769
+
+
+def _power(sp, T=800.0):
+    f, a = np.asarray(sp.freqs_cm, float), np.asarray(sp.einstein_a, float)
+    return float(np.sum(a * f / np.expm1(HC_K * f / T)))
+
+
+def test_bare_ir_laws_reproduce_their_fits():
+    """G-bareIR (ii): BARE_IR_LAW and BARE_IR_LAW_CATION are the fits of ln R(800 K) on ln N_C over PAHdb v4.00's pairs
+    (bare skeleton over its parent's stripped(0); 175 neutral, 18 cation pairs), coefficients within 1 %."""
+    import v400_records
+    from pycalima.pahchem import ames_suite
+
+    recs = v400_records.records()
+    bare = {}
+    for r in recs:
+        if r["pure_ch"] and r["nh"] == 0 and r.get("carbon_graph") and r["uid"] is not None:
+            bare.setdefault(r["carbon_graph"], {}).setdefault(r["charge"], r)
+    for z, law, n_pairs in ((0, P.BARE_IR_LAW, 175), (1, P.BARE_IR_LAW_CATION, 18)):
+        rows = []
+        for r in recs:
+            if (r["pure_ch"] and r["nh"] > 0 and r["charge"] == z and z in bare.get(r.get("carbon_graph"), {})
+                    and r["n_ch2"] == 0 and r["n_ch3"] == 0):
+                try:
+                    st = ames_suite.species_from_record(r, "parent").stripped(0)
+                except ValueError:
+                    continue
+                rows.append((r["nc"], _power(ames_suite.species_from_record(bare[r["carbon_graph"]][z], "b")) / _power(st)))
+        a = np.array(rows)
+        b, ln_a = np.polyfit(np.log(a[:, 0]), np.log(a[:, 1]), 1)
+        assert len(a) == n_pairs
+        assert np.exp(ln_a) == pytest.approx(law[0], rel=0.01) and b == pytest.approx(law[1], rel=0.01)
+
+
+@pytest.mark.parametrize("name", ["C24H12 (18)", "C54H18 (37)", "C96H24 (108)"])
+def test_bare_substitute_within_x3_of_pahdb(name):
+    """G-bareIR (i): without PAHdb's bare skeleton (``bare_species`` of the molecule with ``bare`` removed), the bare
+    skeleton's carbon loss at z 0 and +1 (+2 for C96) is within x3 of PAHdb's own at G0 1e2-1e5 (Kurucz 40 kK cut at
+    13.6 eV). In-sample for the cations: these skeletons are in BARE_IR_LAW_CATION's fit."""
+    p = Params()
+    mol = P.extend_ladder(P.calibrate_thresholds(_raw((name,)), p)[0], p.disruption)
+    sub = replace(mol, bare=None, _cache={})
+    shape = P.field_shape(_env(1e3))
+    nodes = P.g0_nodes(shape)
+    idx = [int(np.argmin(np.abs(np.log(nodes / g)))) for g in (1e2, 1e3, 1e4, 1e5)]
+    for z in [z for z in sorted(mol.bare) if z in mol.charges]:
+        carbon = []
+        for m in (mol, sub):
+            t = P.bare_loss_table(**P._bare_inputs(m, z, shape, 100.0, p.e_max_ev * dos.CM_PER_EV, p))
+            carbon.append(np.array([sum(t[c][i] * n for c, n in (("C", 1), ("C2", 2), ("C3", 3))) for i in idx]))
+        r = carbon[1] / carbon[0]
+        assert np.all((r > 1 / 3) & (r < 3)), (name, z, r)

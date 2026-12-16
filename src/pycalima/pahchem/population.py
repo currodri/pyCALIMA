@@ -2460,10 +2460,20 @@ def _loss_states(freqs, einstein_a, nh, h2_ok, h, h_even, h_odd, h2, grid=None, 
 # -- the bare skeleton (N_H = 0) and its destruction (2026-11-04) ----------------------------------------------------
 #: (a, b): a bare skeleton without PAHdb modes takes its parent's ``stripped(0)`` modes (their frequencies set its state
 #: counts) with the Einstein A times R = a N_C^b, the ratio of the thermal IR power at 800 K of PAHdb v4.00's bare skeletons
-#: to their parents' stripped(0), over the 166 matched pairs (neutral parents, N_C 14-96): ~12 at N_C ~ 17, 8-11 at 20-35,
-#: 5.5 (C54), 3.4 (C66), 4.4 (C96); rms x1.98 about the law. stripped(0) lacks the C-C bands that carry a bare skeleton's
-#: emission (``PAHSpecies.stripped``), so it would cool 4-12x too slowly
-BARE_IR_LAW = (54.66, -0.522)
+#: to their parents' stripped(0). This law is the neutral one (z <= 0): 175 matched neutral pairs, N_C 14-96, rms x1.95
+#: about the law; ~11 at N_C 20, 6.6 (C54), 5.9 (C66), 4.7 (C96); the N_C >= 50 pairs sit -0.15 in ln below it.
+#: stripped(0) lacks the C-C bands that carry a bare skeleton's emission (``PAHSpecies.stripped``), so it would cool
+#: 4-12x too slowly. Refitted in clean-up topic 6 (D-2; before (54.66, -0.522) on 166 pairs, within 10 % at N_C 24-216)
+BARE_IR_LAW = (64.31, -0.571)
+#: (a, b) and the N_C range of the cation law (z >= 1), the same ratio for PAHdb's bare cations over their cation
+#: parents' stripped(0): 18 z = +1 pairs on four skeletons (C24, C54, C66, C96), rms x1.28; N_C is held at 24 and 96
+#: outside that range (the user's D2 of 2026-12-16). A cation parent's stripped(0) already carries strong C-C bands, so
+#: the neutral law cooled the cations 2-10x too fast (carbon loss x0.05-0.44 of PAHdb's own skeletons, A3(ii)); the
+#: neutral law on the neutral parent was x3-800 off the other way. Leaving one skeleton out moves the held-out carbon
+#: loss by x0.7-2.3 (impl/d2_bare_law_loo). Dications take it too (C96++ within x0.70-1.18 of PAHdb). A fit to
+#: Bauschlicher & Ricca 2013's B3LYP intensities (PAHdb's source) on four skeletons: BP86 gives x1.9 (cation) and x3.6
+#: (dication) less IR, the stated bracket
+BARE_IR_LAW_CATION, BARE_IR_LAW_CATION_NC = (0.0505, 0.921), (24, 96)
 #: folding of a bare flake into a cage (a fullerene: the PAH gone), (A [s^-1], E_a [eV]) in the inverse-Laplace form:
 #: Berné, Montillaud & Joblin 2015 (A&A 577, A133) Table 2, a model (from the MD of C96 and C384 by Lebedeva+12, not
 #: read here); for N_C >= BARE_FOLD_MIN_NC = 66 (the user's D5 of 2026-12-16; 60 before, Berné+15's "between 60 and 66
@@ -2482,12 +2492,17 @@ BARE_VERSION = 3
 
 def bare_species(mol, z):
     """The bare skeleton of ``mol`` (N_H = 0) at charge z: PAHdb's (``Molecule.bare``, at z or the nearest charge it
-    computed), else the parent's ``stripped(0)`` with its Einstein A times BARE_IR_LAW."""
+    computed), else the charge-z parent's ``stripped(0)`` with its Einstein A times BARE_IR_LAW (z <= 0) or
+    BARE_IR_LAW_CATION at N_C clipped to BARE_IR_LAW_CATION_NC (z >= 1; clean-up topic 6, D-1: until then BARE_IR_LAW at
+    every z)."""
     if mol.bare:
         return mol.bare[min(mol.bare, key=lambda q: (abs(q - z), q))]
     st = mol.species[z].stripped(0)
-    a, b = BARE_IR_LAW
-    return replace(st, einstein_a=st.einstein_a * a * mol.nc ** b, source=f"{st.source} (bare, BARE_IR_LAW)")
+    if z <= 0:
+        (a, b), n, tag = BARE_IR_LAW, mol.nc, "BARE_IR_LAW"
+    else:
+        (a, b), n, tag = BARE_IR_LAW_CATION, float(np.clip(mol.nc, *BARE_IR_LAW_CATION_NC)), "BARE_IR_LAW_CATION"
+    return replace(st, einstein_a=st.einstein_a * a * n ** b, source=f"{st.source} (bare, {tag})")
 
 
 def bare_channels(mol, params):

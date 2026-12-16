@@ -575,7 +575,8 @@ def test_c2h2_loss_and_proton_emission_open_where_their_physics_allows():
 
 
 def test_bare_skeletons_cool_as_calibrated_and_are_destroyed_only_where_stripped():
-    """``bare_species``: without PAHdb modes, the parent's stripped(0) frequencies with the Einstein A times BARE_IR_LAW;
+    """``bare_species``: without PAHdb modes, the parent's stripped(0) frequencies with the Einstein A times BARE_IR_LAW
+    (the neutral; cations BARE_IR_LAW_CATION);
     folding only from N_C BARE_FOLD_MIN_NC (66). ``destruction_rates``: nothing from the bare skeleton where no molecule is bare (a large
     PAH in a mild field), C loss where a small one is stripped, more in a stronger field; the parts add up to the events,
     and the carbon lost to the channels' atoms."""
