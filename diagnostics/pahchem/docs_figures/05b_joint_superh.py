@@ -93,7 +93,7 @@ def fig_superh_share(pops, out):
 
     g0s = np.geomspace(1e-4, 10.0, 11)
     fig, axs = plt.subplots(2, 2, figsize=(11.0, 8.2), sharex=True, sharey=True, gridspec_kw={"wspace": 0.06, "hspace": 0.08})
-    for r, (chem, pop) in enumerate(zip((r'"andrews16", $N_{\rm H,0}+4$', r'"deep", $N_{\rm H,0}+8$'), pops)):
+    for r, (chem, pop) in enumerate(zip((r'andrews16 chemistry, $N_{\rm H,0}+4$', r'deep chemistry, $N_{\rm H,0}+8$'), pops)):
         for c, n_h in enumerate((1e2, 1e4)):
             ax = axs[r, c]
             for iso, ls, lw in ((1.0, "-", 2.1), (0.0, ":", 1.7)):
