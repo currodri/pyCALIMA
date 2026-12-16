@@ -189,10 +189,13 @@ class AreaNodeISRF:
     #   of nX - jX (x nodes jX+1..nX)
     def write(self, path, label=""):
         path = Path(path)
-        if self.material in _LEGACY_MATERIAL_CODE:
-            ver, mat_tok = FORMAT_VERSION, str(_LEGACY_MATERIAL_CODE[self.material])
+        mat_name = self.material.strip().lower()
+        if not mat_name or any(ch.isspace() for ch in mat_name):
+            raise ValueError(f"invalid ISRF table material name {self.material!r}")
+        if mat_name in _LEGACY_MATERIAL_CODE:
+            ver, mat_tok = FORMAT_VERSION, str(_LEGACY_MATERIAL_CODE[mat_name])
         else:
-            ver, mat_tok = FORMAT_VERSION_NAMED, self.material
+            ver, mat_tok = FORMAT_VERSION_NAMED, mat_name
         names = cit.QUANTITIES[:self.nq]
         with open(path, "w") as f:
             f.write(f"# pyCALIMA gsd.isrf_table: the area-node charge without local RT photons, format {ver}"

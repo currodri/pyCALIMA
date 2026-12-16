@@ -184,10 +184,14 @@ class Composition:
             except ValueError:
                 pass
         if self.charging is None:
-            material = "silicate"
-        else:
-            material = getattr(self.charging, "material", None) or self.charging.wdb06_material
-        return disruption.for_material(material), False
+            return disruption.for_material("silicate"), False
+        mat = getattr(self.charging, "material", None)
+        if mat is not None:
+            try:
+                return disruption.for_material(mat), False
+            except ValueError:
+                pass
+        return disruption.for_material(self.charging.wdb06_material), False
 
     def capped(self) -> bool:
         """True if the composition's P(Z) is truncated at its law's top (``charge_cap``)."""
@@ -778,6 +782,18 @@ class _ISRFChargeState:
         off = np.sqrt(3.0) * np.array([-1.0, 0.0, 1.0])
         return mu[..., None] + sg[..., None] * off, np.array([1.0, 4.0, 1.0]) / 6.0
 
+    def exact_distribution(self, k):
+        raise NotImplementedError("_ISRFChargeState does not hold discrete P(Z); use AreaNodeCharging.solve")
+
+    def model_distribution(self, k):
+        raise NotImplementedError("_ISRFChargeState does not hold discrete P(Z); use AreaNodeCharging.solve")
+
+    def ion_focusing(self, z_ion=1.0, model=False, cap=None):
+        raise NotImplementedError("_ISRFChargeState serves D_z via precool.focus; use AreaNodeCharging.solve")
+
+    def capped(self, z_top):
+        raise NotImplementedError("_ISRFChargeState cannot be capped; precool falls back when disruption is active")
+
 
 def _try_isrf_precool(c, a_star, w, inputs, recombination, gap):
     """CODE B8: try serving ``precool`` from ``c.isrf_table`` when no photo-active local RT photons are present.
@@ -796,7 +812,7 @@ def _try_isrf_precool(c, a_star, w, inputs, recombination, gap):
         act = np.ones(Np.size, bool) if inputs.photo_active is None else np.asarray(inputs.photo_active, bool)
         if not bool(np.all((Np <= SMALL_NP) | ~act)):
             return None
-    if gap is not None and c.charging is not None and getattr(c.charging, "gap_bins", np.array([])).size:
+    if gap is not None:
         return None
     if c.charging is not None and getattr(c.charging, "recomb_gate", False):
         return None
@@ -805,7 +821,8 @@ def _try_isrf_precool(c, a_star, w, inputs, recombination, gap):
     a_arr = np.asarray(a_star, float)
     if a_arr.min() < float(tbl.radii[0]) * (1.0 - 1e-12) or a_arr.max() > float(tbl.radii[-1]) * (1.0 + 1e-12):
         return None
-    z_max = max(int(np.flatnonzero(inputs.stage_fractions(e) > 0.0).max()) for e in c.atoms_per_gram())
+    z_max = max((int(np.flatnonzero(f > 0.0).max()) if np.any(f > 0.0) else 0
+                 for f in (inputs.stage_fractions(e) for e in c.atoms_per_gram())), default=0)
     if z_max > 3:
         return None
     if inputs.ions is not None:
@@ -813,6 +830,8 @@ def _try_isrf_precool(c, a_star, w, inputs, recombination, gap):
         if len(eff) > 1:
             return None
         n_eff = float(eff[0][0])
+        if n_eff <= 0.0:
+            return None
     else:
         n_eff = float(inputs.n_e)
     nb = a_arr.size
@@ -875,7 +894,7 @@ def _disruption_samples(c, st, photons, inputs, gaps=None):
     nb = c.grid.n_bins
     mb = int(c.molecular_bins)
     a_min = float(c.grid.a_edges[mb]) if mb < nb else float(c.grid.a_edges[-1])
-    z_star = np.array([r["Zstar"] for r in st.results], dtype=float)
+    z_star = np.array([r.get("Zstar", r["Zmean"]) for r in st.results], dtype=float)
     z_sig = np.maximum(np.asarray(st.Zsigma, float), 0.5)
     z_hi_est = np.maximum(z_star, np.asarray(st.Zmean, float)) + 15.0 * z_sig + 5.0
     if mb < nb:
@@ -1357,6 +1376,9 @@ def _binary_fragments(g, dN, dM, a_lo):
     to_gas = 0.0
     m_lo = max(float(g.m_edges[0]), float(g.mass(a_lo)))
     for i in np.flatnonzero(dM > 0.0):
+        if dN[i] <= 0.0:
+            to_gas += float(dM[i])
+            continue
         m_bar = min(max(float(dM[i] / dN[i]), float(g.m_edges[i])), float(g.m_edges[i + 1]))
         m_f = 0.5 * m_bar
         if m_f < m_lo or m_f > float(g.m_edges[-1]):

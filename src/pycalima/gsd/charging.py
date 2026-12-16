@@ -338,19 +338,24 @@ def blend_table(t_lo, t_hi, a, egy=None, T=None):
     for k in ("K_bg", "H_bg"):
         out[k] = c0 * np.asarray(t_lo[k], dtype=np.float64) + c1 * np.asarray(t_hi[k], dtype=np.float64)
     hot_slice = None
-    if T is not None:
-        lt = np.asarray(t_lo["log10_Thot"], dtype=np.float64)
+    lt = np.asarray(t_lo["log10_Thot"], dtype=np.float64)
+    if T is not None and lt.size >= 2:
         y = min(max(math.log10(float(T)), float(lt[0])), float(lt[-1]))
-        dl = (float(lt[-1]) - float(lt[0])) / (lt.size - 1)
-        kT = min(max(int((y - float(lt[0])) / dl), 0), lt.size - 2)
+        kT = int(np.clip(np.searchsorted(lt, y, side="right") - 1, 0, lt.size - 2))
         hot_slice = slice(kT, kT + 2)
         out["log10_Thot"] = lt[hot_slice].copy()
+    handled = {"egy", "K", "H", "K_bg", "H_bg"}
     for k in _HOT_KEYS:
         if k not in t_lo:
             continue
-        lo = np.asarray(t_lo[k][hot_slice] if hot_slice is not None else t_lo[k], dtype=np.float64)
-        hi = np.asarray(t_hi[k][hot_slice] if hot_slice is not None else t_hi[k], dtype=np.float64)
+        handled.add(k)
+        use_slice = hot_slice is not None and np.ndim(t_lo[k]) >= 1 and np.shape(t_lo[k])[0] == lt.size
+        lo = np.asarray(t_lo[k][hot_slice] if use_slice else t_lo[k], dtype=np.float64)
+        hi = np.asarray(t_hi[k][hot_slice] if use_slice else t_hi[k], dtype=np.float64)
         out[k] = (1.0 - w) * lo + w * hi
+    for k in keys:
+        if k not in handled:
+            out[k] = (1.0 - w) * np.asarray(t_lo[k], dtype=np.float64) + w * np.asarray(t_hi[k], dtype=np.float64)
     material, U = t_lo["material"], np.asarray(t_lo["U"], dtype=np.float64)
     W, Zmin, Zmax = rg._charge_bounds(material, a, U, np.asarray(t_lo["L1"], dtype=np.float64))
     out.update(a=a, W=float(W), Zmin=Zmin, Zmax=Zmax,
@@ -525,7 +530,7 @@ class AreaNodeCharging:
         g_key = (tuple(self.L0.tolist()), tuple(self.L1.tolist()), u_key, str(self.dtype))
 
         def _get_pooled(mat, r_val):
-            rk = (mat, f"{float(r_val):.12e}", g_key)
+            rk = (mat, float(r_val).hex(), g_key)
             if rk not in pool:
                 pool[rk] = bin_table(mat, float(r_val), self.L0, self.L1, cache, self.u_grid, dtype=self.dtype)
             return pool[rk]
@@ -841,8 +846,9 @@ class ChargeState:
                 r = self.results[k]
                 if not r["discrete"]:
                     t = self.model.tables[k].t
-                    lo_est = max(float(t["Zmin"]), r["Zstar"] - 6.5 * r["Zsigma"])
-                    hi_est = min(float(t["Zmax"]), r["Zstar"] + 6.5 * r["Zsigma"])
+                    # Conservative lower bound on tail=1e-12 support (exp(-5^2/2) = 3.7e-6 >> 1e-12)
+                    lo_est = max(float(t["Zmin"]), r["Zstar"] - 5.0 * r["Zsigma"])
+                    hi_est = min(float(t["Zmax"]), r["Zstar"] + 5.0 * r["Zsigma"])
                     if hi_est - lo_est > cap:
                         j = int(round(z_ion))
                         out[k] = coulomb_factors(float(self.Zmean[k]), float(self.Zsigma[k]), float(T),
@@ -1024,12 +1030,14 @@ class ChargeState:
         for k in range(self.a.size):
             zt = float(out.z_top[k])
             r, gt = self.results[k], self.model.tables[k]
-            if r["discrete"] and not self.model.lattice:
-                hi_bound = float(r["nodes"][-1]) if len(r["nodes"]) else -np.inf
-            else:
+            if not r["discrete"] and np.isfinite(r["Zstar"]) and np.isfinite(r["Zsigma"]):
                 hi_bound = min(float(gt.t["Zmax"]), math.ceil(r["Zstar"] + 8.0 * r["Zsigma"] + 10.0))
-            if hi_bound <= zt:
-                continue
+                if hi_bound <= zt:
+                    continue
+            elif r["discrete"] and not self.model.lattice:
+                hi_bound = float(r["nodes"][-1]) if len(r["nodes"]) else -np.inf
+                if hi_bound <= zt:
+                    continue
             Ze, Pe = self._solve_distribution(k)
             if Ze.size == 0 or Ze[-1] <= zt:
                 continue

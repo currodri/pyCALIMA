@@ -268,7 +268,8 @@ def for_material(material, **changes):
     key = str(material).strip().lower()
     fam = family(key)
     if fam == "silicate":
-        base = replace(SILICATE, m_atom=_SILICATE_M_ATOM[key]) if key in _SILICATE_M_ATOM else SILICATE
+        m_ov = next((m for pref, m in _SILICATE_M_ATOM.items() if key.startswith(pref)), None)
+        base = replace(SILICATE, m_atom=m_ov) if m_ov is not None else SILICATE
     elif fam == "iron":
         base = IRON
     else:

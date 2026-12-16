@@ -514,14 +514,18 @@ class GroupChargingTable:
             return z if z is not None and tab["Zmin"] < z < tab["Zmax"] else None
         self._edge_groups = [(edge(l0), edge(l1)) for l0, l1 in zip(tab["L0"], tab["L1"])]
         self._edge_bg = [z for z in (edge(E) for E in MATHIS_BREAKS) if z is not None]
-        if "Kg" in tab and "Hg" in tab and (egy is None or "egy_collapsed" in tab
-                                            and np.allclose(tab["egy_collapsed"], egy)):
-            self.Kg = np.asarray(tab["Kg"], dtype=float)
-            self.Hg = np.asarray(tab["Hg"], dtype=float)
-            if self.kernels == "pchip":
-                self._mK, self._mH = _pchip_slopes(self.Kg), _pchip_slopes(self.Hg)
-                self._mKb = _pchip_slopes(np.asarray(tab["K_bg"], dtype=float))
-                self._mHb = _pchip_slopes(np.asarray(tab["H_bg"], dtype=float))
+        if "Kg" in tab and "Hg" in tab:
+            if egy is not None and ("egy_collapsed" not in tab or not np.allclose(tab["egy_collapsed"], egy)):
+                if "K" not in tab:
+                    raise ValueError("pre-collapsed table cannot be re-evaluated at different group energies 'egy'")
+                self.set_group_energies(egy)
+            else:
+                self.Kg = np.asarray(tab["Kg"], dtype=float)
+                self.Hg = np.asarray(tab["Hg"], dtype=float)
+                if self.kernels == "pchip":
+                    self._mK, self._mH = _pchip_slopes(self.Kg), _pchip_slopes(self.Hg)
+                    self._mKb = _pchip_slopes(np.asarray(tab["K_bg"], dtype=float))
+                    self._mHb = _pchip_slopes(np.asarray(tab["H_bg"], dtype=float))
         else:
             self.set_group_energies(tab["egy"][:, tab["egy"].shape[1] // 2] if egy is None else egy)
 
@@ -1014,7 +1018,10 @@ class GroupChargingTable:
     def _recomb_inputs(self):
         """ln of the inputs a recombination fit depends on (for its reuse test)."""
         c = self.cell
-        vals = [c["T"], c["ne"]] + [n for n in c["cN"] if n > 0] + [n for n, _, _, _ in c["ions"] if n > 0]
+        vals = ([c["T"], c["ne"]] + [n for n in c["cN"] if n > 0]
+                + [n for n, _, _, _ in c["ions"] if n > 0]
+                + ([1.0] + [abs(zth) + 1.0 for _, _, _, zth in c["ions"] if np.isfinite(zth)]
+                   if c.get("recomb_gate", False) else []))
         if c["G0_bg"] > 0:
             vals.append(c["G0_bg"])
         return np.log(vals)
