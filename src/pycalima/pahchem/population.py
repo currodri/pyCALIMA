@@ -2503,6 +2503,8 @@ BARE_VERSION = 3
 BARE_RF_LEVEL = (2.0, 1.0e7)
 #: salts the bare tables' and yields' keys when ``Params.bare_rf`` is on (only then: the default keys are unchanged)
 BARE_RF_VERSION = 1
+#: ``destruction_rates``' event keys other than the bare skeleton's channels, in the order "events" sums them
+DESTRUCTION_LEAVES = ("C2H2", "explosions", "Cp", "cr_beyond", "hot_beyond", "knockout")
 
 
 def bare_rf_levels(params):
@@ -5416,19 +5418,42 @@ class Population:
         return self._arrays[key]
 
     def destruction_rates(self, env):
-        """Per molecule at ``env`` [s^-1]: {"fold", "C", "C2", "C3", ...: the bare skeleton's destruction events (its
-        share f(N_H = 0) of the chain on the dehydrogenated charge fractions ``_charge_deh``, photon-driven from
-        ``_bare_stack`` and after the deposits the tables do not hold, ``bare_event_yields``), "C2H2" (``loss_rates``),
-        "explosions" (``chain_overflow`` past a thermodynamic or fracture top), "Cp" (``chain_overflow`` past an emission-limited top, ``_routed``: the bare skeleton's C+ emissions) and
-        "Cp_atoms" (the C+ ions they emit, one per charge past the top), "cr_beyond" (``cr_beyond``), "hot_beyond"
-        (``hot_beyond``), "knockout" (thermal ions' C knock-outs, ``_hot_rates``; one C each), "events": their sum (not
-        "Cp_atoms"), the rate at which the molecule leaves the library, and "carbon": the C atoms lost per second (a whole
-        molecule for an explosion or a passage beyond)}. The chain is quasi-static: these are slow leaks from its
-        steady state. With ``Params.hydrogen_chain = "joint"``: the sums of ``joint_state_observables``' weights over the
-        joint steady state (the bare skeleton's own charge shares f(Z, N_H = 0), each deposit in its source state's share)."""
+        """Per molecule at ``env``: the ways it leaves the library [s^-1] and their books. The chain is quasi-static:
+        these are slow leaks from its steady state.
+
+        ============== ================================================================================== ===============
+        key            what                                                                               C per event
+        ============== ================================================================================== ===============
+        "fold", "C",   the bare skeleton's destruction channels (``bare_channels``): its share            the channel's
+        "C2", "C3",    f(N_H = 0) of the chain on the dehydrogenated charge fractions ``_charge_deh``,    own count, per
+        ...            photon-driven from ``_bare_stack`` and after the deposits the tables do not hold   molecule
+                       (``bare_event_yields``)
+        "C2H2"         ``loss_rates``                                                                     2
+        "explosions"   ``chain_overflow`` past a thermodynamic or fracture top                            N_C
+        "Cp"           ``chain_overflow`` past an emission-limited top (``_routed``): the bare            (in Cp_atoms)
+                       skeleton's C+ emissions
+        "cr_beyond"    ``cr_beyond``                                                                      N_C
+        "hot_beyond"   ``hot_beyond``                                                                     N_C
+        "knockout"     thermal ions' C knock-outs (``_hot_rates``)                                        1
+        "Cp_atoms"     the C+ ions "Cp" emits, one per charge past the top [C s^-1]; not an event         1 per ion
+        "events"       the sum of the event keys above (not "Cp_atoms"): the rate of leaving the library
+        "carbon"       the C atoms lost per second, the events times their counts [C s^-1]
+        ============== ================================================================================== ===============
+
+        ``_destruction_parts`` gives the keys up to "Cp_atoms", ``_destruction_books`` "events" and "carbon" (clean-up
+        topic 6, H1; shared with the joint chain). With ``Params.hydrogen_chain = "joint"``: the sums of
+        ``joint_state_observables``' weights over the joint steady state (the bare skeleton's own charge shares
+        f(Z, N_H = 0), each deposit in its source state's share)."""
         if self._joint_on():
             W = self._joint_weights(env, bare=True)
             return self._joint_sums(W, env, [k for k in W[0] if k not in ("Hp", "h2")])
+        out = self._destruction_parts(env)
+        channels = [c for c in out if c not in DESTRUCTION_LEAVES + ("Cp_atoms",)]
+        out["events"], out["carbon"] = self._destruction_books(out, channels, self._nc_lost(channels), self.nc)
+        return out
+
+    def _destruction_parts(self, env):
+        """``destruction_rates``' keys up to "Cp_atoms" on the charge-averaged chain (the table there), without the books."""
         shape = field_shape(env)
         f = self.charge_matrix(env)
         f_deh = self._charge_deh(env)     # the bare skeleton is a dehydrogenated member (review S4: before, on f)
@@ -5461,15 +5486,19 @@ class Population:
         hot = self._hot_rates(env)
         out["knockout"] = (f * hot["knockout_c"]).sum(axis=1) if hot is not None else np.zeros(len(self.library))
         # one C+ per charge carried past the top (a +j step from below can carry more than one)
-        cp_atoms = (np.where(routed, p0 * (f_deh * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
-                    if routed.any() else np.zeros(len(self.library)))
-        nc_lost = self._nc_lost(out)
-        carbon = sum(nc_lost[c] * v for c, v in out.items()) + 2.0 * out["C2H2"] + out["knockout"] \
-            + self.nc * (out["explosions"] + out["cr_beyond"] + out["hot_beyond"]) + cp_atoms
-        out["events"] = sum(out.values())
-        out["Cp_atoms"] = cp_atoms
-        out["carbon"] = carbon
+        out["Cp_atoms"] = (np.where(routed, p0 * (f_deh * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
+                           if routed.any() else np.zeros(len(self.library)))
         return out
+
+    @staticmethod
+    def _destruction_books(parts, channels, nc_lost, nc):
+        """("events", "carbon") of ``destruction_rates`` from its ``parts`` (per molecule, or per joint state):
+        ``channels`` the bare skeleton's channel names, ``nc_lost`` {name: C atoms per event} and ``nc`` N_C (arrays over
+        the library, or one molecule's numbers). The carbon per event of the table in ``destruction_rates``."""
+        events = sum((parts[c] for c in list(channels) + list(DESTRUCTION_LEAVES)), 0.0)
+        carbon = sum((nc_lost.get(c, 0) * parts[c] for c in channels), 0.0) + 2.0 * parts["C2H2"] + parts["knockout"] \
+            + nc * (parts["explosions"] + parts["cr_beyond"] + parts["hot_beyond"]) + parts["Cp_atoms"]
+        return events, carbon
 
     def loss_rates(self, env):
         """{"C2H2": C2H2 losses, "Hp": proton emissions} [s^-1 per molecule] at ``env``.
@@ -6608,17 +6637,13 @@ class Population:
             out.append(W)
         if bare:
             channels = list(dict.fromkeys(c for W in out for c in W if c not in
-                                          ("C2H2", "Hp", "explosions", "Cp", "Cp_atoms", "cr_beyond", "hot_beyond",
-                                           "knockout", "h2")))
+                                          DESTRUCTION_LEAVES + ("Hp", "Cp_atoms", "h2")))
             for s, W in enumerate(out):
                 nc_lost = {name: n for name, n, *_ in bare_channels(self.library[s], self.p)}     # C3: per molecule
                 zero = np.zeros_like(W["C2H2"])
                 for c in channels:
                     W.setdefault(c, zero.copy())
-                W["events"] = sum((W[c] for c in channels + ["C2H2", "explosions", "Cp", "cr_beyond", "hot_beyond",
-                                                             "knockout"]), zero)
-                W["carbon"] = sum((nc_lost.get(c, 0) * W[c] for c in channels), zero) + 2.0 * W["C2H2"] + W["knockout"] \
-                    + self.nc[s] * (W["explosions"] + W["cr_beyond"] + W["hot_beyond"]) + W["Cp_atoms"]
+                W["events"], W["carbon"] = self._destruction_books(W, channels, nc_lost, self.nc[s])
         if len(self._joint_wts) >= FLOW_MEMO:
             del self._joint_wts[next(iter(self._joint_wts))]
         self._joint_wts[key] = out
