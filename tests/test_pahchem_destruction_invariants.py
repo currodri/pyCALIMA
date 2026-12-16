@@ -196,3 +196,24 @@ def test_leger89_rates_reproduce_their_size_scale():
         k[n] = sum(rates.inverse_laplace_arrhenius(E, counts, a, e0 * dos.CM_PER_EV)[i] for _, a, e0 in frags.values())
     assert 1e-10 / 3 <= k[26] <= 3e-10
     assert k[30] <= 1e-12
+
+
+# -- G-Cp (EUV; megatron) -------------------------------------------------------------------------------------------
+@pytest.mark.slow
+def test_cp_and_explosions_on_the_fractions_of_the_states_that_take_them():
+    """G-Cp (clean-up topic 6, C2): in an EUV cell with two charge solves (``_two_solves``), past an emission-limited
+    top (C150H30) "Cp" = f(N_H = 0) sum_z f_deh past(z) to 1e-12 and "Cp_atoms" >= "Cp" >= 0; past a thermodynamic top
+    (C24H12) "explosions" = sum_z f_mix past(z), f_mix = p(N_H0) f + (1 - p(N_H0)) f_deh, to 1e-12."""
+    pop = P.Population(_raw(("C24H12 (18)", "C150H30 (612)")), WINDOWS)
+    ne = 1e4 * 100.0 / 1e6
+    env = Environment("euv", 1e4, 1.0, ne, 1e4, 40000, field_e_max_ev=100.0, ions=(("H+", ne),))
+    assert pop._two_solves(env) and pop._routed().tolist() == [False, True]
+    d = pop.destruction_rates(env)
+    f, fd = pop.charge_matrix(env), pop._charge_deh(env)
+    past = pop._past_top(env, pop._single_up(env))[0]
+    p0, p = pop._bare_share(env), pop.intact_fractions(env)
+    assert d["Cp"][1] == pytest.approx(p0[1] * (fd[1] * past[1]).sum(), rel=1e-12)
+    assert d["Cp_atoms"][1] >= d["Cp"][1] > 0.0
+    mix = p[0] * f[0] + (1.0 - p[0]) * fd[0]
+    assert d["explosions"][0] == pytest.approx((mix * past[0]).sum(), rel=1e-12)
+    assert d["Cp"][0] == 0.0 and d["explosions"][1] == 0.0

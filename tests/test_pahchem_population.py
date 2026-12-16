@@ -860,7 +860,7 @@ def test_past_an_emission_limited_top_a_molecule_emits_rather_than_exploding():
     assert not population.Population([small, big], WINDOWS, params=Params(fission=False))._routed().any()
     pop = population.Population([small, big], WINDOWS)
     env = Environment("hii", 1e6, 1.0, 1e2, 1e4, 40000, field_e_max_ev=100.0)
-    r, boom = pop.destruction_rates(env), pop.chain_overflow(env)
+    r, boom = pop.destruction_rates(env), pop.chain_overflow(env, destruction=True)
     assert boom[1] > 0.0 and r["explosions"][1] == 0.0 and r["Cp"][1] == pytest.approx(boom[1], rel=1e-12)
     assert r["Cp_atoms"][1] >= r["Cp"][1] and r["Cp"][0] == 0.0 and r["Cp_atoms"][0] == 0.0
     assert r["explosions"][0] == pytest.approx(boom[0], rel=1e-12)

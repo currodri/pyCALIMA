@@ -5264,7 +5264,7 @@ class Population:
                 pe = float(W[idx] @ p) if W is not None else float(p[idx])
                 out.setdefault(c, np.zeros(len(self.library)))[s] += rate * p0[s] * pe
         out["C2H2"] = self.loss_rates(env)["C2H2"]
-        boom, routed = self.chain_overflow(env), self._routed()
+        boom, routed = self.chain_overflow(env, destruction=True), self._routed()
         out["explosions"] = np.where(routed, 0.0, boom)
         out["Cp"] = np.where(routed, boom, 0.0)            # past an emission-limited top, the bare skeleton's C+
         out["cr_beyond"] = self.cr_beyond(env)
@@ -5274,8 +5274,8 @@ class Population:
         # one C+ per charge carried past the top (a +j step from below can carry more than one)
         cp_atoms = (np.where(routed, p0 * (f_deh * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
                     if routed.any() else np.zeros(len(self.library)))
-        nc_lost = {name: n for m in self.library for name, n, *_ in bare_channels(m, self.p)}
-        carbon = sum(nc_lost.get(c, 0) * v for c, v in out.items()) + 2.0 * out["C2H2"] + out["knockout"] \
+        nc_lost = self._nc_lost(out)
+        carbon = sum(nc_lost[c] * v for c, v in out.items()) + 2.0 * out["C2H2"] + out["knockout"] \
             + self.nc * (out["explosions"] + out["cr_beyond"] + out["hot_beyond"]) + cp_atoms
         out["events"] = sum(out.values())
         out["Cp_atoms"] = cp_atoms
@@ -5310,22 +5310,43 @@ class Population:
         return {"C2H2": np.einsum("szk,szk->s", W, self._interp_g0(tab_c, env.g0, shape)) + (h * dlc).sum(axis=1),
                 "Hp": self._chain_h_flows(env)["protons"]}
 
-    def chain_overflow(self, env):
+    def _nc_lost(self, names):
+        """{name: [s]}: the C atoms each molecule loses per event of its bare skeleton's channel ``name``
+        (``bare_channels`` of that molecule; 0 where it lacks the channel or the name is no channel), clean-up topic 6,
+        C3 (until then one dictionary over the library, right only while a name means one carbon count everywhere)."""
+        own = [{name: n for name, n, *_ in bare_channels(m, self.p)} for m in self.library]
+        return {c: np.array([float(d.get(c, 0)) for d in own]) for c in names}
+
+    def chain_overflow(self, env, destruction=False):
         """Steps out of each molecule's ladder that the chain does not hold [s^-1 per molecule]: the ionisations, and the
         ions' charge transfers (counted since 2026-11-05, pahchem audit m10), that land past the top state
         (``_past_top``). With ``Params.charge_ladder = "cold_limit"`` the molecule leaves the library: all of them are
         Coulomb explosions ("explosions" of ``destruction_rates``), or past an emission-limited top (``_routed``) only the
         bare skeleton's share f(N_H = 0) leaves, by C+ emission ("Cp"), the H-bearing rest emitting protons and staying.
         With "library", EUV photons above Y_UNITY_EV out of the library's top charge, a truncation that is harmless where
-        it is small against the chain's rates."""
+        it is small against the chain's rates.
+
+        ``destruction`` (``destruction_rates``; clean-up topic 6, C2): the steps on the charge fractions of the states that
+        take them, as "Cp_atoms" and the bare tables do: past an emission-limited top f(N_H = 0) on ``_charge_deh``'s
+        fractions; past any other top the intact share on ``charge_matrix``'s and the dehydrogenated rest on
+        ``_charge_deh``'s (``gas_rates``' f_mix). Until then both on ``charge_matrix``'s, so that "Cp_atoms" >= "Cp" could
+        fail where the two solves differ. Without it (the diagnostics) ``charge_matrix``'s, as before; the two agree
+        wherever ``_two_solves`` is False."""
         if self._joint_on():                     # the steps the joint network drops, over its states (_joint_build)
             return np.array([float((dropped * F).sum()) for _, F, _, dropped in self._joint_distributions(env)])
         f = self.charge_matrix(env)
         past = self._past_top(env, self._single_up(env))[0]
-        rate = (f * past).sum(axis=1)
         routed = self._routed()
+        f_deh = self._charge_deh(env) if destruction else f
+        if f_deh is f:
+            rate = (f * past).sum(axis=1)
+            if routed.any():
+                rate = np.where(routed, self._bare_share(env) * rate, rate)
+            return rate
+        p = self.intact_fractions(env)[:, None]
+        rate = ((p * f + (1.0 - p) * f_deh) * past).sum(axis=1)
         if routed.any():
-            rate = np.where(routed, self._bare_share(env) * rate, rate)
+            rate = np.where(routed, self._bare_share(env) * (f_deh * past).sum(axis=1), rate)
         return rate
 
     def _bare_share(self, env):
@@ -6302,7 +6323,6 @@ class Population:
         tabs = {c: self._interp_g0(t, env.g0, shape) for c, t in self._bare_stack(shape).items()} if bare else {}
         K = int(self.p.superh_levels)
         sc = self._interp_g0(self._superh_stack(shape)[1], env.g0, shape) if K else None
-        nc_lost = {name: n for m in self.library for name, n, *_ in bare_channels(m, self.p)}
         out = []
         for s, ((lo, net, dropped, deposits, cplus), mol) in enumerate(zip(self._joint_build(env), self.library)):
             nz, nn = net.shape
@@ -6366,6 +6386,7 @@ class Population:
                                           ("C2H2", "Hp", "explosions", "Cp", "Cp_atoms", "cr_beyond", "hot_beyond",
                                            "knockout", "h2")))
             for s, W in enumerate(out):
+                nc_lost = {name: n for name, n, *_ in bare_channels(self.library[s], self.p)}     # C3: per molecule
                 zero = np.zeros_like(W["C2H2"])
                 for c in channels:
                     W.setdefault(c, zero.copy())
