@@ -108,7 +108,7 @@ the molecules' abundances are fitted. In outline:
   cent the cap, not the chemistry, sets the super-hydrogenation; report it with
   every super-H quantity). With the anion and entropy defaults (topic 5b
   G-cap, Draine 100 K) C54 and C96 stay below the cap in every chain (at_cap
-  < 0.011 in andrews16 K=4, < 1e-7 in deep K=8-24), but coronene still binds
+  < 0.011 in andrews16 K=4, < 2e-7 in deep K=8-24), but coronene still binds
   in dense gas with old-star light (n_H 1e4, G0 1e-3, optical_isrf 1: at_cap
   0.97 in andrews16 K=4, 0.39 / 0.32 / 0.18 in deep K=8 / 12 / 24).
 - **Emission** (``Population.band_fluxes``). The exact microcanonical cascade
