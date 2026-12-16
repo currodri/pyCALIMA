@@ -213,8 +213,10 @@ class Params:
     hot_gas: bool = False
     # population only: C2H2 loss of PAHs with catacondensed end rings (a quartet of edge H), the loss of their first carbon:
     # RRKM (E0 [eV], dS(1000 K) [J/K/mol]) of Ling & Lifshitz 1998 Table 2 (anthracene+: 4.50 eV, +12.8 eu, a loose
-    # transition state, path degeneracy 1 for its two end rings; phenanthrene+ 3.99 eV, +12.3 eu); None: no C2H2 loss.
-    # Pericondensed parents get none: pyrene+, perylene+ and coronene+ lose no hydrocarbon fragments (West+18)
+    # transition state, path degeneracy 1 for its two end rings; phenanthrene+ 3.99 eV, +12.3 eu, x19-52 faster at a
+    # fixed E: a 4.0-4.5 eV band); None: no C2H2 loss. Above C16 untested (anthracene+'s barrier carried to any end ring).
+    # Pericondensed parents get none, a first-order choice: their cations lose C2H2 at high E or long times (West+18 CID,
+    # Wolf+16, Hrodmarsson+23), ~1e-5 to 1e-4 of their H loss (an estimate; clean-up topic 6, E1)
     c2h2_loss: tuple | None = (4.50, 53.6)
     # population only: hot ions emit protons (charge -1, one H less) over the larger of impact.fission_barrier (Holm+11)
     # and the H+ dissociation energy (the H-loss E0 + IE(H) - IP(z-1)), with the H-loss transition state; False: none

@@ -656,13 +656,18 @@ def loss_extras(mol, z, n_h, params):
 
     - "C2H2" (``Params.c2h2_loss``): only for a skeleton with catacondensed end rings (PAHdb's quartet H), degeneracy 1/2
       per end ring (Ling & Lifshitz 1998 fitted 1 for anthracene's two), the C-C stretch as reaction coordinate (as
-      ``impact``'s West+18 channel); none for pericondensed parents, which West+18 see lose no hydrocarbon fragment.
-      Only for cations and above (pahchem audit m9, the user's choice of 2026-11-06): the parameters are anthracene+'s, and
-      West+18's cations (Table 1, E0 2.6-5.2 eV) bracket them; no barrier is measured or computed for a neutral or an anion,
-      whose hot relatives (benzene, 1-naphthol, azulene at 193 nm) lose H instead. Dications and above take the cation's,
-      untested (their C2Hx+ losses are mostly charge separation).
+      ``impact``'s West+18 channel). The parameters are Ling & Lifshitz 1998 Table 2's anthracene+ (4.50 eV, +12.8 eu,
+      sigma 1); their phenanthrene+ has 3.99 eV (+12.3 eu), x19-52 faster at a fixed E: the end-ring barrier is known to a
+      4.0-4.5 eV band. For N_C >~ 30 it is anthracene+'s barrier carried to any end ring (a local reaction), untested:
+      no data above C16 (West+18 Table 1, L&L C14). Pericondensed parents get none, a first-order choice: their cations
+      do lose C2H2 at high E or long times (West+18 p. 12 CID, Wolf+16 D 6.3 eV, Hrodmarsson+23), at ~1e-5 to 1e-4 of
+      their H loss (an estimate; clean-up topic 6, E1). Only for cations and above (pahchem audit m9, the user's choice
+      of 2026-11-06): West+18's cations (Table 1, E0 2.6-5.2 eV) bracket the parameters; no barrier is measured or
+      computed for a neutral or an anion, whose hot relatives (benzene, 1-naphthol, azulene at 193 nm) lose H instead.
+      Dications and above take the cation's, untested (their C2Hx+ losses are mostly charge separation).
     - "Hp" (``Params.fission``): proton emission from z >= +1 (to z - 1, one H less), over max(D, B): D = the member's H-loss
-      E0 + IE_H_EV - IP(z - 1 -> z) (the ladder's; within 0.1-1 eV of Holm+11's Table V), B = ``impact.fission_barrier``;
+      E0 + IE_H_EV - IP(z - 1 -> z) (the ladder's; within 0.4 eV of Holm+11's Table V: 11.0 against 11.4 eV at q 1, 7.7
+      against 8.0 at q 2), B = ``impact.fission_barrier``;
       the H-loss transition state (dS, degeneracy N_H for even N_H, the radical's for odd), an assumption: Holm+11
       computed barriers, not transition-state frequencies. A barrier at or below 0 (above the barrier's charge limit)
       leaves the barrierless RRKM rate, E0 = 0. B's fit covers N_C <= 24 at q 3-10 only and its anchor is not the top
