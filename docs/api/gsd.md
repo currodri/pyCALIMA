@@ -417,6 +417,8 @@ charging (phases 2a-2e of the plan). The AGN rim on the solver follows.
    pycalima.gsd.drift
    pycalima.gsd.pah_kernels
    pycalima.gsd.pah_cell
+   pycalima.gsd.spikes
+   pycalima.gsd.ice
    pycalima.gsd.optics
    pycalima.gsd._kernels
    pycalima.gsd._jit
