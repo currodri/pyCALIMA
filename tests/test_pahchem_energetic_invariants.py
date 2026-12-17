@@ -156,3 +156,48 @@ def test_destruction_keys_frozen_with_cosmic_rays_and_hot_gas():
     for W, mol in zip(jt.joint_state_observables(env), jt.library):
         assert set(W) - frozen - channels <= {"h2", "heating", "cooling", "absorbed", "Hp"}
         pah_kernels.carbon_split(W, float(mol.nc), {name: n for name, n, *_ in P.bare_channels(mol, jt.p)})
+
+
+# -- C1, G-keys2 -----------------------------------------------------------------------------------------------------
+def test_collision_partition_takes_the_population_s_share():
+    """C1: ``deposition`` with the share 0.46 (``Params.photoelectron_partition``'s default) is "measured" bitwise; a
+    larger share (0.55) or Hrodmarsson+25's law leaves a smaller distant hole, and the collisions are conserved."""
+    nc, nh, ip = 24, 12, 7.2
+    coll = im.impact_collisions(im.PROTON, 1e7, nc, nh, 0, ip_ev=ip, uv_model="octopus_library")
+    y = lambda E: photo.yield_jochims1996(E, ip)                                   # noqa: E731
+    meas = im.deposition(coll, ip, y, partition="measured", e_max=400.0)
+    same = im.deposition(coll, ip, y, partition=photo.PHOTOELECTRON_PARTITION, e_max=400.0)
+    for dz in meas.rates:
+        assert np.array_equal(meas.rates[dz], same.rates[dz]) and meas.overflow[dz] == same.overflow[dz]
+    for share in (0.55, "hrodmarsson25"):
+        other = im.deposition(coll, ip, y, partition=share, e_max=400.0)
+        assert other.power() < meas.power()
+        assert other.total() / meas.total() == pytest.approx(1.0, abs=1e-12)
+    with pytest.raises(ValueError):
+        im.deposition(coll, ip, y, partition="x")
+
+
+def _keys(mol, p):
+    return (P._cr_key(mol, 0, p, "L"), P._hot_key(mol, 0, p, 1e5, None), P._hot_key(mol, 0, p, 1e5, "H+"),
+            P._escape_key(mol, 0, p))
+
+
+@pytest.mark.parametrize("module,name,value,reads", [
+    (im, "K_EDGE_EV", 290.0, "cr e esc"), (im, "K_AUGER_EXCITATION_EV", 14.0, "cr e esc"),
+    (im, "U_OVER_B_VALENCE", 1.5, "cr e esc"), (cr, "PROTONS_L", cr.Padovani(2.5e15, 650e6, 0.1, 2.8), "cr"),
+    (im, "JELLIUM", (0.16, 2.7), "ion"), (im, "FRICTION_FILE", "henke1993_carbon_f2.csv", "ion"),
+    (im, "KNOCKOUT_T0_EV", {"C": 7.5, "H": 9.0}, "ion"), (P, "HEAT_NODES_EV", np.geomspace(1.0, 320.0, 20), "all"),
+    (P, "CR_DZ_MAX", 14, "cr e ion"), (P, "CR_E_MAX_EV", 320.0, "cr e ion")])
+def test_cache_keys_hash_every_constant_they_read(monkeypatch, module, name, value, reads):
+    """G-keys2: each constant a collision table reads, changed alone, changes ``_cr_key``, ``_hot_key`` (electrons, ions)
+    and ``_escape_key`` where it is read, and only there; so does ``Params.photoelectron_partition``."""
+    mol, p = _mol("C24H12 (18)"), Params()
+    before = _keys(mol, p)
+    monkeypatch.setattr(module, name, value)
+    after = _keys(mol, p)
+    where = ("cr", "e", "ion", "esc")
+    for w, a, b in zip(where, before, after):
+        assert (a != b) == (reads == "all" or w in reads.split()), (name, w)
+    monkeypatch.undo()
+    other = _keys(mol, replace(p, photoelectron_partition=0.55))
+    assert [a != b for a, b in zip(before, other)] == [True, True, False, True]

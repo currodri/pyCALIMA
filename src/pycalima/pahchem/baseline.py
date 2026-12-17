@@ -127,6 +127,9 @@ class Params:
     # Population always strips N_H0-1 ... N_H0-3, i.e. "stripped", whatever this says
     modes: str = "parent"
     # photophysics
+    # sigma_scale: a sensitivity factor on the photons' cross sections. The collisions (cosmic rays, hot gas, the C 1s
+    # electrons) do not take it: scaling df/dW would break the Thomas-Reiche-Kuhn sum rule that fixes Bethe's I
+    # (impact), so sensitivity runs with it vary the photons only (clean-up topic 7, C3; the user's D14)
     sigma_scale: float = 1.0
     # UV absorption (``photo.sigma_uv``): our Octopus TD-DFT library (``uvlib``; the default since 2026-11-01, with the neutrals' bands
     # shifted up 0.4 eV, a calibration to measured band positions: mean -0.03 eV, RMS 0.18 eV on 7 bands in pyrene, ovalene and
@@ -197,10 +200,9 @@ class Params:
     # photoelectric heating and the group tables (clean-up topic 3, A3: before, photoelectric_heating's argument did not
     # reach the deposits). Opt-in: "hrodmarsson25", the share by excess energy of nine C13-C20 molecules
     # (photo.PARTITION_EXCESS, 0.86 at 0.5 eV to 0.48 at 6 eV), or Hrodmarsson+25's own linear law, 0.55 (a float).
-    # It does not reach the collisional deposits: population.escape_table (the C 1s electrons' collisions),
-    # cr_passages and hot_passages call impact with partition "measured" (0.46) whatever this is, so with 0.55 or
-    # "hrodmarsson25" the valence photoelectrons and the collisions' holes use different shares (clean-up topic 3, R3;
-    # left to topic 7, impact)
+    # It reaches the collisional deposits too since clean-up topic 7 (C1): population.escape_table (the C 1s electrons'
+    # collisions), cr_passages and hot_passages pass it to impact.deposition, and it is in their cache keys. Until then
+    # they took 0.46 whatever this was (clean-up topic 3, R3)
     photoelectron_partition: float | str = photo.PHOTOELECTRON_PARTITION
     # population only: cosmic-ray passages (impact.passage_spectrum of cosmic_rays.standard_spectra, per unit
     # Environment.zeta_cr) in the charge chain (+dz steps) and as deposits (E* on population.HEAT_NODES_EV, the state's own

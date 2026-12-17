@@ -400,6 +400,8 @@ K_EDGE_EV = 284.2
 #: Jayadev+23); Lange+25 quote ~20 eV. No PAH Auger spectrum exists. One value for the collisions here and for the
 #: photoabsorptions of ``population`` (2026-11-03; before, 27 eV above the neutral less IP1 + IP2, clipped at 0).
 K_AUGER_EXCITATION_EV = 17.3
+#: ``deposition``'s named partitions; a float (the share below 13.6 eV) or "hrodmarsson25" is "measured" with that share
+#: (``photo.photoelectron_energy``'s ``partition``; clean-up topic 7, C1)
 PARTITIONS = ("measured", "uniform", "none", "all")
 
 
@@ -435,7 +437,7 @@ def _trapezoid_weights(x):
 
 
 def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
-               de: float = 0.25, partition: str = "measured", reference_ev=None, hole=None) -> Deposition:
+               de: float = 0.25, partition: str | float = "measured", reference_ev=None, hole=None) -> Deposition:
     """Map collisions on oscillators W to (charge change, internal energy E*).
 
     - **Distant collisions** have the outcome of a photon of energy W.
@@ -445,8 +447,10 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
         The ion keeps E* of W - IP minus the electron's energy:
 
         - ``partition="measured"`` (the default since 2026-11-04): the mean hole of a photoionisation at W,
-          ``photo.photoelectron_energy`` (``reference_ev`` as there), as the population's photons leave it
-          (``Params.ionisation_heating``);
+          ``photo.photoelectron_energy`` (``reference_ev`` as there) with its share ``photo.PHOTOELECTRON_PARTITION``,
+          as the population's photons leave it (``Params.ionisation_heating``); a float or "hrodmarsson25": the same
+          with that share (``photo.photoelectron_energy``'s ``partition``), as ``Params.photoelectron_partition`` passes
+          it (clean-up topic 7, C1; before, every collision path took 0.46 whatever the parameter);
         - ``"uniform"``: E* uniform on [0, W - IP] (the default before: ~(W - IP) / 2, against a ~6 eV hole);
         - ``"none"``: E* = 0, Montillaud+13's convention for photons;
         - ``"all"``: E* = W - IP.
@@ -463,8 +467,8 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
       in clean-up topic 7, B3.)
 
     """
-    if partition not in PARTITIONS:
-        raise ValueError(f"partition must be one of {PARTITIONS}, not {partition!r}")
+    if isinstance(partition, str) and partition not in PARTITIONS + ("hrodmarsson25",):
+        raise ValueError(f"partition must be one of {PARTITIONS}, a float or 'hrodmarsson25', not {partition!r}")
     w = coll.w
     tw = _trapezoid_weights(w)
     edges = np.arange(0.0, e_max + 0.5 * de, de)
@@ -496,8 +500,9 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
     else:
         if hole is not None:
             xe = np.asarray(hole(w), dtype=float)
-        elif partition == "measured":
-            xe = photo.photoelectron_energy(w, ip_ev, reference_ev=reference_ev)[1]
+        elif partition not in ("all", "none"):           # "measured", a share, or "hrodmarsson25"
+            share = photo.PHOTOELECTRON_PARTITION if partition == "measured" else partition
+            xe = photo.photoelectron_energy(w, ip_ev, share, reference_ev=reference_ev)[1]
         else:
             xe = x if partition == "all" else np.zeros_like(x)
         rr, oo = hist(xe, q)

@@ -799,6 +799,44 @@ ESCAPE_VERSION = 2
 _ESCAPE_TABLES, _RESPONSE_MEMO = {}, {}
 
 
+def _collision_constants():
+    """The module constants of ``impact`` that every collision table reads (``escape_table``, ``cr_passages``,
+    ``hot_passages``), for their cache keys: the K edge and the Auger excitation, Kim's U/B and the energy below which
+    his scaling applies, the joins of the oscillator strengths, the nuclei's speed floor and polystyrene's I. Clean-up
+    topic 7 (C2): before, only K_AUGER_EXCITATION_EV was in a key (``_cr_key``), and the rest held through version bumps."""
+    return (impact.K_EDGE_EV, impact.K_AUGER_EXCITATION_EV, impact.U_OVER_B_VALENCE, impact.U_OVER_B_K_SHELL,
+            impact.BE_SCALING_MAX_EV, impact.W_JOIN_EV, impact.OCTOPUS_JOIN_EV, impact.T_MIN_PER_U_EV,
+            impact.POLYSTYRENE["I_ev"])
+
+
+def _cr_constants():
+    """The module constants of ``cosmic_rays`` that ``cr_passages`` reads (the Padovani+18 spectra and the nuclei), for
+    ``_cr_key`` (clean-up topic 7, C2)."""
+    from dataclasses import astuple
+
+    from pycalima.pahchem import cosmic_rays
+
+    return (astuple(cosmic_rays.PROTONS_L), astuple(cosmic_rays.PROTONS_H), astuple(cosmic_rays.ELECTRONS),
+            cosmic_rays.PDG2022_GROUPS, cosmic_rays.PDG2022_H)
+
+
+@functools.lru_cache(maxsize=None)
+def _file_digest(name):
+    """sha1 of the bundled data file ``pahchem/<name>``'s bytes (a table read into a cache key by its content)."""
+    from pycalima import _paths
+
+    with open(_paths.get_external_data_path("pahchem", name), "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
+def _ion_constants():
+    """The module constants of ``impact`` that ``hot_ion_passages`` reads (the disc's jellium, the friction table by its
+    content, the knock-on thresholds, the atoms and Ziegler's exponent), for ``_hot_key`` (clean-up topic 7, C2)."""
+    return (impact.JELLIUM, impact.JELLIUM_EXTENT_AU, _file_digest(impact.FRICTION_FILE),
+            tuple(sorted(impact.KNOCKOUT_T0_EV.items())), tuple(sorted(impact.ATOMS.items())), impact.ZIEGLER_EPS1,
+            impact.ZIEGLER_M)
+
+
 def impact_ladder(mol, z, params, dz_max):
     """[(IP, yield, hole) of charge z + k, k = 0 ... min(dz_max, top - z)]: the states a passage or an outgoing
     electron ionises the molecule through (``impact.passage_spectrum``, ``impact.escape_outcomes``), so that its k-th
@@ -823,8 +861,8 @@ def escape_table(mol, z, params):
     """P[T, dz, E* bin] on ESCAPE_T_GRID: what an outgoing electron of each energy does to charge z on its way out,
     ``impact.escape_outcomes`` with ``impact.impact_collisions`` on the molecule (Bethe on its oscillator strengths, below
     ``impact.join_ev`` its photons' cross section ``Params.uv_cross_section``, pahchem audit m6; the polystyrene low-speed correction, Kim's binary-encounter scaling for slow electrons) and z's threshold and yield.
-    A distant ionising collision leaves the photoionisation's mean hole (partition "measured", ``photo.photoelectron_energy``
-    under ``Params.photoelectron_reference``), as the population's photons do (``Params.ionisation_heating``; "none", no E*,
+    A distant ionising collision leaves the photoionisation's mean hole (``photo.photoelectron_energy`` with
+    ``Params.photoelectron_partition`` under ``Params.photoelectron_reference``), as the population's photons do (``Params.ionisation_heating``; "none", no E*,
     before 2026-11-04); close collisions keep the hole (``impact.deposition``). Cached per process under ``_escape_key``
     (``Population.prepare_escape`` keeps them on disk)."""
     key = _escape_key(mol, z, params)
@@ -839,7 +877,8 @@ def escape_table(mol, z, params):
                      for k, (ipk, yk, hk) in enumerate(ladder)]
             P, beyond = impact.escape_outcomes(chain[0][0], mol.nc, ip, y, de=ESCAPE_DE,
                                                e_max=float(HEAT_NODES_EV[-1]), dz_max=ESCAPE_DZ_MAX, chain=chain,
-                                               partition="measured", reference_ev=photoelectron_reference(mol, params))
+                                               partition=params.photoelectron_partition,
+                                               reference_ev=photoelectron_reference(mol, params))
             if beyond > ESCAPE_BEYOND_TOL:
                 raise ValueError(f"{mol.name} {z:+d}: an outgoing {t:.0f} eV electron leaves the outcome grid with P {beyond:.1e}")
             rows.append(P)
@@ -854,7 +893,7 @@ def _escape_key(mol, z, params):
     w = impact.w_grid()
     for v in (mol.nc, mol.nh, z, tuple(sorted(mol.ionisation_ev.items())), photoelectron_reference(mol, params),
               ESCAPE_T_GRID, ESCAPE_DE, ESCAPE_DZ_MAX, HEAT_NODES_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION,
-              photo.uv_model_key(params.uv_cross_section)):
+              photo.uv_model_key(params.uv_cross_section), params.photoelectron_partition, _collision_constants()):
         _feed(h, v)
     for ip, y, hole in impact_ladder(mol, z, params, ESCAPE_DZ_MAX):   # every state its collisions ionise through
         _feed(h, ip)
@@ -1076,8 +1115,9 @@ def kshell_rates(mol, z, params, field1):
 #: the charges a passage may add that are followed, and the E* grid of ``impact.passage_outcomes`` [eV]
 CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 512.0
 #: bump when ``cr_passages`` changes, so stored passages are rebuilt (4: an anion's collisions leave its photodetachment
-#: hole, pahchem audit m7; 5, 2026-11-30: the portable keys of ``_feed``, the passages unchanged)
-CR_VERSION = 5
+#: hole, pahchem audit m7; 5, 2026-11-30: the portable keys of ``_feed``, the passages unchanged; 6, clean-up topic 7
+#: C1-C2: Params.photoelectron_partition and the module constants read, ``_collision_constants``, in the key)
+CR_VERSION = 6
 
 
 def cr_passages(mol, z, params, protons="L", n_h2=None):
@@ -1087,14 +1127,14 @@ def cr_passages(mol, z, params, protons="L", n_h2=None):
     the rate of passages beyond them, E* above the top node or more than CR_DZ_MAX charges; the heat deposited inside
     [eV s^-1]). ``impact.passage_spectrum`` on the molecule's oscillator strengths (below ``impact.join_ev`` its photons'
     cross section ``Params.uv_cross_section``, pahchem audit m6), Poisson collisions per passage, each
-    distant ionisation leaving the photons' mean hole (partition "measured"), with z's threshold and yield."""
+    distant ionisation leaving the photons' mean hole (``Params.photoelectron_partition``), with z's threshold and yield."""
     from pycalima.pahchem import cosmic_rays
 
     ip = _ladder_ip(mol, z)
     y = lambda w: _yield(mol, z, params, energy_ev=w)                   # noqa: E731
     spectra = cosmic_rays.projectile_spectra(protons, cosmic_rays.STANDARD_COLUMN if n_h2 is None else n_h2)
     ps = impact.passage_spectrum(mol.nc, mol.nh, z, ip, spectra, y, de=CR_DE_EV,
-                                 e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX, partition="measured",
+                                 e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX, partition=params.photoelectron_partition,
                                  ladder=impact_ladder(mol, z, params, CR_DZ_MAX), uv_model=params.uv_cross_section,
                                  reference_ev=photoelectron_reference(mol, params))
     return _passage_nodes(ps)
@@ -1128,7 +1168,7 @@ def hot_passages(mol, z, params, temperature_k):
     y = lambda w: _yield(mol, z, params, energy_ev=w)                   # noqa: E731
     spectra = [(impact.ELECTRON, impact.maxwellian_flux(impact.ELECTRON, temperature_k, 1.0))]
     ps = impact.passage_spectrum(mol.nc, mol.nh, z, ip, spectra, y, t_grid={"e": t}, focus=True, de=CR_DE_EV,
-                                 e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX, partition="measured",
+                                 e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX, partition=params.photoelectron_partition,
                                  ladder=impact_ladder(mol, z, params, CR_DZ_MAX), uv_model=params.uv_cross_section,
                                  reference_ev=photoelectron_reference(mol, params))
     return _passage_nodes(ps)
@@ -1145,8 +1185,9 @@ def hot_ion_passages(mol, z, temperature_k, ion):
 
 
 #: bump when ``hot_passages``, ``hot_ion_passages`` or the collisions of ``impact`` they take change, so stored passages
-#: are rebuilt (2, 2026-11-30: the portable keys of ``_feed``; the passages are unchanged)
-HOT_VERSION = 2
+#: are rebuilt (2, 2026-11-30: the portable keys of ``_feed``; the passages are unchanged; 3, clean-up topic 7 C1-C2:
+#: Params.photoelectron_partition and the module constants read in the key, ``_collision_constants``, ``_ion_constants``)
+HOT_VERSION = 3
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
@@ -1159,11 +1200,12 @@ def _hot_key(mol, z, params, temperature_k, ion):
     for v in (mol.nc, mol.nh, z, float(temperature_k), ion, CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV, HEAT_NODES_EV):
         _feed(h, v)
     if ion is not None:
-        _feed(h, tuple(sorted(impact.KNOCKOUT_T0_EV.items())))
+        _feed(h, _ion_constants())
         return h.hexdigest()[:20]
     w = impact.w_grid()
     for v in (tuple(sorted(mol.ionisation_ev.items())), photoelectron_reference(mol, params), HOT_T_SPAN, HOT_N_T,
-              photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section)):
+              photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section),
+              params.photoelectron_partition, _collision_constants()):
         _feed(h, v)
     for ip, y, hole in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
         _feed(h, ip)
@@ -1189,8 +1231,8 @@ def _cr_key(mol, z, params, protons):
     w = impact.w_grid()
     for v in (mol.nc, mol.nh, z, tuple(sorted(mol.ionisation_ev.items())), protons, cosmic_rays.STANDARD_COLUMN,
               photoelectron_reference(mol, params), CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV, HEAT_NODES_EV,
-              impact.K_AUGER_EXCITATION_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION,
-              photo.uv_model_key(params.uv_cross_section)):
+              photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section),
+              params.photoelectron_partition, _collision_constants(), _cr_constants()):
         _feed(h, v)
     for ip, y, hole in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
         _feed(h, ip)
