@@ -251,6 +251,8 @@ def equilibrium_ice_multi(chains, n_O: float, T_gas: float, G0: float, photons=N
     ``chains`` is a sequence of ``(a_bins, area_bins, T_d, ice_model)`` tuples. Guarantees
     ``n_O_gas + sum_c sum_i A_{c,i} * N_s * n_h2o_{c,i} <= n_O`` across all chains combined.
     """
+    if not chains:
+        return []
     n_O_tot = max(float(n_O), 0.0)
     per_chain = []
     for a_bins, area_bins, T_d, model in chains:

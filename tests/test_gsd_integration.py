@@ -115,6 +115,9 @@ def test_multichain_ice_oxygen_budget_closure():
     ice_O = sum(float(np.sum(4.0 * pre.area[k] * ice.IceParams().N_s * st.n_h2o)) for k, st in enumerate(states))
     assert math.isclose(states[0].n_O_gas + ice_O, n_O_tot, rel_tol=1e-12)
     assert ice_O <= n_O_tot * (1.0 + 1e-12)
+    for k, st in enumerate(states):
+        np.testing.assert_allclose(pre.f_bare[k], st.f_bare, rtol=1e-12)
+    assert ice.equilibrium_ice_multi([], n_O_tot, 15.0, 0.0) == []
 
 
 def test_pah_sputtering_runs_even_when_pre_is_none():

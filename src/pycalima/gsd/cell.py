@@ -246,10 +246,12 @@ class Composition:
         if callable(self.sputtering):
             return self._cached_erosion((float(T), float(n_H)), lambda: self.sputtering(T, n_H))
         ions = SOLAR_IONS if elements is None else cell_ions(elements, n_H)
-        has_fit = _ds._get_composition_sputtering_setup(self.sputtering, 1.0)["bocchio_fitparams"] is not None
         return self._cached_erosion(
             (float(T), float(n_H), ions),
-            lambda: erosion_rate(self.sputtering, T, n_H, rho=self.grid.rho, ions=ions, size_correction=has_fit),
+            lambda: erosion_rate(
+                self.sputtering, T, n_H, rho=self.grid.rho, ions=ions,
+                size_correction=_ds._get_composition_sputtering_setup(self.sputtering, 1.0)["bocchio_fitparams"] is not None,
+            ),
         )
 
     def _cached_erosion(self, key, make):
