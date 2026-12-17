@@ -818,7 +818,7 @@ def _cr_constants():
     from pycalima.pahchem import cosmic_rays
 
     return (astuple(cosmic_rays.PROTONS_L), astuple(cosmic_rays.PROTONS_H), astuple(cosmic_rays.ELECTRONS),
-            cosmic_rays.PDG2022_GROUPS, cosmic_rays.PDG2022_H)
+            cosmic_rays.PDG2022_GROUPS, cosmic_rays.PDG2022_H, cosmic_rays.NUCLEI_ETA)
 
 
 @functools.lru_cache(maxsize=None)
@@ -834,7 +834,8 @@ def _ion_constants():
     """The module constants of ``impact`` that ``hot_ion_passages`` reads (the disc's jellium, the friction table by its
     content, the knock-on thresholds, the atoms and Ziegler's exponent), for ``_hot_key`` (clean-up topic 7, C2)."""
     return (impact.JELLIUM, impact.JELLIUM_EXTENT_AU, _file_digest(impact.FRICTION_FILE),
-            tuple(sorted(impact.KNOCKOUT_T0_EV.items())), tuple(sorted(impact.ATOMS.items())), impact.ZIEGLER_EPS1,
+            tuple((k, tuple(sorted(v.items()))) for k, v in sorted(impact.KNOCKOUT_T0_MODELS.items())),
+            tuple(sorted(impact.ATOMS.items())), impact.ZIEGLER_EPS1,
             impact.ZIEGLER_M)
 
 
@@ -1133,8 +1134,8 @@ CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 320.0
 #: bump when ``cr_passages`` changes, so stored passages are rebuilt (4: an anion's collisions leave its photodetachment
 #: hole, pahchem audit m7; 5, 2026-11-30: the portable keys of ``_feed``, the passages unchanged; 6, clean-up topic 7
 #: C1-C2: Params.photoelectron_partition and the module constants read, ``_collision_constants``, in the key; 7, G-1:
-#: a close ionisation keeps the distant hole)
-CR_VERSION = 7
+#: a close ionisation keeps the distant hole; 8, M2: the nuclei at 0.51 of the protons' ionisation)
+CR_VERSION = 8
 
 
 def cr_passages(mol, z, params, protons="L", n_h2=None):
@@ -1192,13 +1193,17 @@ def hot_passages(mol, z, params, temperature_k):
     return _passage_nodes(ps)
 
 
-def hot_ion_passages(mol, z, temperature_k, ion):
+def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
     """Thermal ions ``ion`` (a name of ``chemistry.IONS``, its charge the count of "+") through charge z per unit ion
     density [cm^-3] at ``temperature_k``: ``impact.thermal_ion_passages`` (heat at dz = 0: friction on the valence
-    electrons and elastic collisions below threshold), as ``cr_passages``, and {"C", "H": knock-outs [s^-1]}."""
+    electrons and elastic collisions below threshold), as ``cr_passages``, and {"C", "H": knock-outs [s^-1]} over the
+    thresholds of ``Params.knockout_t0`` (``impact.KNOCKOUT_T0_MODELS``)."""
+    if params.knockout_t0 not in impact.KNOCKOUT_T0_MODELS:
+        raise ValueError(f"knockout_t0 must be one of {tuple(impact.KNOCKOUT_T0_MODELS)}, not {params.knockout_t0!r}")
     el = ion.rstrip("+")
     ps, ko = impact.thermal_ion_passages(mol.nc, el, temperature_k, 1.0, z, len(ion) - len(el), nh=mol.nh,
-                                         de=CR_DE_EV, e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX)
+                                         de=CR_DE_EV, e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX,
+                                         t0_ev=impact.KNOCKOUT_T0_MODELS[params.knockout_t0])
     return (*_passage_nodes({ion: ps}), ko)
 
 
@@ -1220,6 +1225,7 @@ def _hot_key(mol, z, params, temperature_k, ion):
         _feed(h, v)
     if ion is not None:
         _feed(h, _ion_constants())
+        _feed(h, params.knockout_t0)
         return h.hexdigest()[:20]
     w = impact.w_grid()
     for v in (tuple(sorted(mol.ionisation_ev.items())), photoelectron_reference(mol, params), HOT_T_SPAN, HOT_N_T,
@@ -1241,7 +1247,7 @@ def _build_stop(job):
 
 def _build_hot(job):
     mol, z, params, temperature_k, ion = job
-    return hot_passages(mol, z, params, temperature_k) if ion is None else hot_ion_passages(mol, z, temperature_k, ion)
+    return hot_passages(mol, z, params, temperature_k) if ion is None else hot_ion_passages(mol, z, temperature_k, ion, params)
 
 
 def _cr_key(mol, z, params, protons):

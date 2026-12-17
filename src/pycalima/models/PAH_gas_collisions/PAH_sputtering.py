@@ -10,6 +10,12 @@ are explictly computed in the same way as it was presented in the
 original papers, while others required fitting to some of their
 results for reproducibility.
 
+Legacy Micelotta+10 implementation used by the RAMSES export
+(``export_all_grain_data``, ``export_pah_sputtering_rates_bins``); it gives
+0.2-0.76x MJT10b's published rates (pahchem clean-up topic 7, m11). Not
+pahchem: ``pycalima.pahchem.impact`` and ``Params.hot_gas`` are the
+population's model of the same processes.
+
 By: F. Rodriguez Montero (currodri@gmail.com)
 """
 

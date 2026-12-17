@@ -131,6 +131,19 @@ def test_pdg_nuclei_are_normalised_to_hydrogen():
     assert ab["Fe-Ni"] == pytest.approx(0.12 / 550.0)
 
 
+def test_nuclei_add_padovani_s_share_of_the_protons_ionisation():
+    """G-Padovani (clean-up topic 7, M2, the user's D13): the nuclei add NUCLEI_ETA = 0.51 of the protons' primary zeta(H2)
+    at every column (Padovani+09 App. A; CRISpy's factor 1.51), and the end members' zeta(H2) through 1e21 cm^-2 lie
+    within 10 % of CRISpy's primary rates (L 2.75e-17, H 5.84e-16 s^-1; c06 of the topic-7 scan)."""
+    for m in ("L", "H"):
+        for n in (1e20, 1e21, 1e22):
+            sp = cr.projectile_spectra(m, n)
+            ratio = cr.primary_ionisation_rate(sp[1:-1]) / cr.primary_ionisation_rate(sp[:1])
+            assert ratio == pytest.approx(cr.NUCLEI_ETA, rel=1e-9)
+    for m, crispy in (("L", 2.75e-17), ("H", 5.84e-16)):
+        assert cr.primary_ionisation_rate(cr.projectile_spectra(m, 1e21)) == pytest.approx(crispy, rel=0.10)
+
+
 def test_standard_spectra_give_rtz_their_zeta_and_attenuate_monotonically():
     """RAMSES-RTZ's convention: the standard spectrum scaled to zeta_H has a primary zeta(H2) of H2_PER_H zeta_H, linearly.
     The shapes behind it: model H, with its low-energy protons, ionises more than L, and both less through more column."""

@@ -139,14 +139,35 @@ class CSDA:
         return out
 
 
+#: the heavy nuclei add NUCLEI_ETA of the protons' primary ionisation: Padovani+09 App. A's eta = 0.51 (Anders & Grevesse
+#: abundances), CRISpy's HEAVY_NUCLEI_FACTOR = 1 + eta (clean-up topic 7, M2, the user's D13). The PDG abundances at
+#: equal energy per nucleon (``nuclei``) keep the nuclei's mix; before, they set the amount too, +0.78 of the protons'
+#: ionisation on L and +0.54 on H through 1e21 cm^-2
+NUCLEI_ETA = 0.51
+
+
 def projectile_spectra(protons: str = "L", n_h2: float = 0.0, electrons: bool = True,
                        heavy: bool = True) -> list[tuple[impact.Projectile, object]]:
-    """[(projectile, j(T) at column n_h2)] for protons (model ``L`` or ``H``),
-    PDG nuclei and primary electrons."""
+    """[(projectile, j(T) at column n_h2)] for protons (model ``L`` or ``H``), the PDG nuclei scaled to add NUCLEI_ETA of
+    the protons' primary ionisation through n_h2 (``nuclei_scale``), and primary electrons."""
+    return _spectra(protons, n_h2, electrons, nuclei_scale(protons, n_h2) if heavy else None)
+
+
+@lru_cache(maxsize=None)
+def nuclei_scale(protons: str, n_h2: float) -> float:
+    """The factor on the PDG nuclei (``nuclei``) of ``projectile_spectra(protons, n_h2)`` that makes their primary
+    zeta(H2) NUCLEI_ETA times the protons'."""
+    zp = primary_ionisation_rate(_spectra(protons, n_h2, False, None))
+    zn = primary_ionisation_rate(_spectra(protons, n_h2, False, 1.0)[1:])
+    return NUCLEI_ETA * zp / zn
+
+
+def _spectra(protons, n_h2, electrons, nuclei_factor):
+    """``projectile_spectra`` with the PDG nuclei times ``nuclei_factor`` (None: no nuclei)."""
     jp = PROTON_MODELS[protons]
     items = [(impact.PROTON, jp)]
-    if heavy:
-        items += [(proj, nucleus_spectrum(jp, proj, a)) for proj, a in nuclei()]
+    if nuclei_factor is not None:
+        items += [(proj, nucleus_spectrum(jp, proj, nuclei_factor * a)) for proj, a in nuclei()]
     if electrons:
         items.append((impact.ELECTRON, ELECTRONS))
     if n_h2 <= 0.0:

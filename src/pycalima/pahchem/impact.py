@@ -1094,11 +1094,14 @@ FRICTION_FILE = "gerrits2020_friction_lda.csv"
 #: {element: (Z, mass [amu])}: the thermal ions of ``chemistry.IONS`` and the PAH's atoms
 ATOMS = {"H": (1, 1.008), "He": (2, 4.0026), "C": (6, 12.011), "N": (7, 14.007), "O": (8, 15.999), "Ne": (10, 20.180),
          "Na": (11, 22.990), "Mg": (12, 24.305), "Si": (14, 28.086), "S": (16, 32.06), "Fe": (26, 55.845)}
-#: {target: the energy [eV] an elastic collision must give the PAH's atom to remove it}. C: Stockett+15 (J. Phys. Chem.
-#: Lett. 6, 4504), the MD energy transfer at their measured He + PAH+ thresholds (anthracene, pyrene, coronene),
-#: 23.3 +- 0.3 eV (their MD alone 27.0; Postma+14 MD of anthracene 27; graphene 23.6); Micelotta+10a (MJT) took 7.5
+#: {target: the energy [eV] an elastic collision must give the PAH's atom to remove it} (``Params.knockout_t0``
+#: "stockett15"). C: Stockett+15 (J. Phys. Chem. Lett. 6, 4504), a semi-empirical displacement energy on cations, the MD
+#: energy transfer at their measured He + PAH+ thresholds (anthracene, pyrene, coronene), 23.3 +- 0.3 eV (their MD alone
+#: 27.0; Postma+14 MD of anthracene 27; graphene 23.6); Micelotta+10a (MJT) took 7.5
 #: (4.5-15) eV. H: 9 eV, Chen+14 (J. Chem. Phys. 140, 224306) after Postma+14's MD (not checked in Postma's tables)
 KNOCKOUT_T0_EV = {"C": 23.3, "H": 9.0}
+#: ``Params.knockout_t0`` -> the thresholds: "micelotta10" is MJT10a's 7.5 eV for both targets (clean-up topic 7, M1)
+KNOCKOUT_T0_MODELS = {"stockett15": KNOCKOUT_T0_EV, "micelotta10": {"C": 7.5, "H": 7.5}}
 #: Ziegler+85's exponent m(epsilon) of the power-law cross section (MJT eq. 13) is fitted from epsilon_1 = 1e-9 up
 ZIEGLER_EPS1 = 1.0e-9
 ZIEGLER_M = (-2.432, -0.1509, 2.648, -2.742, 1.215, -0.1665)

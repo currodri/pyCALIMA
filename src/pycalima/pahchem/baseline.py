@@ -213,6 +213,12 @@ class Params:
     # (impact.passage_spectrum of impact.maxwellian_flux, Coulomb-focused), as cosmic rays do: charge steps, heat, the
     # passages beyond. Opt-in (hot, shocked gas; 2026-11-04): it makes every charge live
     hot_gas: bool = False
+    # population with hot_gas: the energy an elastic collision of a thermal ion must give a C or H atom to knock it out
+    # (impact.thermal_ion_passages' t0_ev): "stockett15" (the default, impact.KNOCKOUT_T0_EV: C 23.3 eV, Stockett+15's
+    # semi-empirical displacement energy on cations, their MD alone 27.0; H 9 eV after Chen+14 and Postma+14, not
+    # checked) or "micelotta10" (Micelotta+10a's 7.5 eV for C and H: ~1e3x more knock-outs at 3e4 K, 21x at 1e5 K;
+    # clean-up topic 7, M1, the user's D11)
+    knockout_t0: str = "stockett15"
     # population only: C2H2 loss of PAHs with catacondensed end rings (a quartet of edge H), the loss of their first carbon:
     # RRKM (E0 [eV], dS(1000 K) [J/K/mol]) of Ling & Lifshitz 1998 Table 2 (anthracene+: 4.50 eV, +12.8 eu, a loose
     # transition state, path degeneracy 1 for its two end rings; phenanthrene+ 3.99 eV, +12.3 eu, x19-52 faster at a

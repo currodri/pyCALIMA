@@ -186,7 +186,7 @@ def _keys(mol, p):
     (im, "K_RESONANCE_EV", 290.0, "cr e esc"), (im, "K_AUGER_EXCITATION_EV", 14.0, "cr e esc"),
     (im, "U_OVER_B_VALENCE", 1.5, "cr e esc"), (cr, "PROTONS_L", cr.Padovani(2.5e15, 650e6, 0.1, 2.8), "cr"),
     (im, "JELLIUM", (0.16, 2.7), "ion"), (im, "FRICTION_FILE", "henke1993_carbon_f2.csv", "ion"),
-    (im, "KNOCKOUT_T0_EV", {"C": 7.5, "H": 9.0}, "ion"), (P, "HEAT_NODES_EV", np.geomspace(1.0, 320.0, 20), "all"),
+    (im, "KNOCKOUT_T0_MODELS", {"stockett15": {"C": 7.5, "H": 9.0}, "micelotta10": {"C": 7.5, "H": 7.5}}, "ion"), (P, "HEAT_NODES_EV", np.geomspace(1.0, 320.0, 20), "all"),
     (P, "CR_DZ_MAX", 14, "cr e ion"), (P, "CR_E_MAX_EV", 512.0, "cr e ion")])
 def test_cache_keys_hash_every_constant_they_read(monkeypatch, module, name, value, reads):
     """G-keys2: each constant a collision table reads, changed alone, changes ``_cr_key``, ``_hot_key`` (electrons, ions)
@@ -252,3 +252,17 @@ def test_zeta_without_the_cr_uv_field_warns_once(monkeypatch):
         pop._cr_rates.__wrapped__(pop, replace(env, zeta_cr=2e-16))
     assert sum("cr_uv" in str(r.message) for r in rec) == 1
     assert P.has_cr_uv(("sum", ((("draine",), 1.0), (("cr_uv", "heays17", 0.5, "x"), 0.1)))) and not P.has_cr_uv(("draine",))
+
+
+# -- M1 ---------------------------------------------------------------------------------------------------------------
+def test_knockout_threshold_variant_is_keyed_and_raises_the_knock_outs():
+    """M1 (the user's D11): ``Params.knockout_t0 = "micelotta10"`` (7.5 eV for C and H) changes the ions' hot key and
+    nothing else, and knocks out more C than Stockett+15's 23.3 eV (orders of magnitude at 3e4 K); an unknown name
+    raises."""
+    mol, p = _mol("C24H12 (18)"), Params()
+    q = replace(p, knockout_t0="micelotta10")
+    assert [a != b for a, b in zip(_keys(mol, p), _keys(mol, q))] == [False, False, True, False]
+    ko = [P.hot_ion_passages(mol, 0, 3e4, "H+", x)[-1]["C"] for x in (p, q)]
+    assert ko[1] > 100.0 * ko[0] > 0.0
+    with pytest.raises(ValueError):
+        P.hot_ion_passages(mol, 0, 3e4, "H+", replace(p, knockout_t0="x"))
