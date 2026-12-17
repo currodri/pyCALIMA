@@ -20,9 +20,9 @@ from .grid import MassGrid
 class StellarDustYield:
     """Dust mass [M_sun] injected by one star, mapped onto pyCALIMA GSD chains."""
 
-    carbon: float
-    mg_silicate: float
-    iron: float
+    m_carbon: float
+    m_silicate: float
+    m_iron: float
     channel: str             # 'CCSN' or 'AGB'
     a_char_cm: dict = field(hash=False, compare=False)  # characteristic post-RS / AGB grain radius per chain [cm]
 
@@ -46,9 +46,9 @@ def ccsn_dust_yield(M_star: float, Z: float = 0.014, f_surv: float = 0.15) -> St
     f_carb = 0.30 - 0.05 * z_fac
     f_fe = 1.0 - f_sil - f_carb
     return StellarDustYield(
-        carbon=m_pre * f_carb * fs,
-        mg_silicate=m_pre * f_sil * fs,
-        iron=m_pre * f_fe * fs,
+        m_carbon=m_pre * f_carb * fs,
+        m_silicate=m_pre * f_sil * fs,
+        m_iron=m_pre * f_fe * fs,
         channel="CCSN",
         a_char_cm={"carbon": 1.0e-5, "mg_silicate": 8.0e-6, "iron": 6.0e-6},
     )
@@ -101,8 +101,8 @@ def imf_integrated_yields(Z: float = 0.014, f_surv: float = 0.15) -> dict[str, d
         mg = np.geomspace(lo, hi, 200)
         w = mg ** -2.3 / m_tot_imf
         ys = [fn(float(mm)) for mm in mg]
-        for key in ("carbon", "mg_silicate", "iron"):
-            out[ch][key] = float(_trapz(w * np.array([getattr(y, key) for y in ys]), mg))
+        for key, attr in (("carbon", "m_carbon"), ("mg_silicate", "m_silicate"), ("iron", "m_iron")):
+            out[ch][key] = float(_trapz(w * np.array([getattr(y, attr) for y in ys]), mg))
     return out
 
 
