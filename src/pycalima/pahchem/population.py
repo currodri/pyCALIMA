@@ -791,8 +791,9 @@ ESCAPE_DE, ESCAPE_DZ_MAX = 0.5, 12
 #: an error: none is dropped silently
 ESCAPE_BEYOND_TOL = 1e-4
 #: bump when ``escape_table`` or the electron collisions of ``impact`` change, so stored tables are rebuilt (2,
-#: 2026-11-30: the portable keys of ``_feed``; the tables are unchanged)
-ESCAPE_VERSION = 2
+#: 2026-11-30: the portable keys of ``_feed``; the tables are unchanged; 3, clean-up topic 7 G-1: a close ionisation
+#: keeps the distant hole)
+ESCAPE_VERSION = 3
 
 #: ``escape_table`` and ``deposit_response`` results of this process, keyed by what they depend on, so that every
 #: Population shares them (populations differing only in other parameters, the tests, the checks' on/off pairs)
@@ -1131,8 +1132,9 @@ def kshell_rates(mol, z, params, field1):
 CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 320.0
 #: bump when ``cr_passages`` changes, so stored passages are rebuilt (4: an anion's collisions leave its photodetachment
 #: hole, pahchem audit m7; 5, 2026-11-30: the portable keys of ``_feed``, the passages unchanged; 6, clean-up topic 7
-#: C1-C2: Params.photoelectron_partition and the module constants read, ``_collision_constants``, in the key)
-CR_VERSION = 6
+#: C1-C2: Params.photoelectron_partition and the module constants read, ``_collision_constants``, in the key; 7, G-1:
+#: a close ionisation keeps the distant hole)
+CR_VERSION = 7
 
 
 def cr_passages(mol, z, params, protons="L", n_h2=None):
@@ -1201,8 +1203,9 @@ def hot_ion_passages(mol, z, temperature_k, ion):
 
 #: bump when ``hot_passages``, ``hot_ion_passages`` or the collisions of ``impact`` they take change, so stored passages
 #: are rebuilt (2, 2026-11-30: the portable keys of ``_feed``; the passages are unchanged; 3, clean-up topic 7 C1-C2:
-#: Params.photoelectron_partition and the module constants read in the key, ``_collision_constants``, ``_ion_constants``)
-HOT_VERSION = 3
+#: Params.photoelectron_partition and the module constants read in the key, ``_collision_constants``, ``_ion_constants``;
+#: 4, G-1: a close ionisation keeps the distant hole)
+HOT_VERSION = 4
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 

@@ -309,6 +309,30 @@ def test_measured_partition_leaves_the_photons_hole():
     assert meas.power() - none.power() == pytest.approx(float(q @ hole), rel=0.02)
 
 
+@pytest.mark.parametrize("partition", ["measured", 0.55, "hrodmarsson25", "uniform", "all", "hole"])
+def test_close_ionisation_keeps_the_distant_hole(partition):
+    """G-hole (clean-up topic 7, G-1, the user's D1(b)): on every valence oscillator IP <= W < K onset, a close
+    ionisation leaves the hole a distant one (a photon) at that W leaves: its mean E* is no higher (to 1e-12), and in fact
+    the same distribution. Below the IP it leaves E* = 0."""
+    nc, nh, ip = 24, 12, 7.4
+    w = im.w_grid()
+    y = lambda E: photo.yield_jochims1996(E, ip)                                   # noqa: E731
+    kw = {"hole": lambda E: 0.3 * np.clip(E - ip, 0.0, None)} if partition == "hole" else {"partition": partition}
+    zero = np.zeros_like(w)
+    for i in np.flatnonzero(w < im.K_RESONANCE_EV)[::5]:
+        one = np.where(np.arange(w.size) == i, 1e-16, 0.0)
+        far = im.deposition(im.Collisions(w, one, zero, zero), ip, y, e_max=400.0, **kw)
+        near = im.deposition(im.Collisions(w, zero, one, zero), ip, y, e_max=400.0, **kw)
+        if w[i] < ip:
+            assert near.total(1) > 0.0 and near.rates[1][0] * near.de == pytest.approx(near.total(1), rel=1e-12)
+            continue
+        if far.total(1) == 0.0:                                                    # a yield of 0: nothing to compare
+            continue
+        mean = lambda d: (d.rates[1] * d.e).sum() * d.de / d.total(1)            # noqa: E731
+        assert mean(near) <= mean(far) + 1e-12
+        np.testing.assert_allclose(near.rates[1] / near.total(1), far.rates[1] / far.total(1), rtol=1e-12, atol=0.0)
+
+
 @pytest.mark.parametrize("tu", [1e7, 3e5])
 def test_passages_conserve_crossings_and_collisions(tu):
     """Every crossing has 0, 1, 2 ... collisions; the mixture's mean is sigma_tot."""

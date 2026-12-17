@@ -464,9 +464,13 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
         replaces the partition: an anion's photodetachment hole (``population.impact_ladder``; pahchem audit m7, an anion
         took the neutral's ~(1 - 0.46...0.58)(W - EA) until 2026-11-05).
       - Otherwise E* = W.
-    - **Close collisions** whose recoil Q exceeds IP ionise, and the hole is kept: E* = max(W, IP) - IP. On an oscillator
-      W < IP only the share n(IP) / n(W) does (``close_ionising``); the rest excite the molecule by their mean Q (dz = 0,
-      without Kim's ionisation scaling). Every close collision ionised until 2026-11-05 (pahchem audit C1).
+    - **Close collisions** whose recoil Q exceeds IP ionise. On an oscillator W >= IP below the K onset the ion keeps the
+      hole a distant collision (a photon) at that W leaves, from the same partition or ``hole`` (clean-up topic 7, G-1,
+      the user's decision D1(b); before, the ion kept all of W - IP, ~2x the photon's E* above 20-40 eV); no measurement
+      of the hole after a binary collision on a PAH exists (U48). On an oscillator W < IP only the share
+      n(IP) / n(W) ionises (``close_ionising``), with E* = 0; the rest excite the molecule by their mean Q (dz = 0,
+      without Kim's ionisation scaling). Every close collision ionised until 2026-11-05 (pahchem audit C1). Inner shells
+      (W above the K onset) keep their own outcome, below.
     - **W above the carbon K onset** (K_RESONANCE_EV), either kind: Auger decay gives dz = +2 with
       E* = K_AUGER_EXCITATION_EV when the 1s electron leaves, or dz = +1 (the 1s -> pi* "stay" branch) when it stays:
       ``k_escape``, a callable of W, is the probability that it leaves, as the photoabsorptions take it
@@ -497,9 +501,10 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
     r0, o0 = hist(w, np.where(k_shell, 0.0, d * (1.0 - y)))
     rx, ox = hist(q_exc, np.where(k_shell, 0.0, coll.close * tw * (1.0 - share)))   # close excitations below the IP
     r0, o0 = r0 + rx, o0 + ox
-    r1, o1 = hist(np.maximum(w, ip_ev) - ip_ev, np.where(k_shell, 0.0, c * share))
+    above = (w >= ip_ev) & ~k_shell
+    r1, o1 = hist(np.zeros_like(w), np.where(above | k_shell, 0.0, c * share))   # W < IP: E* = 0
     x = np.clip(w - ip_ev, 0.0, None)
-    q = di * y
+    q = di * y + np.where(above, c * share, 0.0)          # the close ionisations take the distant hole (D1)
     if partition == "uniform" and hole is None:
         span = np.where(x > 0, x, 1.0)
         overlap = np.clip(np.minimum(edges[1:][None, :], x[:, None]) - edges[:-1][None, :], 0.0, de)

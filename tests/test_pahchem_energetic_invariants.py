@@ -187,7 +187,7 @@ def _keys(mol, p):
     (im, "U_OVER_B_VALENCE", 1.5, "cr e esc"), (cr, "PROTONS_L", cr.Padovani(2.5e15, 650e6, 0.1, 2.8), "cr"),
     (im, "JELLIUM", (0.16, 2.7), "ion"), (im, "FRICTION_FILE", "henke1993_carbon_f2.csv", "ion"),
     (im, "KNOCKOUT_T0_EV", {"C": 7.5, "H": 9.0}, "ion"), (P, "HEAT_NODES_EV", np.geomspace(1.0, 320.0, 20), "all"),
-    (P, "CR_DZ_MAX", 14, "cr e ion"), (P, "CR_E_MAX_EV", 320.0, "cr e ion")])
+    (P, "CR_DZ_MAX", 14, "cr e ion"), (P, "CR_E_MAX_EV", 512.0, "cr e ion")])
 def test_cache_keys_hash_every_constant_they_read(monkeypatch, module, name, value, reads):
     """G-keys2: each constant a collision table reads, changed alone, changes ``_cr_key``, ``_hot_key`` (electrons, ions)
     and ``_escape_key`` where it is read, and only there; so does ``Params.photoelectron_partition``."""

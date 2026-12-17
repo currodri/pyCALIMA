@@ -1321,8 +1321,10 @@ def test_the_joint_chain_adds_up_over_the_bands_of_a_field():
     from pycalima.pahchem.baseline import Params
 
     mol = min((m for m in _library() if m.ea_ev is not None), key=lambda m: m.nc)
-    # every charge live (cosmic rays at zeta = 0 add nothing else), so that every band's network has the same states
-    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint", cosmic_rays=True))
+    # every charge live, so that every band's network has the same states (the cosmic-ray flag did that whatever zeta
+    # until clean-up topic 7, F-2; now only cells with passages have every charge live)
+    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint"))
+    pop._live = lambda shape: pop.present.copy()
     E = population.E_PH
 
     def env(lo, hi):
