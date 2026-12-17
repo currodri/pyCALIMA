@@ -15,12 +15,16 @@ into results/plots/pahchem/cleanup_2026-12/07-energetic-particles/ (clean-up top
    without the CR-UV field.
 5. cr_uv.png: the CR-UV spectrum of the sources (heays17, crispy), the ionisation of C24H12 / C54H18 in it against zeta,
    and the photon flux Phi against the literature.
+6. hot_gas.png: hot gas (n_H = n_e = 1, Micelotta's ions, G0 1) at 3e4-1e8 K: <Z>, the carbon-loss lifetime N_C / carbon
+   and 1 / events against Micelotta+10b's Table 2 fits (electrons + ions), and pahchem / Micelotta (check_hot_gas_micelotta's
+   cell; ``--hot`` picks the molecules, C216H36 is for megatron).
 
 "Before" curves (figures 3, 4) come from a run of this script on an older tree with ``--save``, passed back with
-``--before``. Fields are cut at 13.6 eV; laptop (C24H12, C54H18; about 10 minutes, ``CALIMA_WORKERS=2``).
+``--before``. Fields are cut at 13.6 eV; figures 1-5 run on the laptop (C24H12, C54H18; about 10 minutes,
+``CALIMA_WORKERS=2``).
 
     python diagnostics/pahchem/docs_figures/07_energetic_particles.py [--outdir DIR] [--only N ...]
-        [--save NPZ] [--before NPZ --before-label TEXT] [--data-only]
+        [--save NPZ] [--before NPZ --before-label TEXT] [--data-only] [--hot 50 100 200] [--workers N]
 """
 import argparse
 from dataclasses import replace
@@ -390,6 +394,72 @@ def fig_cr_uv(d, outdir):
     save(fig, outdir / "cr_uv.png")
 
 
+# -- figure 6 ------------------------------------------------------------------------------------------------------
+def _micelotta():
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import check_hot_gas_micelotta as M
+
+    return M
+
+
+def data_hot(ncs, workers):
+    M = _micelotta()
+    names = dict(M.PAIRS)
+    f = _paths.get_model_data_dir() / "pahchem_pahdb_index"
+    by = {m.name: m for m in P.library_v400(cache_dir=f)}
+    pop = P.Population([by[names[nc]] for nc in ncs], {"all": (1.0, 1e4)}, params=Params(hot_gas=True), cache_dir=None)
+    zs = np.array(pop.zs, float)
+    out = {f"hot/{nc}": np.zeros((3, M.TEMPS.size)) for nc in ncs}       # <Z>, carbon, events
+    for i, t in enumerate(M.TEMPS):
+        e = Environment("hot", 1.0, 1e-4, 1.0, float(t), None, optical_isrf=0.0, ions=M.IONS)
+        pop.prepare_hot(float(t), workers=workers, ions=tuple(dict(M.IONS)))
+        d, fz = pop.destruction_rates(e), pop.charge_matrix(e)
+        for s, nc in enumerate(ncs):
+            out[f"hot/{nc}"][:, i] = (fz[s] @ zs, d["carbon"][s], d["events"][s])
+        print(f"hot T {t:.1e} done", flush=True)
+    out["hot_T"] = M.TEMPS
+    return out
+
+
+def fig_hot(d, before, blabel, outdir):
+    import matplotlib.pyplot as plt
+
+    M = _micelotta()
+    T = d["hot_T"]
+    ncs = [int(k.split("/")[1]) for k in d if k.startswith("hot/")]
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.2))
+    for i, nc in enumerate(ncs):
+        z, carbon, events = d[f"hot/{nc}"]
+        mic = M.micelotta_j(nc, T) + M.micelotta_j(nc, T, "ions")
+        c = COL[i]
+        lab = rf"$N_{{\rm C}} \approx {nc}$"
+        axes[0].plot(T, z, "o-", color=c, ms=3, lw=1.6, label=lab)
+        axes[1].plot(T, nc / carbon / M.YR, "o-", color=c, ms=3, lw=1.6, label=f"{lab}: $N_{{\\rm C}}$/carbon")
+        axes[1].plot(T, 1.0 / events / M.YR, "s--", color=c, ms=3, lw=1.2, label=f"{lab}: 1/events")
+        axes[1].plot(T, nc / mic / M.YR, ":", color=c, lw=1.6, label=f"{lab}: Micelotta+10b (e + ions)")
+        axes[2].plot(T, carbon / mic, "o-", color=c, ms=3, lw=1.6, label=lab)
+        if before is not None and f"hot/{nc}" in before:
+            zb, cb, eb = before[f"hot/{nc}"]
+            axes[0].plot(T, zb, "x", color=c, ms=5)
+            axes[1].plot(T, nc / cb / M.YR, "x", color=c, ms=5)
+            axes[2].plot(T, cb / mic, "x", color=c, ms=5)
+    axes[2].axhline(1.0, color=COL[4], lw=0.8)
+    for ax, yl in zip(axes, (r"$\langle Z \rangle$", r"lifetime at $n_{\rm H} = n_e = 1$ cm$^{-3}$ [yr]",
+                             r"carbon loss, pahchem / Micelotta+10b")):
+        ax.set_xscale("log")
+        ax.set_xlabel(r"$T$ [K]")
+        ax.set_ylabel(yl)
+        ticks(ax)
+    axes[1].set_yscale("log")
+    axes[2].set_yscale("log")
+    axes[0].legend(frameon=False, fontsize=8, title=None if before is None else f"crosses: {blabel}",
+                   title_fontsize=8)
+    axes[1].legend(frameon=False, fontsize=7)
+    save(fig, outdir / "hot_gas.png")
+
+
 # -- main ----------------------------------------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
@@ -399,6 +469,8 @@ def main():
     ap.add_argument("--before", help="an npz written by --save on an older tree")
     ap.add_argument("--before-label", default="before")
     ap.add_argument("--data-only", action="store_true")
+    ap.add_argument("--hot", nargs="*", type=int, default=[50, 100, 200], help="figure 6's N_C (50, 100, 200)")
+    ap.add_argument("--workers", type=int, default=2)
     a = ap.parse_args()
     outdir = Path(a.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -415,6 +487,8 @@ def main():
         d.update(data_cr_vs_zeta(pop))
     if 5 in a.only:
         d.update(data_cr_uv(pop))
+    if 6 in a.only:
+        d.update(data_hot(a.hot, a.workers))
     if a.save:
         np.savez(a.save, **d)
     if a.data_only:
@@ -430,6 +504,8 @@ def main():
         fig_cr_vs_zeta(d, before, a.before_label, outdir)
     if 5 in a.only:
         fig_cr_uv(d, outdir)
+    if 6 in a.only:
+        fig_hot(d, before, a.before_label, outdir)
 
 
 if __name__ == "__main__":
