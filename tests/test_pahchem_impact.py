@@ -304,7 +304,7 @@ def test_measured_partition_leaves_the_photons_hole():
     none = im.deposition(coll, ip, y, partition="none", e_max=1e3, de=0.02)
     w, tw = coll.w, im._trapezoid_weights(coll.w)
     s = np.ones_like(w) if coll.ion_scale is None else coll.ion_scale
-    q = np.where((w >= ip) & (w < im.K_EDGE_EV), coll.distant * tw * s * np.clip(y(w), 0.0, 1.0), 0.0)
+    q = np.where((w >= ip) & (w < im.K_RESONANCE_EV), coll.distant * tw * s * np.clip(y(w), 0.0, 1.0), 0.0)
     hole = photo.photoelectron_energy(w, ip)[1]
     assert meas.power() - none.power() == pytest.approx(float(q @ hole), rel=0.02)
 

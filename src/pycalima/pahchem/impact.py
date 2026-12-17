@@ -264,7 +264,7 @@ def collisions(proj: Projectile, t_ev: float, df_dw, w, correction: float = 1.0,
     if proj.is_electron and ip_ev is not None and t < BE_SCALING_MAX_EV:
         pre = pre * t / (t + ip_ev + w)
         b = np.maximum(w, ip_ev)
-        u = np.where(w >= K_EDGE_EV, U_OVER_B_K_SHELL, U_OVER_B_VALENCE) * b
+        u = np.where(w >= K_RESONANCE_EV, U_OVER_B_K_SHELL, U_OVER_B_VALENCE) * b
         ion_scale = (t + ip_ev + w) / (t + b + u)
     distant = pre / w * _distant_log(proj, t, beta2, gamma, w)
     n, e = _close_number_and_loss(proj, t, beta2, q_max, w)
@@ -390,10 +390,14 @@ def impact_collisions(proj: Projectile, t_ev: float, nc: int, nh: int, charge: i
 
 # --- what a collision leaves behind -----------------------------------------
 
-#: carbon K edge [eV] (Henke+93): the absorption edge, where the collisions' K vacancies start (every ionisation above it
-#: takes dz = +2 here); not population.K_IONISATION_EV (291.0 eV, the neutral's 1s ionisation energy, below which the
-#: photoabsorptions' 1s -> pi* "stay" branch removes one charge). Clean-up topic 7 aligns the two
-K_EDGE_EV = 284.2
+#: carbon K absorption onset [eV] (Henke+93's edge): where the collisions' C 1s vacancies start. Where the 1s electron
+#: leaves (``deposition``'s ``k_escape``, population.kshell_escape: above E_K(z) = population.K_IONISATION_EV + IP(z) -
+#: IP(0), and in the Coulomb window below it as Params.coulomb_escape says) Auger decay follows, dz = +2; where it stays
+#: (the 1s -> pi* resonances) the decay removes one charge, dz = +1, as the photoabsorptions do
+#: (``population.kshell_branching``; Huo+22). Clean-up topic 7 (E1) aligned the two: before, every
+#: collision above 284.2 eV took dz = +2. Named K_EDGE_EV until then (kept as an alias)
+K_RESONANCE_EV = 284.2
+K_EDGE_EV = K_RESONANCE_EV
 #: Mean excitation of the doubly charged ion after a carbon K hole relaxes by KVV Auger decay, above its ground state:
 #: "an average excitation of about 17.3 eV" over the benzene Auger spectrum (Huo+23, EPJD 77, 181, Sect. 3, citing
 #: Carniato+20); the spectrum's peak alone gives ~14 eV (1s IE 290.42 eV, peak ~252 eV, dication ground state 24.65 eV;
@@ -437,7 +441,8 @@ def _trapezoid_weights(x):
 
 
 def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
-               de: float = 0.25, partition: str | float = "measured", reference_ev=None, hole=None) -> Deposition:
+               de: float = 0.25, partition: str | float = "measured", reference_ev=None, hole=None,
+               k_escape=None) -> Deposition:
     """Map collisions on oscillators W to (charge change, internal energy E*).
 
     - **Distant collisions** have the outcome of a photon of energy W.
@@ -462,8 +467,10 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
     - **Close collisions** whose recoil Q exceeds IP ionise, and the hole is kept: E* = max(W, IP) - IP. On an oscillator
       W < IP only the share n(IP) / n(W) does (``close_ionising``); the rest excite the molecule by their mean Q (dz = 0,
       without Kim's ionisation scaling). Every close collision ionised until 2026-11-05 (pahchem audit C1).
-    - **W above the carbon K edge**, either kind: Auger decay gives dz = +2 with
-      E* = K_AUGER_EXCITATION_EV. (The second IP, which set the K hole's energy before 2026-11-03, left the signature
+    - **W above the carbon K onset** (K_RESONANCE_EV), either kind: Auger decay gives dz = +2 with
+      E* = K_AUGER_EXCITATION_EV when the 1s electron leaves, or dz = +1 (the 1s -> pi* "stay" branch) when it stays:
+      ``k_escape``, a callable of W, is the probability that it leaves, as the photoabsorptions take it
+      (``population.kshell_escape``); None: 1, every K vacancy dz = +2, as before clean-up topic 7 (E1). (The second IP, which set the K hole's energy before 2026-11-03, left the signature
       in clean-up topic 7, B3.)
 
     """
@@ -473,7 +480,8 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
     tw = _trapezoid_weights(w)
     edges = np.arange(0.0, e_max + 0.5 * de, de)
     centres = 0.5 * (edges[1:] + edges[:-1])
-    k_shell = w >= K_EDGE_EV
+    k_shell = w >= K_RESONANCE_EV
+    pe = np.where(k_shell, 1.0 if k_escape is None else np.clip(np.asarray(k_escape(w), dtype=float), 0.0, 1.0), 0.0)
     y_all = np.asarray(yield_(w), dtype=float)
     if not np.all(np.isfinite(y_all)) or np.any(y_all < -1e-12) or np.any(y_all > 1.0 + 1e-12):
         raise ValueError("photoionisation yield outside [0, 1] beyond round-off")
@@ -507,7 +515,9 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
             xe = x if partition == "all" else np.zeros_like(x)
         rr, oo = hist(xe, q)
         r1, o1 = r1 + rr, o1 + oo
-    r2, o2 = hist(np.full_like(w, K_AUGER_EXCITATION_EV), np.where(k_shell, di + c, 0.0))
+    rs, os_ = hist(np.full_like(w, K_AUGER_EXCITATION_EV), np.where(k_shell, (di + c) * (1.0 - pe), 0.0))
+    r1, o1 = r1 + rs, o1 + os_
+    r2, o2 = hist(np.full_like(w, K_AUGER_EXCITATION_EV), np.where(k_shell, (di + c) * pe, 0.0))
     return Deposition(centres, de, {0: r0, 1: r1, 2: r2}, {0: o0, 1: o1, 2: o2})
 
 
@@ -568,7 +578,7 @@ def passage_outcomes(coll: Collisions, nc: int, ip_ev: float, yield_, de: float 
     the mean over the n-fold sums; bin centres before 2026-11-03, de/2 low per
     extra collision).
 
-    ``chain`` = [(Collisions, IP, yield[, hole]) with 0, 1, ... charges added]: a collision after k ionisations takes the
+    ``chain`` = [(Collisions, IP, yield[, hole[, k_escape]]) with 0, 1, ... charges added]: a collision after k ionisations takes the
     k-th entry (the last for every k beyond), so the k-th ionisation costs IP(z + k) (``_poisson_chain``); None: every
     collision is ``coll``'s, at ``ip_ev``. The sums are truncated to the grid, and the mass that leaves it goes to
     ``beyond``. The mixture over theta is then exact up to ``tol``. No circular FFT wrap is involved, so arbitrarily
@@ -702,9 +712,10 @@ def _poisson_chain(kernels, nu, w, tol, dz_n):
 
 def _chain_kernels(chain, dz_max, e_max, de, **kwargs):
     """(kernels for ``_poisson_chain``, the largest total cross section [cm^2], the first state's, the grid E_k): one
-    collision's ``deposition`` at each state of ``chain`` = [(Collisions, IP, yield[, hole]) at 0, 1, ... charges
-    added], on the grid of ``_edge_split``."""
-    split = [_edge_split(deposition(c, ip, y, e_max=e_max, de=de, hole=h[0] if h else None, **kwargs), dz_max)
+    collision's ``deposition`` at each state of ``chain`` = [(Collisions, IP, yield[, hole[, k_escape]]) at 0, 1, ...
+    charges added] (``deposition``'s ``hole`` and ``k_escape``), on the grid of ``_edge_split``."""
+    split = [_edge_split(deposition(c, ip, y, e_max=e_max, de=de, hole=h[0] if h else None,
+                                    k_escape=h[1] if len(h) > 1 else None, **kwargs), dz_max)
              for c, ip, y, *h in chain]
     sig = [float(p.sum() + lost) for p, lost, _ in split]
     s_max = max(sig)
@@ -953,7 +964,7 @@ def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, spectra, yield
     ``passage_outcomes``. ``t_grid``: {projectile name: kinetic energies [eV]} instead of
     the cosmic rays' (electrons 1 keV-1 PeV, nuclei from T_MIN_PER_U_EV per nucleon).
     ``focus``: the Coulomb focusing of thermal particles on a charged PAH (``coulomb_focus``).
-    ``ladder`` = [(IP, yield[, hole]) with 0, 1, ... charges added]: the collisions after k ionisations are on
+    ``ladder`` = [(IP, yield[, hole[, k_escape]]) with 0, 1, ... charges added]: the collisions after k ionisations are on
     charge ``charge`` + k's oscillator strengths, IP and yield (``passage_outcomes``' chain); None: all at ``charge``.
     ``uv_model``: ``oscillator_strength``'s.
     """

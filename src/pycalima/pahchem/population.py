@@ -804,7 +804,7 @@ def _collision_constants():
     ``hot_passages``), for their cache keys: the K edge and the Auger excitation, Kim's U/B and the energy below which
     his scaling applies, the joins of the oscillator strengths, the nuclei's speed floor and polystyrene's I. Clean-up
     topic 7 (C2): before, only K_AUGER_EXCITATION_EV was in a key (``_cr_key``), and the rest held through version bumps."""
-    return (impact.K_EDGE_EV, impact.K_AUGER_EXCITATION_EV, impact.U_OVER_B_VALENCE, impact.U_OVER_B_K_SHELL,
+    return (impact.K_RESONANCE_EV, impact.K_AUGER_EXCITATION_EV, impact.U_OVER_B_VALENCE, impact.U_OVER_B_K_SHELL,
             impact.BE_SCALING_MAX_EV, impact.W_JOIN_EV, impact.OCTOPUS_JOIN_EV, impact.T_MIN_PER_U_EV,
             impact.POLYSTYRENE["I_ev"])
 
@@ -837,13 +837,21 @@ def _ion_constants():
             impact.ZIEGLER_M)
 
 
+def kshell_escape(mol, z, params):
+    """W -> the probability that a C 1s electron of charge z, excited to W, leaves (``_photoelectron``'s pe: 1 above
+    E_K(z), in the Coulomb window as ``Params.coulomb_escape`` says, 0 below it on the 1s -> pi* resonances): the
+    collisions' ``impact.deposition`` ``k_escape``, so that their K vacancies take the photoabsorptions' charge step
+    (clean-up topic 7, E1)."""
+    return lambda w: _photoelectron(mol, z, params, w)[0]
+
+
 def impact_ladder(mol, z, params, dz_max):
-    """[(IP, yield, hole) of charge z + k, k = 0 ... min(dz_max, top - z)]: the states a passage or an outgoing
+    """[(IP, yield, hole, k_escape) of charge z + k, k = 0 ... min(dz_max, top - z)]: the states a passage or an outgoing
     electron ionises the molecule through (``impact.passage_spectrum``, ``impact.escape_outcomes``), so that its k-th
     ionisation costs IP(z + k) (pahchem audit M1). Past the top a passage destroys the molecule, and its collisions there
     take the top state's (``impact._poisson_chain``). ``hole``: None (``impact.deposition``'s partition), or for the
     anion the internal energy its photodetachment leaves at W (``ionisation_deposits``: W - EA less ``electron_energy``,
-    0 under Params.detachment "jochims"; pahchem audit m7)."""
+    0 under Params.detachment "jochims"; pahchem audit m7). ``k_escape``: ``kshell_escape`` (clean-up topic 7, E1)."""
     top = max(mol.charges)
     out = []
     for k in range(min(dz_max, max(top - z, 0)) + 1):
@@ -853,7 +861,8 @@ def impact_ladder(mol, z, params, dz_max):
             thr = float(state_threshold(mol, zk))
             e1 = np.where(E_PH > thr, E_PH - thr - electron_energy(mol, zk, params), 0.0)   # 0 where nothing ionises
             hole = lambda w, e1=e1: np.interp(w, E_PH, e1)                     # noqa: E731
-        out.append((_ladder_ip(mol, zk), (lambda w, zk=zk: _yield(mol, min(zk, top), params, energy_ev=w)), hole))
+        out.append((_ladder_ip(mol, zk), (lambda w, zk=zk: _yield(mol, min(zk, top), params, energy_ev=w)), hole,
+                    kshell_escape(mol, zk, params)))
     return out
 
 
@@ -873,8 +882,8 @@ def escape_table(mol, z, params):
         rows = []
         for t in ESCAPE_T_GRID:
             chain = [(impact.impact_collisions(impact.ELECTRON, float(t), mol.nc, mol.nh, z + k, ip_ev=ipk,
-                                               uv_model=params.uv_cross_section), ipk, yk, hk)
-                     for k, (ipk, yk, hk) in enumerate(ladder)]
+                                               uv_model=params.uv_cross_section), ipk, yk, hk, sk)
+                     for k, (ipk, yk, hk, sk) in enumerate(ladder)]
             P, beyond = impact.escape_outcomes(chain[0][0], mol.nc, ip, y, de=ESCAPE_DE,
                                                e_max=float(HEAT_NODES_EV[-1]), dz_max=ESCAPE_DZ_MAX, chain=chain,
                                                partition=params.photoelectron_partition,
@@ -895,8 +904,9 @@ def _escape_key(mol, z, params):
               ESCAPE_T_GRID, ESCAPE_DE, ESCAPE_DZ_MAX, HEAT_NODES_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION,
               photo.uv_model_key(params.uv_cross_section), params.photoelectron_partition, _collision_constants()):
         _feed(h, v)
-    for ip, y, hole in impact_ladder(mol, z, params, ESCAPE_DZ_MAX):   # every state its collisions ionise through
+    for ip, y, hole, esc in impact_ladder(mol, z, params, ESCAPE_DZ_MAX):   # every state its collisions ionise through
         _feed(h, ip)
+        _feed(h, np.asarray(esc(w), dtype=float))
         _feed(h, np.asarray(y(w), dtype=float))
         if hole is not None:
             _feed(h, np.asarray(hole(w), dtype=float))
@@ -1036,7 +1046,9 @@ def kshell_rates(mol, z, params, field1):
     - window: the bound photoelectron's E - E_K (< 0) taken from the Auger electron, e_a1 - (E_K - E), or two sharing
       that less IP(z+2);
     - stay (1s -> pi*, one charge fewer): one at E - IP(z) - K_AUGER_EXCITATION_EV, or two sharing that less IP(z+1).
-    Each outgoing electron collides on its way out (``escape_table`` of the product z+2): its extra charges and E* are
+    Each outgoing electron collides on its way out on the table (``escape_table``) of the charge it leaves: the free
+    photoelectron and the stay branch's Auger electron that of z + 1, the free and window branches' Auger electrons that of
+    z + 2, both at most the top (clean-up topic 7, E2; before, every one took z + 2's): its extra charges and E* are
     convolved over the electrons, the photoelectron's and the window and stay Auger electrons' mixed over the spectrum
     first (a double Auger's two electrons from the mixture of their half energies: the means exact).
     The product keeps K_AUGER_EXCITATION_EV + E*; the fluorescence branch (0.3 %) is given the same, an overestimate for it
@@ -1061,13 +1073,14 @@ def kshell_rates(mol, z, params, field1):
         if np.any(a2 < 0.0):                     # >= 139 eV over the cold-limit ladders
             raise ValueError(f"C 1s Auger energy {a2.min():.1f} eV < 0 ({name}) for {mol.name} at {z:+d}: "
                              "thresholds inconsistent")
-    zp = min(z + 2, max(mol.charges))
-    tab = escape_table(mol, zp, params)
-    n_dz, n_e = tab.shape[1], tab.shape[2]
+    top = max(mol.charges)
+    tab1, tab2 = escape_table(mol, min(z + 1, top), params), escape_table(mol, min(z + 2, top), params)
+    n_dz, n_e = tab2.shape[1], tab2.shape[2]
     t_photo = np.where(free, E - e_k, 0.0)
 
-    def auger(r_b, a1, a2):
-        """[dz, E*] of the hole's decay per event of a branch: fluorescence (no electron), one electron, two."""
+    def auger(r_b, a1, a2, tab):
+        """[dz, E*] of the hole's decay per event of a branch: fluorescence (no electron), one electron, two; the
+        electrons on ``tab``."""
         wt = r_b / r_b.sum()
         A = np.zeros((2 * n_dz + 1, n_e))
         A[0, 0] += w
@@ -1084,10 +1097,10 @@ def kshell_rates(mol, z, params, field1):
             continue
         M = np.zeros((n_dz + 1, n_e))
         if name == "free":
-            M[1:] += _escape_mix(tab, t_photo[free & (rate > 0.0)], r_b)
+            M[1:] += _escape_mix(tab1, t_photo[free & (rate > 0.0)], r_b)
         else:
             M[int(name == "window"), 0] = float(r_b.sum())
-        c = _convolve(M, auger(r_b, a1, a2))
+        c = _convolve(M, auger(r_b, a1, a2, tab1 if name == "stay" else tab2))
         full[:c.shape[0], :c.shape[1]] += c
     total = float(full.sum())
     R = full[:, :n_e]
@@ -1207,8 +1220,9 @@ def _hot_key(mol, z, params, temperature_k, ion):
               photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section),
               params.photoelectron_partition, _collision_constants()):
         _feed(h, v)
-    for ip, y, hole in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
+    for ip, y, hole, esc in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
         _feed(h, ip)
+        _feed(h, np.asarray(esc(w), dtype=float))
         _feed(h, np.asarray(y(w), dtype=float))
         if hole is not None:
             _feed(h, np.asarray(hole(w), dtype=float))
@@ -1234,8 +1248,9 @@ def _cr_key(mol, z, params, protons):
               photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section),
               params.photoelectron_partition, _collision_constants(), _cr_constants()):
         _feed(h, v)
-    for ip, y, hole in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
+    for ip, y, hole, esc in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
         _feed(h, ip)
+        _feed(h, np.asarray(esc(w), dtype=float))
         _feed(h, np.asarray(y(w), dtype=float))
         if hole is not None:
             _feed(h, np.asarray(hole(w), dtype=float))
@@ -4048,12 +4063,11 @@ class Population:
         return None if self.cache_dir is None else self.cache_dir / "escape" / f"{key}.npz"
 
     def prepare_escape(self, shape, workers=None):
-        """``escape_table`` of the C 1s products of every live state under ``shape`` (z + 2, at most the top:
+        """``escape_table`` of the C 1s products of every live state under ``shape`` (z + 1 and z + 2, at most the top:
         ``kshell_rates``): from memory, the disk cache (``cache_dir``/escape) or computed (``_run_jobs``)."""
         todo = {}
         for mol in self.library:
-            for z in self._live_charges(mol, shape):
-                zp = min(z + 2, max(mol.charges))
+            for zp in sorted({min(z + d, max(mol.charges)) for z in self._live_charges(mol, shape) for d in (1, 2)}):
                 key = _escape_key(mol, zp, self.p)
                 if key in _ESCAPE_TABLES or key in todo:
                     continue

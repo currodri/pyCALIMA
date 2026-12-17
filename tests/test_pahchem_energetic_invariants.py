@@ -183,7 +183,7 @@ def _keys(mol, p):
 
 
 @pytest.mark.parametrize("module,name,value,reads", [
-    (im, "K_EDGE_EV", 290.0, "cr e esc"), (im, "K_AUGER_EXCITATION_EV", 14.0, "cr e esc"),
+    (im, "K_RESONANCE_EV", 290.0, "cr e esc"), (im, "K_AUGER_EXCITATION_EV", 14.0, "cr e esc"),
     (im, "U_OVER_B_VALENCE", 1.5, "cr e esc"), (cr, "PROTONS_L", cr.Padovani(2.5e15, 650e6, 0.1, 2.8), "cr"),
     (im, "JELLIUM", (0.16, 2.7), "ion"), (im, "FRICTION_FILE", "henke1993_carbon_f2.csv", "ion"),
     (im, "KNOCKOUT_T0_EV", {"C": 7.5, "H": 9.0}, "ion"), (P, "HEAT_NODES_EV", np.geomspace(1.0, 320.0, 20), "all"),

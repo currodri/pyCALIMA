@@ -107,3 +107,44 @@ def test_round_off_guard_clips_ulps_and_raises_on_real_excursions():
         P._round_off(np.nan, 0.0, 1.0, "p")                                    # NaN fails every comparison: caught too
     with pytest.raises(ValueError):
         photo.yield_coulomb_window(np.array([15.0]), 10.0, 5.0, u_c=-1.0)      # outside the domain of p(u)
+
+
+@pytest.mark.parametrize("escape", ["none", "window", "y2"])
+def test_kshell_window_matches_population(escape):
+    """E1 (clean-up topic 7): a collision's C 1s vacancy at W takes the photoabsorption's charge step at W: dz = +1 where
+    the 1s electron stays (the 1s -> pi* resonances, one Auger electron) and +2 where it leaves, in the shares of
+    ``kshell_branching`` (``_photoelectron``'s pe), on z = 0, +1 and +3 of C54H18 with every escape rule; below the
+    edge's window dz = +1 only (284-291 eV for the neutral), and the collisions are conserved."""
+    from pycalima.pahchem import impact as im
+
+    mol, p = _mol(), Params(coulomb_escape=escape)
+    w = np.linspace(284.3, 300.0, 158)
+    tw = im._trapezoid_weights(w)
+    for z in (0, 1, 3):
+        coll = im.Collisions(w, np.full_like(w, 1e-18), np.zeros_like(w), np.zeros_like(w))
+        dep = im.deposition(coll, P._ladder_ip(mol, z), lambda e: np.ones_like(e), e_max=50.0,
+                            k_escape=P.kshell_escape(mol, z, p))
+        pe, _, e_k, depth = P._photoelectron(mol, z, p, w)
+        assert dep.total(1) == pytest.approx(float((1e-18 * tw * (1 - pe)).sum()), rel=1e-12)
+        assert dep.total(2) == pytest.approx(float((1e-18 * tw * pe).sum()), rel=1e-12)
+        assert np.all(pe[w < e_k - depth] == 0.0) and np.all(pe[w >= e_k] == 1.0)
+        assert dep.total() == pytest.approx(float((1e-18 * tw).sum()), rel=1e-12)
+    plain = im.deposition(coll, P._ladder_ip(mol, 0), lambda e: np.ones_like(e), e_max=50.0)
+    assert plain.total(1) == 0.0                                  # None: every K vacancy dz = +2, as before
+
+
+def test_kshell_electrons_collide_on_the_charge_they_leave(monkeypatch):
+    """E2 (clean-up topic 7): ``kshell_rates`` takes the escape tables of z + 1 (the photoelectron, the stay branch's Auger
+    electron) and z + 2 (the other Auger electrons), at most the top; before, z + 2's for every one."""
+    from pycalima.pahchem import fields
+
+    mol, p = _mol(), Params()
+    asked = []
+    real = P.escape_table
+    monkeypatch.setattr(P, "escape_table", lambda m, z, params: (asked.append(z), real(m, z, params))[1])
+    field1 = fields.powerlaw(1.0, 1.0, e_min=300.0, e_max=1e4)
+    top = max(mol.charges)
+    for z in (0, top - 1):
+        asked.clear()
+        P.kshell_rates(mol, z, p, field1)
+        assert sorted(set(asked)) == sorted({min(z + 1, top), min(z + 2, top)})
