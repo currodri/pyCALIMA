@@ -570,6 +570,7 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
             pah_st = c.pah_operator.solve(
                 c.N, c.M, inputs.photons, inputs.T, inputs.n_e, n_HI=inputs.n_HI, ions=inputs.ions,
                 G0_bg=inputs.G0_bg, c_red=inputs.c_photons, photon_free=inputs.photon_free,
+                zeta_cr=0.0 if inputs.zeta_cr is None else float(inputs.zeta_cr),
             )
             N_mol = np.asarray(c.N, float)[:mb]
             heat[:mb] = N_mol * pah_st.heating

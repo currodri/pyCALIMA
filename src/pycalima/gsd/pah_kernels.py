@@ -14,8 +14,12 @@ re-implemented here.
   (``Environment.field_powerlaw``, F_nu ~ nu^-alpha) at G0 = ``G0_LIN``.
   - Single-photon processes are linear in the field, so their kappa holds at any flux: photoionisation, detachment and
     the H loss of their products.
-  - The multiphoton ones are linearised through G0_LIN, pahchem's lowest table node: the H, H2, proton and C2H2 loss
-    and the bare skeleton's channels (``population.K_H_G0_GRID``). Their excess is the two-moment law's (P4).
+  - The multiphoton ones (H, H2, proton and C2H2 loss and the bare skeleton's channels, ``population.K_H_G0_GRID``)
+    are tabulated on ``G0_MP_NODES`` (``FORMAT_VERSION = 3``) as ``mp_k`` [cm^2] for only the G0-dependent columns
+    (``mp_cols``), and evaluated via absorbed-power-weighted cross-group ``G0_g = P_tot / P_unit_g`` (P4).
+  - Cosmic-ray passages (``FORMAT_VERSION = 3``, P6) are stored as exact 2-basis Padovani+18 ``L`` and ``H`` columns
+    (``cr_cols``, ``cr_L``, ``cr_H``) and blended via ``pahchem.cosmic_rays.blend_weights(zeta_cr)`` for any primary
+    rate ``zeta_cr`` [s^-1 per H] (RAMSES-RTZ convention, ``zeta(H2) = 2 * zeta_cr``).
   - A cell's group takes the kernel at its mean photon energy, linear between the slopes' mean energies
     (``e_mean``).
 - **Collision columns** on log10 T (``LT``): the rates and observables per unit n_e, per unit n(H I) and per unit
@@ -59,9 +63,8 @@ photon bases' temperature (no photon rate depends on T).
 
 **Params (R7).** ``KERNEL_PARAMS`` over pahchem's defaults:
 - the joint chain (opt-in in pahchem);
-- ``cosmic_rays`` at zeta_cr = 0, so that every charge is live in every basis. It adds no process and changes no rate.
-  Without it pahchem's live set depends on the field shape, and a group's basis would hold no rates out of the charges
-  only other groups reach.
+- ``cosmic_rays=True``, keeping every charge live in every basis and enabling extraction of the exact 2-basis L/H
+  cosmic-ray columns (P6) in ``FORMAT_VERSION = 3``.
 
 Everything else is pahchem's default: fission routing (R1), the C 1s live-state stack (R2), the charge ladder to the
 cold limit, the super-H chain to N_H0 + 4. No ad hoc factor enters (R5). The kernels store their Params
@@ -84,8 +87,12 @@ from pathlib import Path
 
 import numpy as np
 
-#: 2 (2026-11-29): the observable "pah_heating"
-FORMAT_VERSION = 2
+#: 2 (2026-11-29): "pah_heating"; 3 (2026-12-17): split multiphoton kappa_mp(G0) (P4) & exact 2-basis L/H cosmic rays (P6)
+FORMAT_VERSION = 3
+#: default G0 nodes for multiphoton kappa_mp(G0) tables (matches pahchem's 13-point half-decade K_H_G0_GRID)
+G0_MP_NODES = np.geomspace(1.0, 1e6, 13)
+#: relative threshold above G0_LIN to classify a photon jump/observable column as multiphoton
+MP_REL_TOL = 1e-6
 #: pahchem Params beyond its defaults (R7; module docstring)
 KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True}
 #: in-group slopes of the photon bases (F_nu ~ nu^-alpha, photon flux per eV ~ E^-(alpha + 1)): from a rising E^2 (a
@@ -263,7 +270,10 @@ class AnchorKernels:
     - ``lt``: log10 T [K]; ``coll_kinds``: "e", "H", then the ions; ``coll_cols``: (kind, "jump" or "obs", index) of each
       stored column; ``coll`` [C, T, Z, N]: the columns per unit density [cm^3 s^-1, or the observable's unit times
       cm^3].
-    - ``params``: the pahchem Params (``dataclasses.asdict``); ``meta``: the build's other settings."""
+    - ``params``: the pahchem Params (``dataclasses.asdict``); ``meta``: the build's other settings.
+    - FORMAT_VERSION = 3 optional fields: ``mp_g0`` [n_g0], ``mp_cols`` (``("jump"|"obs", index)``),
+      ``mp_k`` [M, G, A, n_g0, Z, N] (multiphoton ``kappa_mp(G0)``), ``cr_cols``, ``cr_L`` [C_cr, Z, N],
+      ``cr_H`` [C_cr, Z, N] (exact 2-basis Padovani+18 cosmic-ray rates)."""
 
     name: str
     nc: int
@@ -288,38 +298,63 @@ class AnchorKernels:
     params: dict
     meta: dict
     observables: tuple = OBSERVABLES
+    # -- FORMAT_VERSION = 3 optional fields (appended with defaults for v2 & positional-constructor compatibility) --
+    mp_g0: np.ndarray | None = None          # [n_g0] G0 nodes of multiphoton kappa_mp (typically 1..1e6)
+    mp_cols: tuple = ()                      # (("jump"|"obs", index), ...) columns with G0-dependent kappa_mp
+    mp_k: np.ndarray | None = None           # [M, G, A, n_g0, Z, N] kappa_mp [cm^2 or obs*cm^2]
+    cr_cols: tuple = ()                      # (("jump"|"obs", index), ...) columns with cosmic-ray rates
+    cr_L: np.ndarray | None = None           # [C_cr, Z, N] unscaled Padovani+18 L-basis rates
+    cr_H: np.ndarray | None = None           # [C_cr, Z, N] unscaled Padovani+18 H-basis rates
 
     @property
     def shape(self):
         return len(self.charges), len(self.nh_values)
 
+    @property
+    def has_v3(self) -> bool:
+        """True if this anchor carries FORMAT_VERSION = 3 multiphoton or cosmic-ray tables."""
+        return self.mp_g0 is not None or self.cr_L is not None
+
     # -- file format -------------------------------------------------------------------------------------------
     def save(self, path):
-        """Write the kernels to ``path`` (npz: the arrays and a JSON header, ``FORMAT_VERSION``)."""
-        head = {"version": FORMAT_VERSION, "name": self.name, "nc": int(self.nc), "nh0": int(self.nh0),
+        """Write the kernels to ``path`` (npz: the arrays and a JSON header, version 3 when v3 arrays present else 2)."""
+        ver = 3 if self.has_v3 else 2
+        head = {"version": ver, "name": self.name, "nc": int(self.nc), "nh0": int(self.nh0),
                 "edges": {k: int(v) for k, v in self.edges.items()}, "charges": [int(z) for z in self.charges],
                 "nh_values": [int(n) for n in self.nh_values], "jumps": [list(map(int, j)) for j in self.jumps],
                 "why": list(self.why), "coll_kinds": list(self.coll_kinds),
                 "coll_cols": [[k, b, int(i)] for k, b, i in self.coll_cols], "observables": list(self.observables),
                 "params": self.params, "meta": self.meta}
-        np.savez_compressed(path, header=json.dumps(head, default=str), L0=self.L0, L1=self.L1, valid=self.valid,
-                            alphas=self.alphas, e_mean=self.e_mean, f_unit=self.f_unit, photon_k=self.photon_k,
-                            photon_w=self.photon_w, lt=self.lt, coll=self.coll)
+        arrays = dict(L0=self.L0, L1=self.L1, valid=self.valid, alphas=self.alphas, e_mean=self.e_mean,
+                      f_unit=self.f_unit, photon_k=self.photon_k, photon_w=self.photon_w, lt=self.lt, coll=self.coll)
+        if ver == 3:
+            head["mp_cols"] = [[b, int(i)] for b, i in self.mp_cols]
+            head["cr_cols"] = [[b, int(i)] for b, i in self.cr_cols]
+            if self.mp_g0 is not None and self.mp_k is not None:
+                arrays["mp_g0"] = np.asarray(self.mp_g0, float)
+                arrays["mp_k"] = np.asarray(self.mp_k, float)
+            if self.cr_L is not None and self.cr_H is not None:
+                arrays["cr_L"] = np.asarray(self.cr_L, float)
+                arrays["cr_H"] = np.asarray(self.cr_H, float)
+        np.savez_compressed(path, header=json.dumps(head, default=str), **arrays)
 
     @classmethod
     def load(cls, path):
-        """The kernels written by ``save``."""
+        """The kernels written by ``save`` (supports both format versions 2 and 3)."""
         with np.load(path) as d:
             head = json.loads(str(d["header"]))
-            if head["version"] != FORMAT_VERSION:
-                raise ValueError(f"{path}: kernel format {head['version']}, expected {FORMAT_VERSION}")
+            if head["version"] not in (2, 3):
+                raise ValueError(f"{path}: kernel format {head['version']}, expected 2 or {FORMAT_VERSION}")
             arr = {k: d[k] for k in d.files if k != "header"}
+        mp_cols = tuple((b, int(i)) for b, i in head.get("mp_cols", ()))
+        cr_cols = tuple((b, int(i)) for b, i in head.get("cr_cols", ()))
         return cls(head["name"], head["nc"], head["nh0"], head["edges"], tuple(head["charges"]),
                    tuple(head["nh_values"]), tuple(tuple(j) for j in head["jumps"]), arr["L0"], arr["L1"],
                    arr["valid"].astype(bool), tuple(head["why"]), arr["alphas"], arr["e_mean"], arr["f_unit"],
                    arr["photon_k"], arr["photon_w"], arr["lt"], tuple(head["coll_kinds"]),
                    tuple((k, b, int(i)) for k, b, i in head["coll_cols"]), arr["coll"], head["params"], head["meta"],
-                   tuple(head["observables"]))
+                   tuple(head["observables"]), arr.get("mp_g0"), mp_cols, arr.get("mp_k"), cr_cols,
+                   arr.get("cr_L"), arr.get("cr_H"))
 
     # -- a cell's rates ----------------------------------------------------------------------------------------
     def slope_weights(self, g, egy=None):
@@ -360,10 +395,46 @@ class AnchorKernels:
             dens[ion] = dens.get(ion, 0.0) + float(n)
         return dens
 
+    def _mp_weights(self, g0_arr):
+        """Bracketing ``mp_g0`` indices and log-G0 interpolation weights for state-dependent ``g0_arr[Z, N]``.
+
+        Clamped below ``mp_g0[0]`` (preserving v2 behaviour at G0 <= G0_LIN) and above ``mp_g0[-1]`` (1e6).
+        """
+        lg_nodes = np.log(self.mp_g0)
+        lg = np.clip(np.log(np.maximum(g0_arr, self.mp_g0[0])), lg_nodes[0], lg_nodes[-1])
+        idx = np.clip(np.searchsorted(lg_nodes, lg, side="right") - 1, 0, lg_nodes.size - 2)
+        u = (lg - lg_nodes[idx]) / (lg_nodes[idx + 1] - lg_nodes[idx])
+        nz, nn = self.shape
+        iz, ih = np.indices((nz, nn))
+        return idx, u, iz, ih
+
+    @staticmethod
+    def _interp_mp_with_weights(k_nodes, idx, u, iz, ih):
+        """Log-log interpolate ``k_nodes[n_g0, Z, N]`` using precomputed ``_mp_weights``; linear in ln(G0) at zeros."""
+        a = k_nodes[idx, iz, ih]
+        b = k_nodes[idx + 1, iz, ih]
+        pos = (a > 0.0) & (b > 0.0)
+        la = np.log(np.where(pos, a, 1.0))
+        lb = np.log(np.where(pos, b, 1.0))
+        return np.where(pos, np.exp((1.0 - u) * la + u * lb), (1.0 - u) * a + u * b)
+
+    def _interp_mp(self, k_nodes, g0_arr):
+        """Log-log interpolate multiphoton kernel ``k_nodes[n_g0, Z, N]`` at state-dependent ``g0_arr[Z, N]``.
+
+        Clamped below ``mp_g0[0]`` (preserving v2 behaviour at G0 <= G0_LIN) and above ``mp_g0[-1]`` (1e6).
+        Where either bracketing node is <= 0, falls back to linear interpolation in ln(G0).
+        """
+        return self._interp_mp_with_weights(k_nodes, *self._mp_weights(g0_arr))
+
     def photon_rates(self, F, egy=None):
         """(K[J, Z, N] [s^-1], W[O, Z, N]): the photon-driven jumps and observables of the group photon fluxes ``F``
         [cm^-2 s^-1] (``egy``: each group's mean photon energy, or None). Groups that are not ``valid`` must carry no
-        flux."""
+        flux.
+
+        For FORMAT_VERSION = 3 kernels with ``mp_k`` populated, multiphoton columns (``mp_cols``) are evaluated at the
+        absorbed-power-weighted effective G0 per state (``G0_g = P_tot / P_unit_g``; reduces identically to pahchem
+        ``F_g / f_unit_g`` for a single group and prevents spurious optical-band G0 inflation).
+        """
         F = np.asarray(F, float)
         if F.shape != self.L0.shape:
             raise ValueError(f"{self.name}: {F.size} group fluxes for {self.L0.size} groups")
@@ -374,10 +445,77 @@ class AnchorKernels:
             raise ValueError(f"{self.name}: flux in groups without kernels {bad}: {[self.why[g] for g in bad]}")
         K = np.zeros((len(self.jumps), *self.shape))
         W = np.zeros((len(self.observables), *self.shape))
-        for g in np.nonzero(F > 0.0)[0]:
+        active = np.nonzero(F > 0.0)[0]
+        if active.size == 0:
+            return K, W
+        weights = {}
+        for g in active:
             a0, a1, t = self.slope_weights(g, None if egy is None else egy[g])
+            weights[g] = (a0, a1, t)
             K += F[g] * ((1.0 - t) * self.photon_k[g, a0] + t * self.photon_k[g, a1])
             W += F[g] * ((1.0 - t) * self.photon_w[g, a0] + t * self.photon_w[g, a1])
+        if self.mp_k is not None and self.mp_g0 is not None and len(self.mp_cols) > 0:
+            obs_abs = self.observables.index("absorbed")
+            P_tot = W[obs_abs].copy()
+            # Remove linear contribution for multiphoton columns and replace with G0-dependent kappa_mp(G0_g)
+            for block, idx in self.mp_cols:
+                if block == "jump":
+                    K[idx] = 0.0
+                else:
+                    W[idx] = 0.0
+            for g in active:
+                a0, a1, t = weights[g]
+                f_unit_g = (1.0 - t) * self.f_unit[g, a0] + t * self.f_unit[g, a1]
+                w_abs_g = (1.0 - t) * self.photon_w[g, a0, obs_abs] + t * self.photon_w[g, a1, obs_abs]
+                p_unit_g = f_unit_g * w_abs_g
+                g0_fallback = F[g] / max(f_unit_g, 1e-300)
+                g0_g = np.where(p_unit_g > 0.0, P_tot / np.where(p_unit_g > 0.0, p_unit_g, 1.0), g0_fallback)
+                mp_w = self._mp_weights(g0_g)
+                for m, (block, idx) in enumerate(self.mp_cols):
+                    k_nodes = (1.0 - t) * self.mp_k[m, g, a0] + t * self.mp_k[m, g, a1]
+                    val = F[g] * self._interp_mp_with_weights(k_nodes, *mp_w)
+                    if block == "jump":
+                        K[idx] += val
+                    else:
+                        W[idx] += val
+        return K, W
+
+    def cr_rates(self, zeta_cr: float):
+        """(K[J, Z, N] [s^-1], W[O, Z, N]): cosmic-ray jumps and observables at primary CR ionisation rate
+        ``zeta_cr`` [s^-1 per H] (RAMSES-RTZ convention; ``zeta(H2) = 2 * zeta_cr``).
+
+        Uses exact 2-basis Padovani+18 L/H blending via ``pahchem.cosmic_rays.blend_weights(zeta_cr)``. Raises on
+        negative or non-finite ``zeta_cr``; returns zeros when ``zeta_cr == 0`` (and warns once if ``zeta_cr > 0`` on
+        a v2 kernel lacking CR columns).
+        """
+        import warnings
+
+        K = np.zeros((len(self.jumps), *self.shape))
+        W = np.zeros((len(self.observables), *self.shape))
+        z = float(zeta_cr)
+        if not np.isfinite(z) or z < 0.0:
+            raise ValueError(f"zeta_cr must be finite and >= 0, got {z}")
+        if z == 0.0:
+            return K, W
+        if self.cr_L is None or self.cr_H is None:
+            warnings.warn(
+                f"{self.name}: zeta_cr={z:.3e} s^-1 requested on a v2 kernel without cosmic-ray columns; "
+                "rebuild kernels with FORMAT_VERSION=3",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            return K, W
+        if len(self.cr_cols) == 0:
+            return K, W
+        from pycalima.pahchem import cosmic_rays
+
+        a_l, a_h = cosmic_rays.blend_weights(z)
+        for p, (block, idx) in enumerate(self.cr_cols):
+            val = a_l * self.cr_L[p] + a_h * self.cr_H[p]
+            if block == "jump":
+                K[idx] += val
+            else:
+                W[idx] += val
         return K, W
 
     def collision_rates(self, T, n_e, n_h, ions=()):
@@ -409,10 +547,16 @@ class AnchorKernels:
             K[i] += self._interp_t(p, j, u)
         return out
 
-    def rates(self, F, T, n_e, n_h, ions=(), egy=None):
-        """(K[J, Z, N], W[O, Z, N]) of a cell: ``photon_rates`` plus ``collision_rates``."""
+    def rates(self, F, T, n_e, n_h, ions=(), egy=None, zeta_cr: float = 0.0):
+        """(K[J, Z, N], W[O, Z, N]) of a cell: ``photon_rates`` + ``collision_rates`` + ``cr_rates(zeta_cr)``."""
+        z = float(zeta_cr)
+        if not np.isfinite(z) or z < 0.0:
+            raise ValueError(f"zeta_cr must be finite and >= 0, got {z}")
         Kp, Wp = self.photon_rates(F, egy)
         Kc, Wc = self.collision_rates(T, n_e, n_h, ions)
+        if z > 0.0:
+            Kr, Wr = self.cr_rates(z)
+            return Kp + Kc + Kr, Wp + Wc + Wr
         return Kp + Kc, Wp + Wc
 
     def network(self, K):
@@ -449,12 +593,12 @@ class AnchorKernels:
         out["dnh"] = float(fn @ (nh - self.nh0))
         return out
 
-    def solve(self, F, T, n_e, n_h, ions=(), egy=None):
+    def solve(self, F, T, n_e, n_h, ions=(), egy=None, zeta_cr: float = 0.0):
         """(state F[Z, N], ``outputs``) of a cell: the steady state of the kernels' full network (pahchem's
         ``steady_state_closed``). When multiple closed classes exist (e.g. a photon-free molecular core with
         ``n_HI = 0`` where hydrogenation is frozen and each N_H row forms its own closed class), selects the closed
         class containing the intact hydrogenation row ``N_H = nh0``."""
-        K, W = self.rates(F, T, n_e, n_h, ions, egy)
+        K, W = self.rates(F, T, n_e, n_h, ions, egy, zeta_cr=zeta_cr)
         net = self.network(K)
         try:
             state = net.steady_state_closed()
@@ -550,10 +694,13 @@ def _diff(on, reg, scale, ion=False):
     return jumps, obs
 
 
-def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_kw=None, cache_dir=None):
-    """``AnchorKernels`` of the pahchem molecule ``mol`` (e.g. one of ``hydrogen_tables.library()``) on the groups
-    [L0, L1] (default ``standard_groups``), with the in-group slopes ``alphas``, the collision columns on ``lt`` for
-    n_e, n(H I) and ``ions`` (default ``group_tables.ION_NAMES``), and ``kernel_params(params_kw)``."""
+def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_kw=None, cache_dir=None,
+                 mp_g0=G0_MP_NODES, include_cr=None):
+    """``AnchorKernels`` (FORMAT_VERSION = 3) of the pahchem molecule ``mol`` on groups [L0, L1] (default
+    ``standard_groups``), with in-group slopes ``alphas``, collision columns on ``lt``, multiphoton ``kappa_mp(G0)``
+    tables on ``mp_g0`` (set ``mp_g0=None`` to skip), and exact 2-basis Padovani+18 L/H cosmic-ray columns
+    (``include_cr=None`` follows ``kernel_params(params_kw).cosmic_rays``)."""
+    from pycalima.pahchem import cosmic_rays
     from pycalima.pahchem import group_tables as GT
     from pycalima.pahchem import population as P
 
@@ -561,11 +708,16 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
         L0, L1 = standard_groups()
     L0, L1 = np.asarray(L0, float), np.asarray(L1, float)
     alphas, lt = np.asarray(alphas, float), np.asarray(lt, float)
+    mp_nodes = None if mp_g0 is None else np.asarray(mp_g0, float)
+    if mp_nodes is not None and (mp_nodes.ndim != 1 or mp_nodes.size < 2 or not np.all(np.diff(mp_nodes) > 0.0)
+                                 or not np.isclose(mp_nodes[0], G0_LIN)):
+        raise ValueError(f"mp_g0 must be strictly increasing starting at G0_LIN={G0_LIN}")
     ions = tuple(GT.ION_NAMES if ions is None else ions)
     valid, why = group_validity(L0, L1)
     if not valid.any():
         raise ValueError("no group with kernels: every group is below 1 eV or reaches the C K edge")
     pop = population(mol, params_kw, cache_dir)
+    include_cr = bool(pop.p.cosmic_rays) if include_cr is None else bool(include_cr)
     own = pop.library[0]
     G, A = L0.size, alphas.size
     e_mean, f_unit = np.zeros((G, A)), np.zeros((G, A))
@@ -581,12 +733,19 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
         return r
 
     photon = {}
+    photon_mp = {}
     for g in np.nonzero(valid)[0]:
         lo, hi = max(L0[g], P.E_PH_MIN_EV), L1[g]
         for a, alpha in enumerate(alphas):
             f_unit[g, a], e_mean[g, a] = band_photons(photon_environment(1.0, alpha, lo, hi))
             reg = read(photon_environment(G0_TINY, alpha, lo, hi))
             photon[(g, a)] = _diff(read(photon_environment(G0_LIN, alpha, lo, hi)), reg, G0_LIN * f_unit[g, a])
+            if mp_nodes is not None:
+                photon_mp[(g, a, 0)] = photon[(g, a)]
+                for ig in range(1, mp_nodes.size):
+                    g0_m = float(mp_nodes[ig])
+                    photon_mp[(g, a, ig)] = _diff(read(photon_environment(g0_m, alpha, lo, hi)), reg,
+                                                  g0_m * f_unit[g, a])
     # the collision columns, under the first valid group's first slope (every charge is live in any shape, and no
     # collision rate depends on it)
     g_b = int(np.nonzero(valid)[0][0])
@@ -600,8 +759,17 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
             env = (replace(env0, n_e=N_REG + 1.0) if kind == "e" else replace(env0, n_h=N_REG + 1.0) if kind == "H"
                    else replace(env0, ions=((kind, 1.0),)))
             coll[(kind, t)] = _diff(read(env), reg, 1.0, ion=kind not in ("e", "H"))
+    # Exact 2-basis Padovani+18 L/H cosmic-ray columns at ZETA_L -> (1, 0) and ZETA_H -> (0, 1)
+    cr_raw = {}
+    if include_cr:
+        env_cr0 = photon_environment(G0_TINY, a_b, lo_b, hi_b)
+        reg_cr = read(env_cr0)
+        zeta_l = cosmic_rays.shape_zeta("L", cosmic_rays.STANDARD_COLUMN) / cosmic_rays.H2_PER_H
+        zeta_h = cosmic_rays.shape_zeta("H", cosmic_rays.STANDARD_COLUMN) / cosmic_rays.H2_PER_H
+        cr_raw["L"] = _diff(read(replace(env_cr0, zeta_cr=zeta_l)), reg_cr, 1.0)
+        cr_raw["H"] = _diff(read(replace(env_cr0, zeta_cr=zeta_h)), reg_cr, 1.0)
     keys = set()
-    for jumps, _ in list(photon.values()) + list(coll.values()):
+    for jumps, _ in list(photon.values()) + list(photon_mp.values()) + list(coll.values()) + list(cr_raw.values()):
         keys |= {k for k, r in jumps.items() if np.any(r != 0.0)}
     jumps = tuple(sorted(keys))
     shape = (len(states[0]), len(states[1]))
@@ -612,6 +780,47 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
             pk[g, a, j] = jr.get(key, 0.0)
         for o, k in enumerate(OBSERVABLES):
             pw[g, a, o] = ob[k]
+    # Compact multiphoton columns: keep only jumps/observables whose kappa(G0) varies with G0 beyond MP_REL_TOL
+    mp_cols, mp_data = [], []
+    if mp_nodes is not None:
+        n_g0 = mp_nodes.size
+        for j, key in enumerate(jumps):
+            arr = np.zeros((G, A, n_g0, *shape))
+            for (g, a, ig), (jr, _) in photon_mp.items():
+                arr[g, a, ig] = jr.get(key, 0.0)
+            ref = arr[:, :, 0:1]
+            scale = np.maximum(np.max(np.abs(arr)), np.max(np.abs(ref)))
+            if scale > 0.0 and np.max(np.abs(arr - ref)) > MP_REL_TOL * scale:
+                mp_cols.append(("jump", j))
+                mp_data.append(arr)
+        for o, k in enumerate(OBSERVABLES):
+            arr = np.zeros((G, A, n_g0, *shape))
+            for (g, a, ig), (_, ob) in photon_mp.items():
+                arr[g, a, ig] = ob[k]
+            ref = arr[:, :, 0:1]
+            scale = np.maximum(np.max(np.abs(arr)), np.max(np.abs(ref)))
+            if scale > 0.0 and np.max(np.abs(arr - ref)) > MP_REL_TOL * scale:
+                mp_cols.append(("obs", o))
+                mp_data.append(arr)
+    mp_k = np.array(mp_data) if mp_data else (np.zeros((0, G, A, mp_nodes.size, *shape)) if mp_nodes is not None else None)
+    # Compact cosmic-ray L/H columns
+    cr_cols, cr_l_list, cr_h_list = [], [], []
+    if include_cr:
+        for j, key in enumerate(jumps):
+            rl = cr_raw["L"][0].get(key, np.zeros(shape))
+            rh = cr_raw["H"][0].get(key, np.zeros(shape))
+            if np.any(rl != 0.0) or np.any(rh != 0.0):
+                cr_cols.append(("jump", j))
+                cr_l_list.append(rl)
+                cr_h_list.append(rh)
+        for o, k in enumerate(OBSERVABLES):
+            rl, rh = cr_raw["L"][1][k], cr_raw["H"][1][k]
+            if np.any(rl != 0.0) or np.any(rh != 0.0):
+                cr_cols.append(("obs", o))
+                cr_l_list.append(rl)
+                cr_h_list.append(rh)
+    cr_L = np.array(cr_l_list) if cr_l_list else (np.zeros((0, *shape)) if include_cr else None)
+    cr_H = np.array(cr_h_list) if cr_h_list else (np.zeros((0, *shape)) if include_cr else None)
     cols, data = [], []
     for kind in kinds:
         for j, key in enumerate(jumps):
@@ -625,10 +834,12 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
                 cols.append((kind, "obs", o))
                 data.append(c)
     meta = {"g0_lin": G0_LIN, "g0_tiny": G0_TINY, "n_reg": N_REG, "t_photon_k": T_PHOTON_K,
-            "kernel_params": {**KERNEL_PARAMS, **(params_kw or {})}, "source": own.name}
+            "kernel_params": {**KERNEL_PARAMS, **(params_kw or {})}, "source": own.name,
+            "cr_convention": "primary_per_H_RTZ"}
     return AnchorKernels(own.name, int(own.nc), int(own.nh), dict(own.edges), tuple(states[0]), tuple(states[1]),
                          jumps, L0, L1, valid, why, alphas, e_mean, f_unit, pk, pw, lt, kinds, tuple(cols),
-                         np.array(data) if data else np.zeros((0, lt.size, *shape)), _params_dict(pop.p), meta)
+                         np.array(data) if data else np.zeros((0, lt.size, *shape)), _params_dict(pop.p), meta,
+                         OBSERVABLES, mp_nodes, tuple(mp_cols), mp_k, tuple(cr_cols), cr_L, cr_H)
 
 
 def _params_dict(p):
@@ -672,18 +883,26 @@ def prepare(mols, L0=None, L1=None, alphas=ALPHAS, params_kw=None, cache_dir=Non
 
 def _build_job(job):
     import time
+    import zipfile
 
     mol, L0, L1, params_kw, cache_dir, out = job
     path = Path(out) / f"{slug(mol.name)}.npz"
     t = time.time()
-    if not path.exists():
+    need = True
+    if path.exists():
+        try:
+            with np.load(path) as d:
+                need = json.loads(str(d["header"])).get("version") != FORMAT_VERSION
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            need = True
+    if need:
         build_anchor(mol, L0, L1, params_kw=params_kw, cache_dir=cache_dir).save(path)
     return mol.name, str(path), time.time() - t
 
 
 def build_molecules(mols, out, L0=None, L1=None, params_kw=None, cache_dir=None, workers=1):
-    """``build_anchor`` of each of ``mols`` into ``out``/<slug>.npz (files already there are kept), one molecule per
-    process, the largest first; yields (name, path, seconds)."""
+    """``build_anchor`` of each of ``mols`` into ``out``/<slug>.npz (files already at ``FORMAT_VERSION`` are kept;
+    older or truncated files are rebuilt), one molecule per process, the largest first; yields (name, path, seconds)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     jobs = sorted(((m, L0, L1, params_kw, cache_dir, out) for m in mols), key=lambda j: -j[0].nc)

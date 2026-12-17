@@ -129,8 +129,14 @@ class PAHCellModel:
         return F1 * float(G0_bg), egy1
 
     def solve(self, N, M, photons, T, n_e, n_HI=None, ions=None, G0_bg=0.0, c_red=C_CGS,
-              photon_free=False) -> PAHCellState:
-        """Solve equilibrium ``(Z, N_H)`` for every PAH bin in one cell."""
+              photon_free=False, zeta_cr: float = 0.0) -> PAHCellState:
+        """Solve equilibrium ``(Z, N_H)`` for every PAH bin in one cell.
+
+        ``zeta_cr`` [s^-1 per H] is the primary cosmic-ray ionisation rate (RAMSES-RTZ convention,
+        ``zeta(H2) = 2 * zeta_cr``). Direct cosmic-ray passages stay active when ``photon_free=True`` (dark cores);
+        CR-induced UV photons are separate and must be supplied via ``photons`` / ``G0_bg`` when desired. In
+        ``cell.precool``, ``CellInputs.zeta_cr=None`` maps to ``0.0`` for PAHs (labelled).
+        """
         mb = self.n_pah_bins
         N_pah = np.asarray(N, float)[:mb]
         M_pah = np.asarray(M, float)[:mb]
@@ -165,7 +171,7 @@ class PAHCellModel:
                                        egy_tot)
                     F_tot = F_new
             ion_list = _map_ions_for_anchor(anc, n_e, ions)
-            F_state, out = anc.solve(F_tot, float(T), float(n_e), n_h, ion_list, egy=egy_tot)
+            F_state, out = anc.solve(F_tot, float(T), float(n_e), n_h, ion_list, egy=egy_tot, zeta_cr=float(zeta_cr))
             fz = F_state.sum(axis=1)
             fz = np.maximum(fz, 0.0)
             s_fz = float(fz.sum())
