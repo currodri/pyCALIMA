@@ -1,0 +1,159 @@
+"""Invariants of cosmic-ray and hot-gas passages (clean-up topic 7, A1): conservation of crossings and collisions
+(G-cons), the quadrature (n_t), the L/H blend of the standard spectrum (G-blend), energy conservation per thermal
+collision and the vanishing of the hot rates as T -> 0 (G-thermal), and the frozen destruction keys with cosmic rays and
+hot gas on (G-keys); on C24H12 and C54H18.
+
+Ported from the topic's code-scan checks (results/pahchem/cleanup_2026-12/07-energetic-particles/code, c05, c05d, c06,
+c10).
+"""
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from pycalima.pahchem import cosmic_rays as cr
+from pycalima.pahchem import impact as im
+from pycalima.pahchem import photo
+from pycalima.pahchem import population as P
+from pycalima.pahchem.baseline import Environment, Params
+
+KB_EV = 8.617333262e-5
+_CACHE = {}
+
+
+def _ladder(ip0, n=6, step=3.0):
+    """[(IP, IP2, yield)] of a ladder rising by ``step`` per charge (Jochims+96 yields)."""
+    return [(ip0 + step * k, ip0 + step * (k + 1), lambda E, i=ip0 + step * k: photo.yield_jochims1996(E, i))
+            for k in range(n)]
+
+
+def _none_collision(nc, sigma):
+    th = (np.arange(24) + 0.5) * (0.5 * np.pi / 24)
+    r, d = im.disc_radius_cm(nc), im.DISC_THICKNESS_CM
+    sg = np.pi * r * r * np.cos(th) + 2 * r * d * np.sin(th)
+    return float((4 * np.pi * sg * np.sin(th) * (0.5 * np.pi / 24) * np.exp(-sigma / sg)).sum())
+
+
+def _mol(name):
+    if name not in _CACHE:
+        import v400_records
+
+        by = {m.name: m for m in P.library_v400(v400_records.records())}
+        _CACHE[name] = P.Population([by[name]], {"all": (1.0, 1e4)}, params=Params()).library[0]
+    return _CACHE[name]
+
+
+# -- G-cons ----------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("nc,nh,ip", [(24, 12, 7.2), (54, 18, 6.14)])
+@pytest.mark.parametrize("proj,tu", [(im.PROTON, 1e7), (im.nucleus("Fe-Ni", 26, 56.0), 3e8), (im.ELECTRON, 1e5)])
+def test_chain_passages_conserve_crossings_and_collisions(nc, nh, ip, proj, tu):
+    """G-cons: with the charge ladder (``passage_outcomes``' chain) every crossing ends in the grid, beyond it, or without
+    a collision (to 1e-12), and the collisions are the first state's 4 pi sigma_tot."""
+    w = im.w_grid()
+    t = tu * (1.0 if proj.is_electron else proj.nucleons)
+    lad = _ladder(ip)
+    chain = [(im.collisions(proj, t, im.oscillator_strength(nc, nh, k, w, "octopus_library"), w,
+                            correction=im.low_speed_correction(proj, t), ip_ev=a), a, b, f)
+             for k, (a, b, f) in enumerate(lad)]
+    ps = im.passage_outcomes(chain[0][0], nc, *lad[0], chain=chain, e_max=320.0, dz_max=15)
+    none = _none_collision(nc, chain[0][0].total)
+    assert ps.P.sum() * ps.de + ps.beyond + none == pytest.approx(ps.passages, rel=1e-12)
+    assert ps.collisions == pytest.approx(4 * np.pi * chain[0][0].total, rel=1e-12)
+    assert np.all(ps.P >= 0.0)
+
+
+def test_passage_spectrum_converges_in_n_t():
+    """The CR quadrature: ``passage_spectrum`` at n_t = 48 against 96 energies per projectile (L protons and primary
+    electrons through the standard column, C24H12): ionisations and heat agree to 1e-4."""
+    nc, nh, ip = 24, 12, 7.2
+    lad = _ladder(ip)
+    sp = cr.projectile_spectra("L", cr.STANDARD_COLUMN, heavy=False)
+    out = {}
+    for n_t in (48, 96):
+        ps = im.passage_spectrum(nc, nh, 0, lad[0][0], lad[0][1], sp, lad[0][2], n_t=n_t, de=1.0, e_max=320.0, dz_max=15, ladder=lad,
+                                 uv_model="octopus_library")
+        P_ = sum(v.P for v in ps.values()) * 1.0
+        out[n_t] = (P_[1:].sum(), (P_.sum(axis=0) * ps["H"].e).sum())
+    for a, b in zip(out[48], out[96]):
+        assert a / b == pytest.approx(1.0, abs=1e-4)
+
+
+# -- G-blend ---------------------------------------------------------------------------------------------------------
+def test_blend_is_continuous_at_the_end_members():
+    """G-blend: the weights (a_L, a_H) are continuous where the blend meets the scaled end members (zeta(L)/2, zeta(H)/2
+    per H), to 1e-9, and the blended spectrum reproduces the requested zeta to 1e-12."""
+    zl, zh = (cr.shape_zeta(s, cr.STANDARD_COLUMN) / cr.H2_PER_H for s in ("L", "H"))
+    for z0 in (zl, zh):
+        lo, hi = np.array(cr.blend_weights(z0 * (1 - 1e-12))), np.array(cr.blend_weights(z0 * (1 + 1e-12)))
+        np.testing.assert_allclose(lo, hi, rtol=0.0, atol=1e-9)
+    for zeta in (0.5 * zl, zl, np.sqrt(zl * zh), zh, 3.0 * zh):
+        assert cr.primary_ionisation_rate(cr.standard_spectra(zeta)) / (cr.H2_PER_H * zeta) == pytest.approx(1.0, abs=1e-12)
+
+
+# -- G-thermal -------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("z", [-1, 0, 2])
+@pytest.mark.parametrize("t_inf", [5.0, 20.0, 150.0])
+def test_a_thermal_electron_collision_leaves_at_most_its_impact_energy(z, t_inf):
+    """G-thermal (v): one collision of an electron arriving with T at infinity on charge z leaves E* <= T - U (its energy
+    at the surface, ``coulomb_focus``), to one bin: a distant loss is below T and a close one below T/2."""
+    nc, nh, ip = 24, 12, 7.2 + 3.0 * z
+    _, t_hit = im.coulomb_focus(im.ELECTRON, z, nc, np.array([t_inf]))
+    t_hit = float(t_hit[0])
+    assert t_hit > 0.0
+    w = im.w_grid()
+    c = im.collisions(im.ELECTRON, t_hit, im.oscillator_strength(nc, nh, z, w, "octopus_library"), w, ip_ev=ip)
+    de = 0.25
+    dep = im.deposition(c, ip, ip + 3.0, lambda E: photo.yield_jochims1996(E, ip), e_max=2.0 * t_hit + 10.0, de=de)
+    for dz, r in dep.rates.items():
+        assert dep.overflow[dz] == 0.0
+        assert not np.any((r > 0.0) & (dep.e > t_hit + de)), dz
+
+
+def test_hot_electron_rates_vanish_as_t_goes_to_zero():
+    """G-thermal (vi): the thermal electrons' charge steps, deposits, passages beyond and heat at 100 K are below 1e-30
+    of those at 1e5 K (C24H12, z 0 and +1)."""
+    mol, p = _mol("C24H12 (18)"), Params(hot_gas=True)
+    for z in (0, 1):
+        k_hot, b_hot, h_hot = P.hot_passages(mol, z, p, 1e5)
+        k_cold, b_cold, h_cold = P.hot_passages(mol, z, p, 100.0)
+        assert k_cold.sum() <= 1e-30 * k_hot.sum() and h_cold <= 1e-30 * h_hot
+        assert b_cold <= 1e-30 * max(b_hot, 1e-300) or b_cold == 0.0
+
+
+def test_hot_ion_knock_outs_and_beyond_vanish_as_t_goes_to_zero():
+    """G-thermal (vi), ions: the knock-outs and the passages beyond at 100 K are below 1e-30 of those at 1e5 K; the
+    friction heat falls with T (it is not exponentially cut)."""
+    for el in ("H", "He"):
+        ps_h, ko_h = im.thermal_ion_passages(54, el, 1e5, nh=18)
+        ps_c, ko_c = im.thermal_ion_passages(54, el, 100.0, nh=18)
+        for x in ko_h:
+            assert ko_c[x] <= 1e-30 * ko_h[x]
+        assert ps_c.beyond <= 1e-30 * max(ps_h.beyond, 1e-300) or ps_c.beyond == 0.0
+        assert (ps_c.P[0] * ps_c.e).sum() < (ps_h.P[0] * ps_h.e).sum()
+
+
+# -- G-keys ----------------------------------------------------------------------------------------------------------
+@pytest.mark.slow
+def test_destruction_keys_frozen_with_cosmic_rays_and_hot_gas():
+    """G-keys: with cosmic rays and hot gas on, ``destruction_rates`` keeps the frozen keys (``gsd.pah_kernels`` raises on
+    any other) and the bare skeleton's channels; the passages' leaves are non-negative and the books close."""
+    import v400_records
+
+    from pycalima.gsd import pah_kernels
+
+    by = {m.name: m for m in P.library_v400(v400_records.records())}
+    pop = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)}, params=Params(cosmic_rays=True, hot_gas=True))
+    env = Environment("warm", 1.0, 0.1, 0.1, 3e4, None, ions=(("H+", 0.1),), zeta_cr=1e-16)
+    d = pop.destruction_rates(env)
+    frozen = {"C2H2", "explosions", "Cp", "Cp_atoms", "cr_beyond", "hot_beyond", "knockout", "events", "carbon"}
+    channels = {name for name, *_ in P.bare_channels(pop.library[0], pop.p)}
+    assert set(d) <= frozen | channels and frozen <= set(d)
+    for k, v in d.items():
+        assert np.all(np.asarray(v) >= 0.0), k
+    assert d["cr_beyond"][0] > 0.0 and d["hot_beyond"][0] >= 0.0
+    jt = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)},
+                      params=replace(pop.p, hydrogen_chain="joint", superh_levels=0))
+    assert set(jt.destruction_rates(env)) == set(d)
+    for W, mol in zip(jt.joint_state_observables(env), jt.library):
+        assert set(W) - frozen - channels <= {"h2", "heating", "cooling", "absorbed", "Hp"}
+        pah_kernels.carbon_split(W, float(mol.nc), {name: n for name, n, *_ in P.bare_channels(mol, jt.p)})
