@@ -802,9 +802,11 @@ def _balance_temperature(lt, lg, power, heating):
 #: (DustEM's THEMIS files, Jones 2012's n, k) are fixed by the data registry, not hashed here.
 OPTICS_MODULES = ("pycalima.gsd.optics", "pycalima.gsd.carbon", "pycalima.gsd.hydrogen", "pycalima.gsd.closures",
                   "pycalima.gsd.pl2m", "pycalima.models.dust_radiation.themis_optics",
-                  "pycalima.models.dust_radiation.jones2012_optics", "pycalima.models.tools.mie_theory",
+                  "pycalima.models.dust_radiation.jones2012_optics", "pycalima.models.dust_radiation.material_optics",
+                  "pycalima.models.tools.henke_extension", "pycalima.models.tools.mie_theory",
                   "pycalima.models.tools.radiation_fields", "pycalima.models.dust_charge.rt_group_charging")
-OPTICS_DATA = (("optical_props", "draine_lee_1984"),)
+OPTICS_DATA = (("optical_props", "draine_lee_1984"), ("optical_props", "stx3141_supp"),
+               ("external_data", "henke"), ("external_data", "material_optics.toml"))
 
 
 def optics_physics_hash():
@@ -823,9 +825,13 @@ def optics_physics_hash():
             h.update(Path(importlib.import_module(name).__file__).read_bytes())
         for parts in OPTICS_DATA:
             root = _paths.get_data_root().joinpath(*parts)
-            for f in sorted(q for q in root.rglob("*") if q.is_file()):
-                h.update(str(f.relative_to(root)).encode())
-                h.update(f.read_bytes())
+            if root.is_file():
+                h.update(root.name.encode())
+                h.update(root.read_bytes())
+            else:
+                for f in sorted(q for q in root.rglob("*") if q.is_file()):
+                    h.update(str(f.relative_to(root)).encode())
+                    h.update(f.read_bytes())
         _OPTICS_HASH = h.hexdigest()[:10]
     return _OPTICS_HASH
 
@@ -857,19 +863,320 @@ def _disk_cached(tag, key, build, cache=True):
 
 
 _MIE = {}
+_HENKE = None
+_NK_CACHE = {}
+#: Henke f1/f2 atomic tables carry a -0.9999 sentinel below 29.3 eV; only query Henke at E >= 30 eV.
+_HENKE_MIN_EV = 30.0
+_HENKE_GUARD_EV = 29.3
+_HENKE_MAX_UM = HC_EV_UM / _HENKE_MIN_EV
+#: Short-wavelength end of the bundled SiO2_amorph.dat oxide table [um].
+_OXIDE_MIN_UM = 0.0477
+#: Upper wavelength of the cosine log-blend between sol-gel Mg-silicate tables and the MgO+SiO2 oxide FUV mix [um].
+_OXIDE_BLEND_LO_UM = 0.15
+#: Stoichiometric oxide volume fractions f_MgO = V_MgO / (V_MgO + V_SiO2) from molar volumes
+#: (MgO: 40.304/3.58 = 11.258 cm^3/mol; amorphous SiO2: 60.084/2.20 = 27.311 cm^3/mol).
+_OXIDE_F_MGO = {"forsterite": 2.0 * 11.258 / (2.0 * 11.258 + 27.311),
+                "enstatite": 11.258 / (11.258 + 27.311)}
+#: Bundled stx3141_supp species handled via ``material_nk`` + ``nk_per_gram``.
+_STX_MATERIALS = ("iron", "forsterite", "enstatite", "mg_silicate", "iron_oxide")
+
+
+def _load_nk_cached(key):
+    if key not in _NK_CACHE:
+        from pycalima.models.dust_radiation import material_optics as mo
+
+        _NK_CACHE[key] = mo.load_nk(key)
+    return _NK_CACHE[key]
+
+
+def _get_henke():
+    global _HENKE
+    if _HENKE is None:
+        from pycalima.models.tools.henke_extension import HenkeExtension
+
+        _HENKE = HenkeExtension()
+    return _HENKE
+
+
+def _eps_to_nk(eps):
+    """Branch-safe complex refractive index m = n - i k (n >= 0, k >= 0) from eps = m^2."""
+    m = np.sqrt(np.asarray(eps, dtype=complex))
+    return np.abs(m.real) - 1j * np.abs(m.imag)
+
+
+def bruggeman_eps(eps1, eps2, f1):
+    """Bruggeman symmetric effective-medium dielectric function for spherical inclusions (m = n - i k convention).
+
+    Solves ``f1 (eps1 - eps)/(eps1 + 2 eps) + (1 - f1) (eps2 - eps)/(eps2 + 2 eps) = 0`` and selects the physical
+    passive-medium root (``Im(eps) <= 0`` under ``m = n - i k``).
+    """
+    e1 = np.asarray(eps1, dtype=complex)
+    e2 = np.asarray(eps2, dtype=complex)
+    f1 = float(f1)
+    if not (0.0 <= f1 <= 1.0):
+        raise ValueError(f"f1 must be in [0, 1], got {f1}")
+    if f1 == 0.0:
+        return e2.copy()
+    if f1 == 1.0:
+        return e1.copy()
+    f2 = 1.0 - f1
+    B = (3.0 * f1 - 1.0) * e1 + (3.0 * f2 - 1.0) * e2
+    disc = np.sqrt(B * B + 8.0 * e1 * e2)
+    r1 = 0.25 * (B + disc)
+    r2 = 0.25 * (B - disc)
+    # Physical root has Im(eps) <= 0; scale tolerance by |eps| so metal-like |eps| >> 1 isn't flipped by rounding.
+    tol = 1e-13 * np.maximum(np.maximum(np.abs(e1), np.abs(e2)), 1.0)
+    pick1 = (r1.imag < -tol) | ((np.abs(r1.imag) <= tol) & (r1.real >= r2.real))
+    both_neg = (r1.imag < -tol) & (r2.imag < -tol)
+    if np.any(both_neg):
+        avg = f1 * e1 + f2 * e2
+        pick1 = np.where(both_neg, np.abs(r1 - avg) <= np.abs(r2 - avg), pick1)
+    return np.where(pick1, r1, r2)
+
+
+def maxwell_garnett_eps(eps_host, eps_incl, f_incl):
+    """Maxwell-Garnett effective dielectric function for spherical inclusions of volume fraction ``f_incl`` in a host.
+
+    Valid for isolated inclusions well below percolation (e.g. GEMS metallic Fe0 nanoinclusions, ``f_incl <= 0.15``).
+    """
+    eh = np.asarray(eps_host, dtype=complex)
+    ei = np.asarray(eps_incl, dtype=complex)
+    f = float(f_incl)
+    if not (0.0 <= f < 1.0):
+        raise ValueError(f"f_incl must be in [0, 1), got {f}")
+    if f == 0.0:
+        return eh.copy()
+    num = ei + 2.0 * eh + 2.0 * f * (ei - eh)
+    den = ei + 2.0 * eh - f * (ei - eh)
+    return eh * (num / den)
+
+
+def _henke_nk(comp, rho, lam_um):
+    lam = np.atleast_1d(np.asarray(lam_um, dtype=float))
+    e_ev = HC_EV_UM / lam
+    if np.any(e_ev < _HENKE_GUARD_EV):
+        raise ValueError(f"Henke queried below {_HENKE_GUARD_EV} eV (min E = {e_ev.min():.2f} eV)")
+    m = np.atleast_1d(np.asarray(_get_henke().compute_refractive_index(comp, rho, lam), dtype=complex))
+    return np.abs(m.real) - 1j * np.abs(m.imag)
+
+
+def _log_blend_nk(lam, lam_lo, m_lo, lam_hi, m_hi):
+    """Log-linear interpolation of (n, k) in ln(lambda) between (lam_lo, m_lo) and (lam_hi, m_hi)."""
+    t = (np.log(lam) - np.log(lam_lo)) / (np.log(lam_hi) - np.log(lam_lo))
+    n_lo, k_lo = np.maximum(np.real(m_lo), 1e-12), np.maximum(-np.imag(m_lo), 1e-12)
+    n_hi, k_hi = np.maximum(np.real(m_hi), 1e-12), np.maximum(-np.imag(m_hi), 1e-12)
+    n = np.exp((1.0 - t) * np.log(n_lo) + t * np.log(n_hi))
+    k = np.exp((1.0 - t) * np.log(k_lo) + t * np.log(k_hi))
+    return n - 1j * k
+
+
+def _oxide_fuv_nk(material, lam_um):
+    """Bruggeman mix of bundled MgO.dat + SiO2_amorph.dat in stoichiometric oxide volume fractions."""
+    from pycalima.models.dust_radiation import material_optics as mo
+
+    m_mgo = mo.refractive_index(lam_um, *_load_nk_cached("MgO"))
+    m_sio2 = mo.refractive_index(lam_um, *_load_nk_cached("SiO2"))
+    return _eps_to_nk(bruggeman_eps(m_mgo * m_mgo, m_sio2 * m_sio2, _OXIDE_F_MGO[material]))
+
+
+def material_nk(material, lam_um):
+    """Complex refractive index ``m = n - i k`` at ``lam_um`` [um] for bundled ``stx3141_supp`` GSD materials.
+
+    Supported materials: ``'iron'``, ``'forsterite'``, ``'enstatite'``, ``'mg_silicate'``, ``'iron_oxide'``.
+    Pure-Mg silicates cosine-blend from their ``~0.196 um`` lab cutoff into the measured ``MgO + SiO2`` Bruggeman
+    oxide FUV peak over ``0.15-0.196 um``, use the pure oxide mix across ``0.0477-0.15 um``, and log-blend into Henke
+    atomic scattering factors at ``E >= 30 eV`` (``<= 0.0413 um``). ``'iron_oxide'`` log-interpolates across its
+    ``0.0413-0.20 um`` FUV/EUV gap between Henke (30 eV) and ``FeO.dat`` (labelled). Metallic ``'iron'`` uses
+    ``Fe.dat`` directly across its full ``0.000124-285.7 um`` measured range without bridging.
+    """
+    from pycalima.models.dust_radiation import material_optics as mo
+
+    lam = np.atleast_1d(np.asarray(lam_um, dtype=float))
+    if material == "iron":
+        return mo.refractive_index(lam, *_load_nk_cached("Fe"))
+    if material == "mg_silicate":
+        m_en = material_nk("enstatite", lam)
+        m_fo = material_nk("forsterite", lam)
+        return _eps_to_nk(bruggeman_eps(m_en * m_en, m_fo * m_fo, 0.74))
+    if material == "iron_oxide":
+        ltab, ntab, ktab = _load_nk_cached("FeO")
+        lam_min = float(ltab[0])
+        m = mo.refractive_index(lam, ltab, ntab, ktab)
+        comp, rho = {"Fe": 1, "O": 1}, 5.74
+        henke_mask = lam <= _HENKE_MAX_UM
+        if np.any(henke_mask):
+            m[henke_mask] = _henke_nk(comp, rho, lam[henke_mask])
+        gap = (lam > _HENKE_MAX_UM) & (lam < lam_min)
+        if np.any(gap):
+            m_lo = _henke_nk(comp, rho, np.array([_HENKE_MAX_UM]))[0]
+            m_hi = complex(ntab[0], -ktab[0])
+            m[gap] = _log_blend_nk(lam[gap], _HENKE_MAX_UM, m_lo, lam_min, m_hi)
+        return m
+    if material in ("forsterite", "enstatite"):
+        key = "Mg2SiO4" if material == "forsterite" else "MgSiO3"
+        comp = {"Mg": 2, "Si": 1, "O": 4} if material == "forsterite" else {"Mg": 1, "Si": 1, "O": 3}
+        rho = 3.27 if material == "forsterite" else 3.19
+        ltab, ntab, ktab = _load_nk_cached(key)
+        lam_min = float(ltab[0])
+        m = mo.refractive_index(lam, ltab, ntab, ktab)
+        henke_mask = lam <= _HENKE_MAX_UM
+        if np.any(henke_mask):
+            m[henke_mask] = _henke_nk(comp, rho, lam[henke_mask])
+        ox_to_henke = (lam > _HENKE_MAX_UM) & (lam < _OXIDE_MIN_UM)
+        if np.any(ox_to_henke):
+            m_lo = _henke_nk(comp, rho, np.array([_HENKE_MAX_UM]))[0]
+            m_hi = _oxide_fuv_nk(material, np.array([_OXIDE_MIN_UM]))[0]
+            m[ox_to_henke] = _log_blend_nk(lam[ox_to_henke], _HENKE_MAX_UM, m_lo, _OXIDE_MIN_UM, m_hi)
+        ox_pure = (lam >= _OXIDE_MIN_UM) & (lam < _OXIDE_BLEND_LO_UM)
+        if np.any(ox_pure):
+            m[ox_pure] = _oxide_fuv_nk(material, lam[ox_pure])
+        blend = (lam >= _OXIDE_BLEND_LO_UM) & (lam < lam_min)
+        if np.any(blend):
+            m_ox = _oxide_fuv_nk(material, lam[blend])
+            m_lab = complex(ntab[0], -ktab[0])
+            t = (np.log(lam_min) - np.log(lam[blend])) / (np.log(lam_min) - np.log(_OXIDE_BLEND_LO_UM))
+            w = 0.5 * (1.0 - np.cos(np.pi * t))
+            n_b = np.exp((1.0 - w) * np.log(max(m_lab.real, 1e-12))
+                         + w * np.log(np.maximum(m_ox.real, 1e-12)))
+            k_b = np.exp((1.0 - w) * np.log(max(-m_lab.imag, 1e-12))
+                         + w * np.log(np.maximum(-m_ox.imag, 1e-12)))
+            m[blend] = n_b - 1j * k_b
+        return m
+    raise ValueError(f"no bundled stx3141_supp nk model for {material!r}; known: {list(_STX_MATERIALS)}")
+
+
+def gems_nk(lam_um, f_vol_fe=0.10, host="enstatite"):
+    """Maxwell-Garnett complex refractive index ``m = n - i k`` for GEMS silicate with metallic Fe0 inclusions.
+
+    ``f_vol_fe`` is the Fe0 volume fraction (typical GEMS ``<= 0.15``) inside a ``host`` silicate matrix
+    (``'enstatite'``, ``'forsterite'``, or ``'mg_silicate'``). Uses bulk Palik ``Fe.dat`` for the inclusions (which
+    somewhat overstates far-IR absorption relative to nm-scale damped Fe inclusions; labelled).
+    """
+    m_h = material_nk(host, lam_um)
+    if float(f_vol_fe) == 0.0:
+        return m_h
+    m_i = material_nk("iron", lam_um)
+    return _eps_to_nk(maxwell_garnett_eps(m_h * m_h, m_i * m_i, f_vol_fe))
+
+
+def _q_from_nk(a_cm, lam_um, m):
+    """Single-grain (Q_abs, Q_sca, Q_rp) of shape (n_a, n_lam, 3) from ``m = n - i k`` on ``lam_um``.
+
+    Uses Bohren & Huffman Eq. 5.8 O(x^4) ``material_optics.qabs_small`` (including magnetic-dipole absorption for
+    metals and avoiding ``Q_ext - Q_sca`` cancellation for transparent dielectrics) where ``|m| x < SMALL_MX``, and
+    ``miepython.efficiencies`` elsewhere. For effective-medium GEMS, the magnetic-dipole term is evaluated on the
+    uniform effective sphere rather than on individual sub-nm Fe inclusions (labelled).
+    """
+    import miepython
+
+    from pycalima.models.dust_radiation.material_optics import SMALL_MX, qabs_small
+
+    a_cm = np.atleast_1d(np.asarray(a_cm, dtype=float))
+    lam = np.atleast_1d(np.asarray(lam_um, dtype=float))
+    m = np.atleast_1d(np.asarray(m, dtype=complex))
+    out = np.empty((a_cm.size, lam.size, 3), dtype=float)
+    abs_m = np.abs(m)
+    m2 = m * m
+    r_ray = (m2 - 1.0) / (m2 + 2.0)
+    r_ray_abs2 = np.abs(r_ray) ** 2
+    for i, a in enumerate(a_cm):
+        x = 2.0 * np.pi * a * 1e4 / lam
+        small = abs_m * x < SMALL_MX
+        if np.any(small):
+            qa = np.maximum(qabs_small(m[small], x[small]), 0.0)
+            qs = (8.0 / 3.0) * (x[small] ** 4) * r_ray_abs2[small]
+            out[i, small, 0] = qa
+            out[i, small, 1] = qs
+            out[i, small, 2] = qa + qs
+        if np.any(~small):
+            qext, qsca, _, g = miepython.efficiencies(m[~small], 2.0 * a * 1e4, lam[~small])
+            qa = np.maximum(qext - qsca, 0.0)
+            qs = np.maximum(qsca, 0.0)
+            out[i, ~small, 0] = qa
+            out[i, ~small, 1] = qs
+            out[i, ~small, 2] = qa + (1.0 - g) * qs
+    return out
+
+
+def nk_per_gram(nk_fn, rho):
+    """Return ``per_gram(a_cm, lam_um) -> [n_a, n_lam, 3]`` (C_abs, C_sca, C_rp [cm^2 g^-1]) from ``nk_fn(lam_um)``."""
+    rho = float(rho)
+
+    def per_gram(a_cm, lam_um):
+        a_arr = np.atleast_1d(np.asarray(a_cm, dtype=float))
+        lam_arr = np.atleast_1d(np.asarray(lam_um, dtype=float))
+        Q = _q_from_nk(a_arr, lam_arr, nk_fn(lam_arr))
+        return Q * (3.0 / (4.0 * rho * a_arr))[:, None, None]
+
+    return per_gram
+
+
+def gems_per_gram(f_vol_fe=0.10, host="enstatite", rho=None):
+    """Per-gram ``(C_abs, C_sca, C_rp)`` callable for GEMS silicate with Fe0 volume fraction ``f_vol_fe``."""
+    if rho is None:
+        from .materials import get_material
+
+        rho_h = get_material(host).rho
+        rho = (1.0 - float(f_vol_fe)) * rho_h + float(f_vol_fe) * 7.87
+    return nk_per_gram(lambda lam: gems_nk(lam, f_vol_fe=f_vol_fe, host=host), rho)
+
+
+def qabs_callable(material, f_vol_fe=0.0):
+    """Return ``Q_abs(a_cm, E_ev)`` callable compatible with ``spikes.SpikeYieldTable`` and ``ice``."""
+    from .materials import resolve_material_name
+
+    mat = resolve_material_name(material)
+    if float(f_vol_fe) > 0.0:
+        if mat not in ("enstatite", "forsterite", "mg_silicate"):
+            raise ValueError(f"GEMS f_vol_fe > 0 requires a Mg-silicate host, got {material!r}")
+        nk_fn = lambda lam: gems_nk(lam, f_vol_fe=f_vol_fe, host=mat)
+    elif mat in _STX_MATERIALS:
+        nk_fn = lambda lam: material_nk(mat, lam)
+    elif mat not in ("graphite", "silicate"):
+        raise ValueError(f"no Q_abs model for {material!r}")
+    def _eval_broadcast(eval_2d, a_cm, E_ev):
+        a_in = np.asarray(a_cm, dtype=float)
+        e_in = np.asarray(E_ev, dtype=float)
+        if a_in.ndim == 0 and e_in.ndim == 0:
+            return float(eval_2d(np.array([float(a_in)]), np.array([HC_EV_UM / float(e_in)]))[0, 0])
+        if a_in.ndim == 2 and e_in.ndim == 2 and a_in.shape[1] == 1 and e_in.shape[0] == 1:
+            return eval_2d(a_in[:, 0], HC_EV_UM / e_in[0, :])
+        if a_in.ndim == 0 and e_in.ndim == 1:
+            return eval_2d(np.array([float(a_in)]), HC_EV_UM / e_in)[0]
+        if a_in.ndim == 1 and e_in.ndim == 0:
+            return eval_2d(a_in, np.array([HC_EV_UM / float(e_in)]))[:, 0]
+        a_b, e_b = np.broadcast_arrays(a_in, e_in)
+        lam_u, inv_l = np.unique(HC_EV_UM / e_b.ravel(), return_inverse=True)
+        a_u, inv_a = np.unique(a_b.ravel(), return_inverse=True)
+        q_grid = eval_2d(a_u, lam_u)
+        return q_grid[inv_a, inv_l].reshape(a_b.shape)
+
+    if mat in ("graphite", "silicate") and float(f_vol_fe) == 0.0:
+        f = mie_per_gram(mat, 1.0)
+        return lambda a_cm, E_ev: _eval_broadcast(
+            lambda a1, l1: f(a1, l1)[..., 0] * (4.0 / 3.0 * a1)[:, None], a_cm, E_ev)
+
+    return lambda a_cm, E_ev: _eval_broadcast(
+        lambda a1, l1: _q_from_nk(a1, l1, nk_fn(l1))[..., 0], a_cm, E_ev)
 
 
 def mie_per_gram(material, rho):
     """per_gram(a_cm, lam_um) -> [n_a, n_lam, 3]: the single-grain C_abs, C_sca, C_rp per gram [cm^2 g^-1] of
-    'graphite' or 'silicate' at density rho [g cm^-3], with the optical constants and Mie of RAMSES's per-bin tables
-    (Draine graphite in the 1/3-2/3 approximation, suvSil; X-rays extended)."""
+    a GSD material at density rho [g cm^-3].
+
+    ``'graphite'`` and ``'silicate'`` use the legacy Draine 2003 (1/3-2/3) and suvSil ``MieTheory`` path (X-rays
+    extended) for backwards compatibility with existing RAMSES tables. ``'iron'``, ``'forsterite'``, ``'enstatite'``,
+    ``'mg_silicate'``, and ``'iron_oxide'`` use the bundled ``stx3141_supp`` optical constants with ``nk_per_gram``.
+    """
     from pathlib import Path
 
     from pycalima._paths import get_optical_props_path
     from pycalima.models.tools.mie_theory import MieTheory
 
+    if material in _STX_MATERIALS:
+        return nk_per_gram(lambda lam: material_nk(material, lam), rho)
     if material not in ("graphite", "silicate"):
-        raise ValueError(f"no RAMSES optics for {material!r}: 'graphite' or 'silicate'")
+        raise ValueError(f"no Mie optics for {material!r}; known: {sorted(('graphite', 'silicate', *_STX_MATERIALS))}")
     if "mie" not in _MIE:
         import contextlib
         import io
@@ -901,13 +1208,17 @@ def mie_per_gram(material, rho):
 CELL_OPTICS = {"themis_ac": "THEMIS CM20 (themis_optics, Henke below 40 nm); covalent bins Jones (2012) a-C(:H) at E_g",
                "silicate": "astrosilicate (Draine & Lee 1984 suvSil, Mie; extrapolated below 1e-3 um, labelled)",
                "graphite": "graphite (Draine 2003, 1/3-2/3, Mie; X-rays extended): RAMSES's per-bin tables' optics "
-                           "(``mie_per_gram``)"}
+                           "(``mie_per_gram``)",
+               "iron": "metallic Fe (Lynch & Hunter 1991 in Palik, stx3141_supp; B&H O(x^4) magnetic-dipole IR + Mie)",
+               "forsterite": "amorphous Mg2SiO4 (Jaeger+2003 sol-gel, stx3141_supp; MgO+SiO2 FUV & Henke EUV/X-ray)",
+               "enstatite": "amorphous MgSiO3 (Jaeger+2003 sol-gel, stx3141_supp; MgO+SiO2 FUV & Henke EUV/X-ray)",
+               "mg_silicate": "74% enstatite + 26% forsterite Bruggeman mix (stx3141_supp; MgO+SiO2 FUV & Henke)",
+               "iron_oxide": "wustite FeO (Henning+1995, stx3141_supp; 0.041-0.20 um FUV log-bridge to Henke, labelled)"}
 CELL_OPTICS_VERSION = 1
 
 
 def material_optics(material, grid, groups, gap_bins=(), n_nodes=32, cache=True):
-    """The ``PseudoBinOptics`` of a GSD material on ``grid`` (``CELL_OPTICS``), cached on disk: 'themis_ac' (its
-    ``gap_bins`` with the Jones (2012) a-C(:H) optics on ``GAP_NODES``) or 'silicate'."""
+    """The ``PseudoBinOptics`` of a GSD material on ``grid`` (``CELL_OPTICS``), cached on disk."""
     if material not in CELL_OPTICS:
         raise ValueError(f"no cell optics for {material!r}; known: {sorted(CELL_OPTICS)}")
     key = (CELL_OPTICS_VERSION, material, np.round(grid.m_edges, 30).tolist(), grid.rho,
@@ -924,8 +1235,8 @@ def material_optics(material, grid, groups, gap_bins=(), n_nodes=32, cache=True)
                 per_gram_gap=lambda a, lam, e: hyd.per_gram_carbon_at_gap(grid.mass(np.asarray(a, float)), lam, e)[..., 0])
         if gap_bins:
             raise ValueError("only carbon has covalent bins")
-        if material == "graphite":
-            f = mie_per_gram("graphite", grid.rho)
+        if material == "graphite" or material in _STX_MATERIALS:
+            f = mie_per_gram(material, grid.rho)
             return PseudoBinOptics(grid, lambda a, lam: f(a, lam)[..., 0], groups, n_nodes=n_nodes)
         return PseudoBinOptics(grid, lambda a, lam: _silicate_per_gram(a, lam, grid.rho), groups, n_nodes=n_nodes)
 

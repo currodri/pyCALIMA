@@ -6,8 +6,8 @@
 #   dataset registered in data/registry.toml (fetched with calima-fetch-data).
 # optics_ref: the measurement and where the file comes from.
 #
-# The ten materials are those of Pop III supernova dust (Nozawa et al. 2003;
-# Chiaki et al. 2015); add others as needed.
+# The materials include Pop III supernova dust (Nozawa et al. 2003;
+# Chiaki et al. 2015) plus FeO; add others as needed.
 
 [materials.Si]
 optics = "dataset:optical-franta-2017-si/Franta-300K.yml"
@@ -16,6 +16,10 @@ optics_ref = "Franta et al. (2017), crystalline Si, 300 K, via refractiveindex.i
 [materials.Fe]
 optics = "bundled:Fe.dat"
 optics_ref = "Lynch & Hunter (1991), in Palik, via Kitzmann & Heng (2018)"
+
+[materials.FeO]
+optics = "bundled:FeO.dat"
+optics_ref = "Henning et al. (1995, A&AS 112, 143), wustite FeO, via Kitzmann & Heng (2018)"
 
 [materials.Mg2SiO4]
 optics = "bundled:Mg2SiO4_amorph_sol-gel.dat"
