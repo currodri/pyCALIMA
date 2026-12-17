@@ -158,8 +158,40 @@ gives the details.
   barriers are fitted to PAHs no larger than C₂₄. ({doc}`destruction`)
 - **Cosmic rays.** The secondary electrons are not included, and the
   cosmic-ray-induced UV is Heays et al. (2017)'s. ({doc}`energetic-particles`)
-- **Super-hydrogenation.** Four extra H is the cap, and it binds in shielded
-  and dense gas. ({doc}`hydrogenation`)
+- **H on intact and super-hydrogenated anions.** Nothing is measured. Demarais et al. (2012) saw associative detachment on
+  dehydrogenated anions only, and no association product. The joint chain therefore gives such anions no H uptake
+  (`anion_h_addition = "none"`); the neutral's rate ("as_neutral") or 7 % of it ("scaled") are brackets, and in shielded
+  gas they move the super-hydrogenated share of C$_{54}$H$_{18}$ from 0.03 to 0.85. Bauschlicher & Bakes (2001) calculate
+  the addition as exothermic. A gas-phase measurement of PAH$^-$ + H on an intact or hydrogen-rich anion, or its calculated
+  barrier and branching between association and detachment, would settle it. ({doc}`hydrogenation`)
+- **The loss parameters of the extra H.** The binding energy of 1.40 (anions, neutrals) and 1.55 eV (cations) is Andrews et al.'s
+  (2016) from one calculation of an H on a duo position of C$_{96}$H$_{25}$, and it is the lowest value in the literature: the
+  cation's first seven extra H bind with 1.5 to 2.7 eV (Reitsma et al. 2014; 1.95 to 3.6 eV, Cazaux et al. 2016), the neutral's
+  with 1.45 eV (first H) to about 3.25 eV (second, closed shell; Rauls & Hornekær 2008). It is held flat, and its
+  alternation with parity is not modelled. The entropy of 55.6 J K$^{-1}$ mol$^{-1}$ is Ling et al.'s (1995) odd-H value used
+  by Andrews et al. and Murga et al. (2022); Boschman et al. (2015) give 20.9, which lowers the loss rate by a factor 65. Measured
+  or calculated $(E_0, \Delta S)$ for each charge and step, and k(E) of hydrogen-rich PAH ions, would settle it. ({doc}`hydrogenation`)
+- **The addition barriers of the extra H.** Only coronene$^+$'s second and fourth extra H are measured (72 $\pm$ 6 and
+  43 $\pm$ 8 meV, Boschman et al. 2012). The neutral's are DFT on coronene (60, 0 and 30 meV for the first three, Rauls &
+  Hornekær 2008; 28, 46 and 64 meV, Boschman et al. 2015), the cation's beyond the fourth are Boschman et al.'s table shifted
+  by one H with Cazaux et al.'s (2016) three magic-number steps, and the cross sections are films' (1.1 and 0.06 Å$^2$ per site,
+  Mennella et al. 2012) against Thrower et al.'s (2012) 0.7 Å$^2$ per molecule and Foley et al.'s (2018) gas-phase 0.45 Å$^2$ or
+  more for abstraction. Eley-Rideal abstraction is applied once per molecule by Andrews et al. and per reactive site by
+  Boschman et al., and the two conclude differently on H$_2$ formation. Gas-phase barriers and cross sections of the neutral
+  and the larger cations, site by site, would settle it. ({doc}`hydrogenation`)
+- **Threshold shifts past +4 H.** The ionisation potentials and electron affinities of the super-hydrogenated states are
+  our own B3LYP $\Delta$SCF to +4, on one isomer per count of C$_{24}$, C$_{54}$ and C$_{96}$; past +4 they follow the parity pattern,
+  and nothing is computed beyond the three sizes. The one measurement is the 1-hydronaphthyl ionisation potential (Sebree et
+  al. 2010). $\Delta$SCF of the states at +5 to +8 and of other isomers and sizes would settle it. ({doc}`hydrogenation`)
+- **Observables of the super-hydrogenated states.** They are assigned the parent's emission and absorption, which holds for
+  the total power and not for the 3.3 $\mu$m band, whose aromatic CH count falls by a third for coronene at +4. The ratio of
+  the 3.4 to the 3.3 $\mu$m band is a proxy built on the CH counts, and methyl groups give the same bands (Yang et al. 2020).
+  Computed spectra of the hydrogenated states of each charge, and an observed 3.4 $\mu$m carrier that separates the two
+  origins, would settle it. ({doc}`hydrogenation`, {doc}`emission`)
+- **PAHdb records of super-hydrogenated molecules.** A record with aliphatic H takes the aromatic loss energies (4.41 and
+  3.16 eV) for its CH$_2$ H and, in the joint chain, extra H on top of its own. `Population` warns when a library contains
+  one. A mapping of these records onto the super-hydrogenated states of their parent, or loss energies for aliphatic H,
+  would settle it. ({doc}`hydrogenation`)
 - **Recurrent fluorescence** is below the storage-ring rates in every model: about 0.5 times for tetracene$^+$
   and 0.2 times for anthracene$^+$ with the Malloci et al. (2007) levels, because equilibrium-geometry oscillator
   strengths are a lower bound. No RF is measured for neutrals or anions. ({doc}`molecules-cascade`)
