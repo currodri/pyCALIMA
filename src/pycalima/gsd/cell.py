@@ -172,6 +172,7 @@ class Composition:
     collector: str = "remove"
     pah_operator: object = None
     ice_model: object = None
+    ac_processing: object = None
     _erosion: dict = field(default_factory=dict, repr=False)
     _collision_model: object = field(default=None, repr=False)
     _collision_key: tuple = field(default=None, repr=False)
@@ -1369,8 +1370,19 @@ def _prepare_exchange(c, g, N, M, inputs, pre, k, state, gopt, avail_all, use_pr
         key_override = None
         if use_pre_key and pre is not None and k < len(pre.keys) and pre.keys[k] is not None:
             key_override = pre.keys[k]
+        E_extra = None
+        allow_eff = False
+        if c.ac_processing is not None:
+            n_hi = inputs.n_H if inputs.n_HI is None else inputs.n_HI
+            G0_ac = inputs.G0_bg if inputs.G0 is None else inputs.G0
+            E_extra = c.ac_processing.make_callable(
+                a_nodes, f_bare, n_HI=float(n_hi), T_gas=float(inputs.T), photons=inputs.photons,
+                G0_bg=float(G0_ac if inputs.photons is None else inputs.G0_bg),
+                c_red=float(inputs.c_photons), dark=inputs.photon_free,
+            )
+            allow_eff = bool(getattr(c.ac_processing, "allow_effective", False))
         law = CellLaw(c.grain, gg, gopt, inputs.T, T_d, avail, stages, area, a_nodes, D=D, f_bare=f_bare,
-                      key=key_override)
+                      key=key_override, E_extra=E_extra, allow_effective_with_extra_loss=allow_eff)
         pop = Population(law.vapour, gg, Ng.copy(), Mg.copy(), T_d, nucleation=False, method=c.method, law=law)
         key = law.key
         shares = {e: law.shares(e) for e in per_gram}

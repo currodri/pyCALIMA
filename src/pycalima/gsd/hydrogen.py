@@ -64,6 +64,23 @@ def k_h(n_hi, T):
     return sigma_f(T) * np.asarray(n_hi, float) * v / 4.0
 
 
+def skin_fraction(a_cm, d_skin: float = 1.5e-7):
+    """Volume fraction of the H-active outer shell of thickness ``d_skin`` [cm] on a sphere of radius ``a_cm``.
+
+    ``f_skin(a) = 1 - max(1 - d_skin / a, 0)^3``: equals 1 for ``a <= d_skin`` (whole nano-grain processed),
+    is continuous at ``a = d_skin``, and approaches ``3 d_skin / a`` for ``a >> d_skin`` so the active carbon
+    column ``a * f_skin(a) / 3`` saturates at ``d_skin`` (Mennella+02/06; 1-2 nm H penetration depth).
+    """
+    a = np.asarray(a_cm, float)
+    d = max(float(d_skin), 0.0)
+    if d <= 0.0:
+        return np.zeros_like(a, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(a > 0.0, d / np.where(a > 0.0, a, 1.0), np.inf)
+    inner = np.maximum(1.0 - ratio, 0.0)
+    return 1.0 - inner ** 3
+
+
 def k_uv_groups(sigma_per_c, N_g, c_red, uv_weight):
     """UV loss rate per C-H bond [s^-1] from RT photon groups: Y_CH c sum_g w_g N_g sigma_g.
 
