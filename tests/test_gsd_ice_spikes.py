@@ -123,3 +123,19 @@ def test_cell_precool_ice_model_hook_and_legacy_parity():
     # Legacy is flat in size; EffectiveIceModel keeps smallest bin bare while largest ices over
     assert np.allclose(pre_leg.f_bare[0], pre_leg.f_bare[0][0])
     assert pre_ice.f_bare[0][0] > pre_ice.f_bare[0][-1] + 0.3
+
+
+def test_equilibrium_ice_exact_oxygen_budget_thin_and_thick():
+    """O-budget closure conserves n_O_gas + sum(A * N_s * n_h2o) == n_O_tot in both thin and thick regimes."""
+    a = np.array([1e-6, 1e-5])
+    A = np.array([2e-17, 2e-17])  # high dust area (n_H ~ 1e4)
+    Td = np.full(2, 15.0)
+    # Thin O-limited regime (n_O_tot < n_O_pin)
+    st_thin = ice.equilibrium_ice(a, Td, n_O=1e-3, T_gas=20.0, G0=0.0, area_bins=A, dark=True, close_o_budget=True)
+    ice_O_thin = float(np.sum(A * ice.IceParams().N_s * st_thin.n_h2o))
+    assert math.isclose(st_thin.n_O_gas + ice_O_thin, 1e-3, rel_tol=1e-12)
+    # Thick-ice regime (n_O_tot >> n_O_pin): gas pinned, excess O goes into thick mantles -> f_bare ~ 0
+    st_thick = ice.equilibrium_ice(a, Td, n_O=0.3, T_gas=10.0, G0=0.0, area_bins=A, dark=True, close_o_budget=True)
+    ice_O_thick = float(np.sum(A * ice.IceParams().N_s * st_thick.n_h2o))
+    assert math.isclose(st_thick.n_O_gas + ice_O_thick, 0.3, rel_tol=1e-12)
+    assert np.all(st_thick.f_bare < 1e-5)

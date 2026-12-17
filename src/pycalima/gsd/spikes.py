@@ -239,6 +239,7 @@ class SpikeYieldTable:
     nu_0: float = NU_H2O
     N_s: float = N_S_H2O
     rate_per_G0: np.ndarray | None = None   # molecules / s / grain per unit Mathis G0 on a_grid
+    q_abs_fn: object = None                 # optional custom Q_abs(a_cm, E_ev) stored at build time
 
     @classmethod
     def build(cls, material: str = "silicate", a_min: float | None = None, a_max: float = 3.0e-6,
@@ -268,7 +269,8 @@ class SpikeYieldTable:
         u_hab = float(np.trapezoid(u_E[hab], E_isrf[hab]))
         # Photon flux density dF/dE [photons cm^-2 s^-1 eV^-1] per unit Habing G0 (5.29e-14 erg cm^-3)
         dF_dE = C_L * u_E * (5.29e-14 / max(u_hab, 1e-300)) / (E_isrf * EV)
-        tbl = cls(tm.name, a_grid, E_grid, dN, a_cut, float(E_b_K), float(nu_0), float(N_s))
+        tbl = cls(tm.name, a_grid, E_grid, dN, a_cut, float(E_b_K), float(nu_0), float(N_s),
+                  q_abs_fn=q_abs_fn)
         dN_isrf = tbl.yield_molecules(a_grid[:, None], E_isrf[None, :])
         q_isrf = qfn(a_grid[:, None], E_isrf[None, :])
         area = math.pi * a_grid[:, None] ** 2
@@ -303,12 +305,12 @@ class SpikeYieldTable:
         out = np.zeros_like(a, dtype=float)
         if dark:
             return out
-        active = (a >= self.a_grid[0] * (1.0 - 1e-6)) & (a <= self.a_cut * 1.0001)
+        active = (a > 0.0) & (a <= self.a_cut * 1.0001)
         if not np.any(active):
             return out
         a_act = a[active]
         rate = np.zeros_like(a_act)
-        qfn = _default_qabs if q_abs_fn is None else q_abs_fn
+        qfn = (self.q_abs_fn if self.q_abs_fn is not None else _default_qabs) if q_abs_fn is None else q_abs_fn
         if photons is not None:
             N_p = np.asarray(photons.N, float)
             egy = np.asarray(photons.egy, float)

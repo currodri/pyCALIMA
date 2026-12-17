@@ -557,7 +557,10 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
         if grain_energy and parts is not None:
             t_d = _balanced_temperature(c, inputs, parts, w, a_star, heat, cool)
         t_bins = np.full(c.grid.n_bins, float(inputs.T_d)) if t_d is None else np.asarray(t_d, float)
-        f_bare = bare_fraction(c, inputs, t_bins, a_bins=a_star, area_bins=4.0 * np.pi * w * a_star ** 2)
+        area_grain = 4.0 * np.pi * w * a_star ** 2
+        if c.molecular_bins > 0:
+            area_grain[:int(c.molecular_bins)] = 0.0
+        f_bare = bare_fraction(c, inputs, t_bins, a_bins=a_star, area_bins=area_grain)
         law_key = None
         law_pre = None
         if recombination and growth is not None and growth.law != "gd89" \
@@ -669,11 +672,13 @@ def bare_fraction(c, inputs, t_d, a_bins=None, area_bins=None):
     n_O = max(float(inputs.gas.get("O", 0.0)) - float(inputs.n_CO or 0.0), 0.0)
     G0 = inputs.G0_bg if inputs.G0 is None else inputs.G0
     if c.ice_model is not None:
+        if not inputs.o_sticking:
+            raise ValueError("Composition.ice_model requires inputs.o_sticking=True (HM79 sticking)")
         a = c.grid.a_centres if a_bins is None else np.asarray(a_bins, float)
         return np.asarray(c.ice_model.bare_fraction(
             a, np.asarray(t_d, float), n_O, float(inputs.T), float(G0), area_bins=area_bins,
             photons=inputs.photons, G0_bg=float(inputs.G0_bg), c_red=float(inputs.c_photons),
-            dark=inputs.photon_free, zeta_cr=inputs.zeta_cr,
+            dark=inputs.photon_free, G0_cr=inputs.G0_cr, zeta_cr=inputs.zeta_cr,
         ), float)
     return np.asarray(bare_fraction_h09(n_O, float(inputs.T), float(G0), np.asarray(t_d, float),
                                         dark=inputs.photon_free, G0_cr=inputs.G0_cr,

@@ -53,14 +53,15 @@ class IceState:
 
 def equilibrium_ice(a_bins, T_d, n_O: float, T_gas: float, G0: float, area_bins=None,
                     photons=None, G0_bg: float = 0.0, c_red: float = C_L, dark: bool = False,
-                    zeta_cr: float | None = None, spikes: SpikeYieldTable | None = None,
-                    params: IceParams = IceParams(), close_o_budget: bool = True,
-                    q_abs_fn=None) -> IceState:
+                    G0_cr: float | None = None, zeta_cr: float | None = None,
+                    spikes: SpikeYieldTable | None = None, params: IceParams = IceParams(),
+                    close_o_budget: bool = True, q_abs_fn=None) -> IceState:
     """Per-bin equilibrium ice coverage (ICE-I2) in consistent total-area units.
 
     When ``close_o_budget=True`` and ``area_bins`` (grain surface area per cm^3, ``4 pi a^2 N``) is given,
-    pins the effective gas-phase oxygen density to ``min(n_O, sum(A_i F_des,i) / sum(A_i s_i v_O / 4))``
-    in the thick-ice regime where zeroth-order surface desorption cannot balance unclosed accretion.
+    closes the oxygen budget ``n_O_gas + sum(A_i N_s n_h2o,i) == n_O`` in closed form (exact first-order
+    solution in the sub-monolayer regime, and pinned gas O with thick-ice excess when ``n_O`` exceeds the
+    surface desorption capacity).
     """
     a = np.atleast_1d(np.asarray(a_bins, float))
     Td = np.broadcast_to(np.asarray(T_d, float), a.shape).copy()
@@ -68,14 +69,15 @@ def equilibrium_ice(a_bins, T_d, n_O: float, T_gas: float, G0: float, area_bins=
     n_O_tot = max(float(n_O), 0.0)
 
     # Effective Habing field including CR-induced UV floor
-    G0_cr = params.G0_cr_ref if zeta_cr is None else params.G0_cr_ref * (max(float(zeta_cr), 0.0) / params.zeta_cr_ref)
-    G0_eff = max(G0_cr, 0.0) if dark else max(float(G0) + G0_cr, 0.0)
+    G0_cr_base = params.G0_cr_ref if G0_cr is None else float(G0_cr)
+    G0_cr_eff = G0_cr_base if zeta_cr is None else G0_cr_base * (max(float(zeta_cr), 0.0) / params.zeta_cr_ref)
+    G0_eff = max(G0_cr_eff, 0.0) if dark else max(float(G0) + max(G0_cr_eff, 0.0), 0.0)
 
     # Total-area desorption fluxes [molecules cm^-2 s^-1]
     F_des_phot = np.full_like(a, 0.25 * G0_eff * params.F0 * params.Y_pd)
     F_des_th = params.N_s * params.nu_0 * np.exp(-np.minimum(params.E_b_K / np.maximum(Td, 1.0), 700.0))
     if spikes is not None:
-        G0_sp = 0.0 if dark else (float(G0) if photons is None and G0_bg <= 0.0 else float(G0_bg))
+        G0_sp = 0.0 if dark else (float(G0) if photons is None else float(G0_bg))
         F_des_spike = spikes.desorption_flux(a, photons=photons, G0_bg=G0_sp, c_red=c_red,
                                              dark=dark, q_abs_fn=q_abs_fn)
     else:
@@ -88,16 +90,37 @@ def equilibrium_ice(a_bins, T_d, n_O: float, T_gas: float, G0: float, area_bins=
 
     # Closed-form O budget closure (for f_bare only; does not mutate RTZ gas tracers)
     n_O_eff = n_O_tot
+    n_h2o = None
     if close_o_budget and area_bins is not None and n_O_tot > 0.0:
         A = np.broadcast_to(np.asarray(area_bins, float), a.shape)
         denom_o = float(np.sum(A * k_acc))
         if denom_o > 0.0:
             n_O_pin = float(np.sum(A * F_des)) / denom_o
-            n_O_eff = min(n_O_tot, max(n_O_pin, 0.0))
+            if np.any((F_des <= 0.0) & (A * k_acc > 0.0)):
+                n_O_lin = 0.0
+            else:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    ratio_lin = np.where(F_des > 0.0, A * k_acc / np.where(F_des > 0.0, F_des, 1.0), 0.0)
+                n_O_lin = n_O_tot / (1.0 + params.N_s * float(np.sum(ratio_lin)))
+            if n_O_lin <= n_O_pin:
+                n_O_eff = n_O_lin
+            else:
+                # Thick-ice regime: gas O pinned at n_O_pin; remaining O distributed into thick mantles
+                n_O_eff = max(n_O_pin, 0.0)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    n_base = np.where(F_des > 0.0, n_O_eff * k_acc / np.where(F_des > 0.0, F_des, 1.0), np.inf)
+                thick = (A > 0.0) & (k_acc * n_O_tot > F_des)
+                ice_thin = params.N_s * float(np.sum(np.where(thick, 0.0, A * n_base)))
+                o_thick = max(n_O_tot - n_O_eff - ice_thin, 0.0)
+                a_thick = float(np.sum(A[thick]))
+                if a_thick > 0.0 and o_thick > 0.0:
+                    n_extra = o_thick / (params.N_s * a_thick)
+                    n_h2o = np.where(thick, n_extra, n_base)
 
     F_acc = n_O_eff * k_acc
-    with np.errstate(divide="ignore", invalid="ignore"):
-        n_h2o = np.where(F_acc <= 0.0, 0.0, np.where(F_des > 0.0, F_acc / F_des, np.inf))
+    if n_h2o is None:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            n_h2o = np.where(F_acc <= 0.0, 0.0, np.where(F_des > 0.0, F_acc / F_des, np.inf))
     f_bare = np.exp(-np.minimum(params.layers_per_h2o * n_h2o, 700.0))
     return IceState(f_bare, n_h2o, n_O_eff, F_acc, F_des_phot, F_des_th, F_des_spike)
 
@@ -124,8 +147,8 @@ class TrackedIceModel:
 
     def step(self, dt: float, a_bins, area_bins, T_d, n_O_tot: float, T_gas: float, G0: float,
              photons=None, G0_bg: float = 0.0, c_red: float = C_L, dark: bool = False,
-             zeta_cr: float | None = None, spikes: SpikeYieldTable | None = None,
-             n_sub: int = 8) -> tuple[np.ndarray, float]:
+             G0_cr: float | None = None, zeta_cr: float | None = None,
+             spikes: SpikeYieldTable | None = None, n_sub: int = 8) -> tuple[np.ndarray, float]:
         """Advance ``n_h2o`` over ``dt`` [s] preserving exact O conservation; returns ``(f_bare, n_O_gas)``."""
         dt_f = float(dt)
         if dt_f <= 0.0:
@@ -136,31 +159,38 @@ class TrackedIceModel:
         Td = np.broadcast_to(np.asarray(T_d, float), a.shape)
         # Evaluate fixed desorption fluxes & accretion speed once per call
         eq = equilibrium_ice(a, Td, 1.0, T_gas, G0, area_bins=None, photons=photons, G0_bg=G0_bg,
-                             c_red=c_red, dark=dark, zeta_cr=zeta_cr, spikes=spikes,
+                             c_red=c_red, dark=dark, G0_cr=G0_cr, zeta_cr=zeta_cr, spikes=spikes,
                              params=self.params, close_o_budget=False)
         k_acc = eq.F_acc / self.params.N_s               # monolayers s^-1 per unit n_O
         r_des = (eq.F_des_phot + eq.F_des_th + eq.F_des_spike) / self.params.N_s  # monolayers s^-1 at theta=1
 
-        h = dt_f / max(int(n_sub), 1)
-        for _ in range(max(int(n_sub), 1)):
+        lam_O = float(np.sum(A * self.params.N_s * k_acc))
+        n_steps = min(max(int(n_sub), int(math.ceil(lam_O * dt_f)), 1), 256)
+        h = dt_f / n_steps
+        for _ in range(n_steps):
             n_O_gas = max(float(n_O_tot) - self.ice_oxygen(A), 0.0)
-            # Linearise surface coverage theta = min(n_h2o, 1): for n_h2o <= 1, first-order decay r_des * n_h2o
             sub_ml = self.n_h2o <= 1.0
-            # Implicit gas-depletion rate lambda_O = sum(A * N_s * k_acc)
-            lam_O = float(np.sum(A * self.params.N_s * k_acc))
-            # Effective average gas O over substep h
             n_O_bar = n_O_gas * (-math.expm1(-min(lam_O * h, 700.0)) / (lam_O * h)) if lam_O * h > 1e-8 else n_O_gas
             acc_ml = k_acc * n_O_bar
-            # Analytic update for sub-monolayer bins; zeroth-order desorption for thick mantles
             x = r_des * h
             surv = np.exp(-np.minimum(x, 700.0))
             with np.errstate(divide="ignore", invalid="ignore"):
                 fac = np.where(x > 1e-8, -np.expm1(-np.minimum(x, 700.0)) / np.where(r_des > 0.0, r_des, 1.0),
                                h * (1.0 - 0.5 * x + x * x / 6.0))
             n_sub_next = self.n_h2o * surv + acc_ml * fac
-            n_thick_next = np.maximum(self.n_h2o + (acc_ml - r_des) * h, 0.0)
+            # Thick bins: split substep exactly if a bin crosses n_h2o = 1 downward
+            net_des = r_des - acc_ml
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t1 = np.where((~sub_ml) & (net_des > 0.0), (self.n_h2o - 1.0) / np.where(net_des > 0.0, net_des, 1.0), np.inf)
+            crosses = (~sub_ml) & (t1 < h)
+            h_rem = np.where(crosses, np.maximum(h - t1, 0.0), 0.0)
+            x_rem = r_des * h_rem
+            surv_rem = np.exp(-np.minimum(x_rem, 700.0))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                fac_rem = np.where(x_rem > 1e-8, -np.expm1(-np.minimum(x_rem, 700.0)) / np.where(r_des > 0.0, r_des, 1.0),
+                                   h_rem * (1.0 - 0.5 * x_rem + x_rem * x_rem / 6.0))
+            n_thick_next = np.where(crosses, surv_rem + acc_ml * fac_rem, np.maximum(self.n_h2o + (acc_ml - r_des) * h, 0.0))
             n_next = np.where(sub_ml, n_sub_next, n_thick_next)
-            # Enforce exact O conservation cap if multi-bin accretion overshoots n_O_tot
             ice_O = float(np.sum(A * self.params.N_s * n_next))
             if ice_O > float(n_O_tot) and ice_O > 0.0:
                 n_next *= float(n_O_tot) / ice_O
@@ -205,9 +235,9 @@ class EffectiveIceModel:
 
     def bare_fraction(self, a_bins, T_d, n_O: float, T_gas: float, G0: float, area_bins=None,
                       photons=None, G0_bg: float = 0.0, c_red: float = C_L, dark: bool = False,
-                      zeta_cr: float | None = None) -> np.ndarray:
+                      G0_cr: float | None = None, zeta_cr: float | None = None) -> np.ndarray:
         """Compute per-bin ``f_bare`` in ``[0, 1]``."""
         st = equilibrium_ice(a_bins, T_d, n_O, T_gas, G0, area_bins=area_bins, photons=photons,
-                             G0_bg=G0_bg, c_red=c_red, dark=dark, zeta_cr=zeta_cr, spikes=self.spikes,
-                             params=self.params, close_o_budget=self.close_o_budget)
+                             G0_bg=G0_bg, c_red=c_red, dark=dark, G0_cr=G0_cr, zeta_cr=zeta_cr,
+                             spikes=self.spikes, params=self.params, close_o_budget=self.close_o_budget)
         return st.f_bare
