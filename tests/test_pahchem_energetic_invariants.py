@@ -201,3 +201,54 @@ def test_cache_keys_hash_every_constant_they_read(monkeypatch, module, name, val
     monkeypatch.undo()
     other = _keys(mol, replace(p, photoelectron_partition=0.55))
     assert [a != b for a, b in zip(before, other)] == [True, True, False, True]
+
+
+# -- F-1, F-2, F-3 ---------------------------------------------------------------------------------------------------
+def test_cr_grid_to_the_top_heat_node_changes_nothing(monkeypatch):
+    """G-emax (F-1): ``cr_passages`` with the E* grid to 320 eV (the top of HEAT_NODES_EV) against 512 eV: k_node, beyond
+    and heat agree to 1e-12 (relative)."""
+    mol, p = _mol("C24H12 (18)"), Params(cosmic_rays=True)
+    out = {}
+    for e_max in (320.0, 512.0):
+        monkeypatch.setattr(P, "CR_E_MAX_EV", e_max)
+        out[e_max] = P.cr_passages(mol, 0, p, "L")
+    (k3, b3, h3), (k5, b5, h5) = out[320.0], out[512.0]
+    np.testing.assert_allclose(k3, k5, rtol=1e-12, atol=1e-12 * k5.max())
+    assert b3 / b5 == pytest.approx(1.0, abs=1e-12) and h3 / h5 == pytest.approx(1.0, abs=1e-12)
+
+
+def _pop1(params, name="C24H12 (18)"):
+    import v400_records
+
+    by = {m.name: m for m in P.library_v400(v400_records.records())}
+    return P.Population([by[name]], {"all": (1.0, 1e4)}, params=params)
+
+
+def test_cosmic_rays_at_zero_zeta_are_bitwise_the_population_without_them():
+    """F-2: with ``Params.cosmic_rays`` and zeta = 0 the cell has no passages, keeps its plain shape and live set, and
+    every result is bitwise the population's without the flag; with zeta > 0 every charge is live."""
+    a, b = _pop1(Params()), _pop1(Params(cosmic_rays=True))
+    for env in (Environment("dark", 1e-3, 1.0, 1e-4, 10.0, None), Environment("diffuse", 1.7, 50.0, 8e-3, 80.0, None)):
+        assert np.array_equal(a.charge_matrix(env), b.charge_matrix(env))
+        da, db = a.destruction_rates(env), b.destruction_rates(env)
+        assert set(da) == set(db) and all(np.array_equal(da[k], db[k]) for k in da)
+        assert np.array_equal(a.photoelectric_heating(env)[0], b.photoelectric_heating(env)[0])
+        assert b._shape(env) == P.field_shape(env) and not isinstance(b._shape(env), P._PassageShape)
+    lit = replace(env, zeta_cr=1e-16)
+    assert isinstance(b._shape(lit), P._PassageShape) and np.array_equal(b._live(b._shape(lit)), b.present)
+
+
+def test_zeta_without_the_cr_uv_field_warns_once(monkeypatch):
+    """F-3: a cell with zeta > 0 and cosmic rays on, whose field holds no cr_uv part, warns once per process."""
+    import warnings
+
+    monkeypatch.setattr(P, "_CR_UV_WARNED", [])
+    pop = _pop1(Params(cosmic_rays=True))
+    env = Environment("dark", 1e-3, 1.0, 1e-4, 10.0, None, zeta_cr=1e-16)
+    monkeypatch.setattr(pop, "_cr_stack", lambda sh: {"k": 0.0, "beyond": 0.0, "power": 0.0, "k_node": {}})
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        pop._cr_rates.__wrapped__(pop, env)
+        pop._cr_rates.__wrapped__(pop, replace(env, zeta_cr=2e-16))
+    assert sum("cr_uv" in str(r.message) for r in rec) == 1
+    assert P.has_cr_uv(("sum", ((("draine",), 1.0), (("cr_uv", "heays17", 0.5, "x"), 0.1)))) and not P.has_cr_uv(("draine",))
