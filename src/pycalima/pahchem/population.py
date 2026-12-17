@@ -1784,17 +1784,23 @@ def capture_stopping(mol, z, params=Params()):
     return out
 
 
-def capture_stop_factors(mol, z, temperature_k, params, p_stop):
+def capture_stop_factors(mol, z, temperature_k, params, p_stop, p_stop0=None):
     """(rate, energy): the factors on ``capture_coefficient`` and ``capture_energy`` of charge z in hot gas
     (``Params.hot_gas``) when a captured electron must lose its energy in the molecule (Weingartner & Draine 2001,
     Sect. 3.1; ``p_stop`` = ``capture_stopping``). An arrival at E sticks with the effective low-energy sticking s
-    (``attachment_sticking`` x ``_capture_factor``) up to the energy where P_stop peaks (the argmax on CAPTURE_STOP_EV;
-    ~20-26 eV for z <= 1: below it the collisions lack the channels that capture slow electrons: vibrations, resonances),
-    and with min(s, P_stop(E)) above it, the bound of energy conservation (the user's choice, 2026-11-04). Arrivals
-    weigh E exp(-E/kT) (1 - U/E), classical focusing; for z <= 1 the factors are 1 below ~1e4 K. For z >= 2 they are
-    not: P_stop is largest at the bottom of the grid (C24H12++ 1.33 eV, z = 3 the 1 eV floor), so almost every arrival
-    lies "above the peak" (C24H12 z = 2: rate 0.904, energy_low 0.443 at 1e4 K; 1 - 8e-8 already at 1e3 K). A known
-    defect of this opt-in path, for clean-up topic 7 (UNRESOLVED; strict xfail in test_pahchem_charge_invariants.py).
+    (``attachment_sticking`` x ``_capture_factor``) up to the stopping peak, and with min(s, P_stop(E)) above it, the
+    bound of energy conservation (the user's choice, 2026-11-04). Arrivals weigh E exp(-E/kT) (1 - U/E), classical
+    focusing.
+
+    The peak (clean-up topic 7, D-1; a modelling rule, no PAH data, UNRESOLVED U54) is max(argmax of P_stop on
+    CAPTURE_STOP_EV, t0 + U): t0 the neutral's argmax (``p_stop0``, ``capture_stopping`` of z = 0, computed if None;
+    ~24 eV for C24H12: below it the collisions lack the channels that capture slow electrons, vibrations and
+    resonances) and U = -z e^2 / R the electron's potential energy at the surface, so the same impact energy sets the peak
+    at every charge. Until topic 7 the peak was the argmax alone, which for z >= 2 sits at the bottom of the grid
+    (P_stop rises towards it under the Coulomb attraction: C24H12++ 1.33 eV, z = 3 the 1 eV floor), so almost every
+    arrival lay "above the peak" (C24H12 z = 2: rate 0.904, energy_low 0.443 at 1e4 K). With the rule the factors of
+    z = 2, 3 are 1 at <= 1e4 K, as those of z <= 1; z = 0 is unchanged and z = 1 moves only where arrivals reach
+    ~20 eV (C24H12 at 1e5 K: rate 0.826 -> 0.856).
     Returns (rate, energy, energy_low): the factor on the capture rate, on the
     mean kinetic energy of the captured electrons, and on the part of it the passages do not hold, the captures at or
     below the peak (those above it lose their energy in passages that ``hot_passages`` counts already). Recombination
@@ -1807,7 +1813,8 @@ def capture_stop_factors(mol, z, temperature_k, params, p_stop):
     w = impact._trapezoid_weights(np.log(e)) * e * e * np.exp(-e / kt) * np.clip(1.0 - u / e, 0.0, None)
     if s <= 0.0 or w.sum() <= 0.0:
         return 1.0, 1.0, 1.0
-    e_peak = CAPTURE_STOP_EV[int(np.argmax(p_stop))]
+    p0 = capture_stopping(mol, 0, params) if p_stop0 is None else p_stop0
+    e_peak = max(CAPTURE_STOP_EV[int(np.argmax(p_stop))], CAPTURE_STOP_EV[int(np.argmax(p0))] + u)
     ps = np.interp(np.log(e), np.log(CAPTURE_STOP_EV), p_stop)
     low = e <= e_peak
     stick = np.where(low, s, np.minimum(s, ps))
@@ -4817,10 +4824,16 @@ class Population:
                 for z in mol.charges[1:]:
                     a[s, z - self.zmin] = capture_coefficient(mol, z, temperature_k, self.p)
                     if self.p.hot_gas:                           # a fast electron must lose its energy to stay
-                        a[s, z - self.zmin] *= capture_stop_factors(mol, z, t, self.p,
-                                                                    mol._cache[("stop", z, self.p.uv_cross_section)])[0]
+                        a[s, z - self.zmin] *= capture_stop_factors(mol, z, t, self.p, *self._stops(mol, z))[0]
             self._capture[t] = a
         return self._capture[t]
+
+    def _stops(self, mol, z):
+        """(P_stop of z, P_stop of the neutral) of ``mol`` (``capture_stopping``; ``prepare_stopping`` holds both)."""
+        uv = self.p.uv_cross_section
+        if ("stop", 0, uv) not in mol._cache:
+            mol._cache[("stop", 0, uv)] = capture_stopping(mol, 0, self.p)
+        return mol._cache[("stop", z, uv)], mol._cache[("stop", 0, uv)]
 
     def prepare_stopping(self, workers=None):
         """``capture_stopping`` of every state that captures (field- and temperature-independent), in parallel."""
@@ -5197,8 +5210,7 @@ class Population:
                 for z in mol.charges[1:]:
                     E[s, z - self.zmin] = capture_energy(mol, z, t)
                     if self.p.hot_gas:
-                        E[s, z - self.zmin] *= capture_stop_factors(mol, z, t, self.p,
-                                                                    mol._cache[("stop", z, self.p.uv_cross_section)])[2]
+                        E[s, z - self.zmin] *= capture_stop_factors(mol, z, t, self.p, *self._stops(mol, z))[2]
             self._capture[key] = E
         return self._capture[key]
 
