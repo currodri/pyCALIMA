@@ -266,3 +266,21 @@ def test_knockout_threshold_variant_is_keyed_and_raises_the_knock_outs():
     assert ko[1] > 100.0 * ko[0] > 0.0
     with pytest.raises(ValueError):
         P.hot_ion_passages(mol, 0, 3e4, "H+", replace(p, knockout_t0="x"))
+
+
+# -- K2 ---------------------------------------------------------------------------------------------------------------
+def test_beb_hf_ionisation_moves_ionisations_to_excitations_and_is_keyed():
+    """K2 (the user's D6(b)): ``Params.electron_ionisation = "beb_hf"`` keeps every collision (the passages' total), keeps
+    sigma_BEB / sigma_model (<= 1) of the valence ionisations and leaves the rest at dz = 0; it changes the electron keys
+    (CR, hot electrons, escape) and not the ions'. The shares lie in (0, 1], 1 at the lowest T."""
+    mol, p = _mol("C24H12 (18)"), Params()
+    q = replace(p, electron_ionisation="beb_hf")
+    f = P.beb_ion_share(mol, q)
+    shares = np.array([f(t) for t in P.BEB_T_GRID])
+    assert P.beb_ion_share(mol, p) is None and np.all((shares > 0.0) & (shares <= 1.0)) and shares[0] == 1.0
+    assert [a != b for a, b in zip(_keys(mol, p), _keys(mol, q))] == [True, True, False, True]
+    a, b = P.hot_passages(mol, 0, p, 1e5), P.hot_passages(mol, 0, q, 1e5)
+    assert b[0].sum() + b[1] == pytest.approx(a[0].sum() + a[1], rel=1e-9)
+    assert b[0][1:].sum() < 0.95 * a[0][1:].sum()
+    with pytest.raises(ValueError):
+        P.beb_ion_share(mol, replace(p, electron_ionisation="x"))

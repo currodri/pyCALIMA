@@ -293,6 +293,35 @@ def test_stopping_probability_is_the_poisson_chance_of_enough_collisions():
     assert im.stopping_probability(coll, nc, 15.0) > im.stopping_probability(coll, nc, 25.0)
 
 
+#: model / BEB(HF) of the electron-impact ionisation (dz >= 1) at 30, 50, 72, 100, 200, 500, 1e3, 2e3 and 5e3 eV with the
+#: octopus df/dW and Jochims' yield (2026-12-17, clean-up topic 7, K1)
+G2_RATIOS = {"anthracene": (14, 10, 7.41, "anthracene_cc-pvdz",
+                            (1.206, 1.189, 1.176, 1.166, 1.158, 1.161, 1.166, 1.170, 1.180)),
+             "coronene": (24, 12, 7.29, "coronene_cc-pvdz", (1.306, 1.275, 1.254, 1.238, 1.222, 1.220, 1.222, 1.225, 1.234)),
+             "circumcoronene": (54, 18, 6.2, "circumcoronene_6-31g",
+                                (1.539, 1.446, 1.399, 1.367, 1.330, 1.314, 1.311, 1.311, 1.318))}
+
+
+@pytest.mark.parametrize("name", list(G2_RATIOS))
+def test_electron_ionisation_against_beb_hf(name):
+    """G2 (clean-up topic 7, K1): the model's electron-impact ionisation against BEB(HF) (Kim & Rudd 1994 on our
+    Hartree-Fock orbitals, ``beb_hf_*_sigma.csv``), 30 eV - 5 keV. It is 1.16-1.21x for anthracene, 1.22-1.31x for
+    coronene and 1.31-1.54x for circumcoronene (the excess grows with size: the gate fails, U-G2;
+    ``Params.electron_ionisation = "beb_hf"`` scales it away). Recorded to 3 %."""
+    from pycalima import _paths
+
+    nc, nh, ip, f, ref = G2_RATIOS[name]
+    tb, sb = np.loadtxt(_paths.get_external_data_path("pahchem", f"beb_hf_{f}_sigma.csv"), delimiter=",", unpack=True,
+                        comments="#")
+    t = np.array([30.0, 50.0, 72.0, 100.0, 200.0, 500.0, 1e3, 2e3, 5e3])
+    y = lambda E: photo.yield_jochims1996(E, ip)                                   # noqa: E731
+    r = []
+    for ti in t:
+        d = im.deposition(im.impact_collisions(im.ELECTRON, ti, nc, nh, 0, ip_ev=ip, uv_model=UV), ip, y, e_max=6000.0)
+        r.append((d.total(1) + d.total(2)) / 1e-16 / np.interp(ti, tb, sb))
+    np.testing.assert_allclose(r, ref, rtol=0.03, atol=0.0)
+
+
 def test_close_collisions_below_the_ip_excite_and_do_not_ionise():
     """``close_ionising`` (pahchem audit C1): a close collision frees the electron only if its recoil exceeds the IP.
     A 12 eV electron (Q_max = 6 eV < IP) ionises through distant collisions alone, as if it had no close ones; for

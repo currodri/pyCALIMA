@@ -45,7 +45,7 @@ Energies are in eV and cross sections in cm^2.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import numpy as np
@@ -214,6 +214,9 @@ class Collisions:
     #: (Projectile, T [eV]) of ``collisions``, so ``deposition`` can tell the close collisions below the IP that
     #: cannot ionise; None for hand-made collisions (every close collision then ionises)
     kinematics: tuple | None = None
+    #: the share of the valence ionisations (W below the K onset) kept, the rest exciting at E* = W instead
+    #: (``Params.electron_ionisation = "beb_hf"``: sigma_BEB / sigma_model, ``population.beb_ion_share``); None: all
+    ion_share: float | None = None
 
     @property
     def total(self) -> float:
@@ -471,6 +474,8 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
       n(IP) / n(W) ionises (``close_ionising``), with E* = 0; the rest excite the molecule by their mean Q (dz = 0,
       without Kim's ionisation scaling). Every close collision ionised until 2026-11-05 (pahchem audit C1). Inner shells
       (W above the K onset) keep their own outcome, below.
+    - ``coll.ion_share`` f (``Params.electron_ionisation = "beb_hf"``): f of the valence ionisations above stay, the
+      rest excite at E* = W (dz = 0); the K shell is unchanged.
     - **W above the carbon K onset** (K_RESONANCE_EV), either kind: Auger decay gives dz = +2 with
       E* = K_AUGER_EXCITATION_EV when the 1s electron leaves, or dz = +1 (the 1s -> pi* "stay" branch) when it stays:
       ``k_escape``, a callable of W, is the probability that it leaves, as the photoabsorptions take it
@@ -505,6 +510,11 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
     r1, o1 = hist(np.zeros_like(w), np.where(above | k_shell, 0.0, c * share))   # W < IP: E* = 0
     x = np.clip(w - ip_ev, 0.0, None)
     q = di * y + np.where(above, c * share, 0.0)          # the close ionisations take the distant hole (D1)
+    if coll.ion_share is not None:                        # (1 - f) of the valence ionisations excite at E* = W
+        f = float(coll.ion_share)
+        rm, om = hist(w, (1.0 - f) * (q + np.where(above | k_shell, 0.0, c * share)))
+        r0, o0 = r0 + rm, o0 + om
+        r1, o1, q = f * r1, f * o1, f * q
     if partition == "uniform" and hole is None:
         span = np.where(x > 0, x, 1.0)
         overlap = np.clip(np.minimum(edges[1:][None, :], x[:, None]) - edges[:-1][None, :], 0.0, de)
@@ -524,6 +534,38 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
     r1, o1 = r1 + rs, o1 + os_
     r2, o2 = hist(np.full_like(w, K_AUGER_EXCITATION_EV), np.where(k_shell, (di + c) * pe, 0.0))
     return Deposition(centres, de, {0: r0, 1: r1, 2: r2}, {0: o0, 1: o1, 2: o2})
+
+
+#: BEB(HF) electron-impact ionisation cross sections computed for these (name, N_C, N_H)
+#: (``beb_hf_<name>_sigma.csv``, ``diagnostics/pahchem/beb_hf_pah.py``; Kim & Rudd 1994 on Hartree-Fock orbitals)
+BEB_HF_MOLECULES = (("naphthalene_cc-pvdz", 10, 8), ("anthracene_cc-pvdz", 14, 10), ("pyrene_cc-pvdz", 16, 10),
+                    ("tetracene_cc-pvdz", 18, 12), ("pentacene_cc-pvdz", 22, 14), ("coronene_cc-pvdz", 24, 12),
+                    ("hexacene_cc-pvdz", 26, 16), ("circumcoronene_6-31g", 54, 18))
+
+
+@lru_cache(maxsize=None)
+def _beb_hf_fit():
+    """(T [eV], a(T), b(T)) of ln sigma_BEB = a + b ln(4 N_C + N_H) fitted over BEB_HF_MOLECULES at each T of their
+    tables (where every molecule ionises)."""
+    from pycalima import _paths
+
+    rows = [np.loadtxt(_paths.get_external_data_path("pahchem", f"beb_hf_{n}_sigma.csv"), delimiter=",", comments="#")
+            for n, _, _ in BEB_HF_MOLECULES]
+    t = rows[0][:, 0]
+    sig = np.array([np.interp(t, r[:, 0], r[:, 1]) for r in rows])
+    ok = np.all(sig > 0.0, axis=0)
+    x = np.log([4.0 * nc + nh for _, nc, nh in BEB_HF_MOLECULES])
+    b, a = np.polyfit(x, np.log(sig[:, ok]), 1)
+    return t[ok], a, b
+
+
+def beb_hf_sigma(nc: int, nh: int, t_ev) -> np.ndarray:
+    """sigma_ion [A^2] of C_{nc}H_{nh} by electrons of T [eV] from the BEB(HF) size fit (``_beb_hf_fit``; 8 molecules,
+    N_C 10-54: within a few % of each), log-interpolated in T, held at the table's ends (lowest T: no extrapolation
+    towards the threshold, ``population.beb_ion_share`` keeps the model there)."""
+    t, a, b = _beb_hf_fit()
+    lt = np.log(np.clip(np.asarray(t_ev, dtype=float), t[0], t[-1]))
+    return np.exp(np.interp(lt, np.log(t), a + b * np.log(4.0 * nc + nh)))
 
 
 def disc_radius_cm(nc: int) -> float:
@@ -960,7 +1002,7 @@ def multifragmentation_energy(nc: int, charge) -> np.ndarray:
 
 def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, spectra, yield_,
                      n_t: int = 48, w=None, t_grid=None, focus: bool | str = False, ladder=None, *, uv_model: str,
-                     **kwargs) -> dict:
+                     ion_share=None, **kwargs) -> dict:
     """{projectile name: Passages} with rates per molecule: P [s^-1 eV^-1], and beyond,
     passages and collisions [s^-1], from int j(T) Passages(T) dT.
 
@@ -972,7 +1014,7 @@ def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, spectra, yield
     default; False: none.
     ``ladder`` = [(IP, yield[, hole[, k_escape]]) with 0, 1, ... charges added]: the collisions after k ionisations are on
     charge ``charge`` + k's oscillator strengths, IP and yield (``passage_outcomes``' chain); None: all at ``charge``.
-    ``uv_model``: ``oscillator_strength``'s.
+    ``uv_model``: ``oscillator_strength``'s. ``ion_share``: (Projectile, T) -> ``Collisions.ion_share`` (None: all kept).
     """
     w = w_grid() if w is None else w
     ladder = [(ip_ev, yield_)] if ladder is None else ladder
@@ -995,8 +1037,11 @@ def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, spectra, yield
             if ti <= 0.0:                  # in below the Coulomb barrier (``coulomb_focus``): no collision
                 continue
             corr = low_speed_correction(proj, ti)
+            f = None if ion_share is None else ion_share(proj, ti)
             chain = [(collisions(proj, ti, df, w, correction=corr, ip_ev=ip), ip, y, *h)
                      for df, (ip, y, *h) in zip(dfs, ladder, strict=True)]
+            if f is not None:
+                chain = [(replace(c, ion_share=f), *rest) for c, *rest in chain]
             ps = passage_outcomes(chain[0][0], nc, ip_ev, yield_, chain=chain, **kwargs)
             ps = Passages(ps.e, ps.de, wi * ps.P, wi * ps.beyond, wi * ps.passages, wi * ps.collisions)
             acc = ps if acc is None else Passages(ps.e, ps.de, acc.P + ps.P, acc.beyond + ps.beyond,

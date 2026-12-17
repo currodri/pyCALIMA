@@ -839,6 +839,40 @@ def _ion_constants():
             impact.ZIEGLER_M)
 
 
+#: the electron energies [eV] on which ``beb_ion_share`` is tabulated (held at its ends: below, the model's own; above, the
+#: ratio of two Bethe-like asymptotes)
+BEB_T_GRID = np.geomspace(15.0, 5.0e3, 24)
+ELECTRON_IONISATION = ("model", "beb_hf")
+
+
+def beb_ion_share(mol, params):
+    """T -> the share of an electron's valence ionisations kept (``impact.Collisions.ion_share``) under
+    ``Params.electron_ionisation``: None for "model"; for "beb_hf", sigma_BEB / sigma_model of the neutral at T
+    (``impact.beb_hf_sigma``; the model's dz >= 1 with the neutral's IP and yield), at most 1, on BEB_T_GRID, applied
+    at every charge (BEB is computed for neutrals only; clean-up topic 7, K2)."""
+    if params.electron_ionisation not in ELECTRON_IONISATION:
+        raise ValueError(f"electron_ionisation must be one of {ELECTRON_IONISATION}, not {params.electron_ionisation!r}")
+    if params.electron_ionisation == "model":
+        return None
+    key = ("beb_share", params)
+    if key not in mol._cache:
+        ip = _ladder_ip(mol, 0)
+        y = lambda w: _yield(mol, 0, params, energy_ev=w)               # noqa: E731
+        model = np.array([impact.deposition(impact.impact_collisions(impact.ELECTRON, float(t), mol.nc, mol.nh, 0,
+                                                                     ip_ev=ip, uv_model=params.uv_cross_section),
+                                            ip, y, e_max=2.0 * float(t)) for t in BEB_T_GRID])
+        sig = np.array([(d.total(1) + d.total(2)) / 1e-16 for d in model])
+        mol._cache[key] = np.minimum(impact.beb_hf_sigma(mol.nc, mol.nh, BEB_T_GRID) / sig, 1.0)
+    f = mol._cache[key]
+    return lambda t: float(np.interp(np.log(t), np.log(BEB_T_GRID), f))
+
+
+def _ion_share_key(mol, params):
+    """What ``beb_ion_share`` feeds into the passage keys: the choice, and the shares themselves for "beb_hf"."""
+    f = beb_ion_share(mol, params)
+    return (params.electron_ionisation, None if f is None else np.array([f(t) for t in BEB_T_GRID]))
+
+
 def kshell_escape(mol, z, params):
     """W -> the probability that a C 1s electron of charge z, excited to W, leaves (``_photoelectron``'s pe: 1 above
     E_K(z), in the Coulomb window as ``Params.coulomb_escape`` says, 0 below it on the 1s -> pi* resonances): the
@@ -881,10 +915,12 @@ def escape_table(mol, z, params):
         ip = _ladder_ip(mol, z)
         y = lambda w: _yield(mol, z, params, energy_ev=w)               # noqa: E731
         ladder = impact_ladder(mol, z, params, ESCAPE_DZ_MAX)
+        share = beb_ion_share(mol, params)
         rows = []
         for t in ESCAPE_T_GRID:
-            chain = [(impact.impact_collisions(impact.ELECTRON, float(t), mol.nc, mol.nh, z + k, ip_ev=ipk,
-                                               uv_model=params.uv_cross_section), ipk, yk, hk, sk)
+            f = None if share is None else share(float(t))
+            chain = [(replace(impact.impact_collisions(impact.ELECTRON, float(t), mol.nc, mol.nh, z + k, ip_ev=ipk,
+                                                       uv_model=params.uv_cross_section), ion_share=f), ipk, yk, hk, sk)
                      for k, (ipk, yk, hk, sk) in enumerate(ladder)]
             P, beyond = impact.escape_outcomes(chain[0][0], mol.nc, ip, y, de=ESCAPE_DE,
                                                e_max=float(HEAT_NODES_EV[-1]), dz_max=ESCAPE_DZ_MAX, chain=chain,
@@ -904,7 +940,8 @@ def _escape_key(mol, z, params):
     w = impact.w_grid()
     for v in (mol.nc, mol.nh, z, tuple(sorted(mol.ionisation_ev.items())), photoelectron_reference(mol, params),
               ESCAPE_T_GRID, ESCAPE_DE, ESCAPE_DZ_MAX, HEAT_NODES_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION,
-              photo.uv_model_key(params.uv_cross_section), params.photoelectron_partition, _collision_constants()):
+              photo.uv_model_key(params.uv_cross_section), params.photoelectron_partition, _collision_constants(),
+              *_ion_share_key(mol, params)):
         _feed(h, v)
     for ip, y, hole, esc in impact_ladder(mol, z, params, ESCAPE_DZ_MAX):   # every state its collisions ionise through
         _feed(h, ip)
@@ -1151,10 +1188,12 @@ def cr_passages(mol, z, params, protons="L", n_h2=None):
     ip = _ladder_ip(mol, z)
     y = lambda w: _yield(mol, z, params, energy_ev=w)                   # noqa: E731
     spectra = cosmic_rays.projectile_spectra(protons, cosmic_rays.STANDARD_COLUMN if n_h2 is None else n_h2)
+    share = beb_ion_share(mol, params)
     ps = impact.passage_spectrum(mol.nc, mol.nh, z, ip, spectra, y, de=CR_DE_EV,
                                  e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX, partition=params.photoelectron_partition,
                                  ladder=impact_ladder(mol, z, params, CR_DZ_MAX), uv_model=params.uv_cross_section,
-                                 reference_ev=photoelectron_reference(mol, params))
+                                 reference_ev=photoelectron_reference(mol, params),
+                                 ion_share=None if share is None else (lambda p, t: share(t) if p.is_electron else None))
     return _passage_nodes(ps)
 
 
@@ -1186,10 +1225,12 @@ def hot_passages(mol, z, params, temperature_k):
     ip = _ladder_ip(mol, z)
     y = lambda w: _yield(mol, z, params, energy_ev=w)                   # noqa: E731
     spectra = [(impact.ELECTRON, impact.maxwellian_flux(impact.ELECTRON, temperature_k, 1.0))]
+    share = beb_ion_share(mol, params)
     ps = impact.passage_spectrum(mol.nc, mol.nh, z, ip, spectra, y, t_grid={"e": t}, focus=True, de=CR_DE_EV,
                                  e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX, partition=params.photoelectron_partition,
                                  ladder=impact_ladder(mol, z, params, CR_DZ_MAX), uv_model=params.uv_cross_section,
-                                 reference_ev=photoelectron_reference(mol, params))
+                                 reference_ev=photoelectron_reference(mol, params),
+                                 ion_share=None if share is None else (lambda p, tt: share(tt)))
     return _passage_nodes(ps)
 
 
@@ -1230,7 +1271,7 @@ def _hot_key(mol, z, params, temperature_k, ion):
     w = impact.w_grid()
     for v in (tuple(sorted(mol.ionisation_ev.items())), photoelectron_reference(mol, params), HOT_T_SPAN, HOT_N_T,
               photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section),
-              params.photoelectron_partition, _collision_constants()):
+              params.photoelectron_partition, _collision_constants(), *_ion_share_key(mol, params)):
         _feed(h, v)
     for ip, y, hole, esc in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
         _feed(h, ip)
@@ -1258,7 +1299,7 @@ def _cr_key(mol, z, params, protons):
     for v in (mol.nc, mol.nh, z, tuple(sorted(mol.ionisation_ev.items())), protons, cosmic_rays.STANDARD_COLUMN,
               photoelectron_reference(mol, params), CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV, HEAT_NODES_EV,
               photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section),
-              params.photoelectron_partition, _collision_constants(), _cr_constants()):
+              params.photoelectron_partition, _collision_constants(), _cr_constants(), *_ion_share_key(mol, params)):
         _feed(h, v)
     for ip, y, hole, esc in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
         _feed(h, ip)

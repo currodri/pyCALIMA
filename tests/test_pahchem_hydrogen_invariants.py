@@ -151,7 +151,7 @@ def test_photon_and_deposit_sources_sum_to_the_chain_rates_in_hot_gas_with_anion
 
 
 def _check_sources(pop, env, caps, cell):
-    shape = P.field_shape(env)
+    shape = pop._shape(env)            # the cell's own: every charge live where it has passages (clean-up topic 7, F-2)
     tab_h, tab_h2, _, tab_hp = pop._ladders(shape)
     src = {}
     for which, f in (("int", pop.charge_matrix(env)), ("deh", pop._charge_deh(env))):

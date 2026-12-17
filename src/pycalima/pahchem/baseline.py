@@ -219,6 +219,12 @@ class Params:
     # checked) or "micelotta10" (Micelotta+10a's 7.5 eV for C and H: ~1e3x more knock-outs at 3e4 K, 21x at 1e5 K;
     # clean-up topic 7, M1, the user's D11)
     knockout_t0: str = "stockett15"
+    # population with cosmic_rays or hot_gas: the electrons' ionisations. "model" (the default): the Bethe collisions'
+    # own (impact.deposition), 1.16-1.54x BEB(HF) at 30 eV-5 keV, more for larger PAHs (G2, clean-up topic 7, K1);
+    # "beb_hf": the valence ionisations scaled to sigma_BEB / sigma_model of the neutral (population.beb_ion_share, BEB
+    # from a size fit to eight computed PAHs, impact.beb_hf_sigma), the rest exciting at E* = W; held at 1 where the
+    # model is below BEB (near the threshold). Opt-in (the user's D6(b); K2)
+    electron_ionisation: str = "model"
     # population only: C2H2 loss of PAHs with catacondensed end rings (a quartet of edge H), the loss of their first carbon:
     # RRKM (E0 [eV], dS(1000 K) [J/K/mol]) of Ling & Lifshitz 1998 Table 2 (anthracene+: 4.50 eV, +12.8 eu, a loose
     # transition state, path degeneracy 1 for its two end rings; phenanthrene+ 3.99 eV, +12.3 eu, x19-52 faster at a
