@@ -13,9 +13,15 @@ from pycalima.pahchem import impact as im
 from pycalima.pahchem import photo
 
 PARENTS = [(24, 12), (54, 18), (96, 24)]
+#: the population's df/dW (``Params.uv_cross_section``'s default)
+UV = "octopus_library"
 
 
-@pytest.mark.parametrize("uv_model", ["li_draine", "octopus_library"])
+#: G1 runs on the population's default df/dW first; Li & Draine stays as a comparison (clean-up topic 7, B2)
+UV_MODELS = ["octopus_library", "li_draine"]
+
+
+@pytest.mark.parametrize("uv_model", UV_MODELS)
 @pytest.mark.parametrize("nc,nh", PARENTS)
 def test_oscillator_strength_obeys_the_trk_sum_rule(nc, nh, uv_model):
     """With either UV model below its join to Henke's atoms (``im.join_ev``): the population's collisions take its photons'
@@ -25,35 +31,38 @@ def test_oscillator_strength_obeys_the_trk_sum_rule(nc, nh, uv_model):
     assert total == pytest.approx(6 * nc + nh, rel=0.05)
 
 
+@pytest.mark.parametrize("uv_model", UV_MODELS)
 @pytest.mark.parametrize("proj,prog", [(im.PROTON, "pstar"), (im.ALPHA, "astar")])
-def test_bethe_stopping_of_the_pah_matches_polystyrene_for_fast_nuclei(proj, prog):
+def test_bethe_stopping_of_the_pah_matches_polystyrene_for_fast_nuclei(proj, prog, uv_model):
     """With no correction, the delta-oscillator stopping per electron is within
-    6% of the measured aromatic CH stopping at 1-100 MeV/u (I = 59 eV for the
-    PAH against 68.7 eV for polystyrene)."""
+    6% of the measured aromatic CH stopping at 1-100 MeV/u (I = 61-63 eV for the
+    PAH on the Octopus library, 59 eV on Li & Draine, against 68.7 eV for polystyrene)."""
     nc, nh = 24, 12
     w = im.w_grid()
-    f = im.oscillator_strength(nc, nh, 0, w)
+    f = im.oscillator_strength(nc, nh, 0, w, uv_model)
     for t_u in (1e6, 1e7, 1e8):
         t = t_u * proj.nucleons
         model = im.collisions(proj, t, f, w).stopping / (6 * nc + nh)
         assert model == pytest.approx(float(im.polystyrene_stopping_per_electron(prog, t)), rel=0.06)
 
 
-def test_bethe_stopping_of_the_pah_matches_polystyrene_for_fast_electrons():
+@pytest.mark.parametrize("uv_model", UV_MODELS)
+def test_bethe_stopping_of_the_pah_matches_polystyrene_for_fast_electrons(uv_model):
     """10 keV - 1 GeV electrons, against ESTAR with the condensed-medium density effect removed."""
     nc, nh = 54, 18
     w = im.w_grid()
-    f = im.oscillator_strength(nc, nh, 0, w)
+    f = im.oscillator_strength(nc, nh, 0, w, uv_model)
     for t in (1e4, 1e5, 1e6, 1e7, 1e8, 1e9):
         model = im.collisions(im.ELECTRON, t, f, w).stopping / (6 * nc + nh)
         assert model == pytest.approx(float(im.polystyrene_stopping_per_electron("estar", t)), rel=0.07)
 
 
-def test_delta_oscillator_model_reduces_to_bethe():
+@pytest.mark.parametrize("uv_model", UV_MODELS)
+def test_delta_oscillator_model_reduces_to_bethe(uv_model):
     nc, nh = 24, 12
     w = im.w_grid(3000)
-    f = im.oscillator_strength(nc, nh, 0, w)
-    i_ev = im.mean_excitation_energy(nc, nh, 0, w)
+    f = im.oscillator_strength(nc, nh, 0, w, uv_model)
+    i_ev = im.mean_excitation_energy(nc, nh, 0, w, uv_model=uv_model)
     ne = np.trapezoid(f, w)
     for t in (1e7, 1e8, 1e9):
         model = im.collisions(im.PROTON, t, f, w).stopping
@@ -71,26 +80,26 @@ def test_low_speed_correction_tends_to_one_and_vanishes_below_the_floor():
 def test_deposition_conserves_the_collisions(partition):
     """Every collision lands at one (dz, E*), in the grid or in the overflow."""
     nc, nh, ip = 54, 18, 6.14
-    coll = im.impact_collisions(im.PROTON, 1e7, nc, nh, 0, ip_ev=ip)
-    dep = im.deposition(coll, ip, 8.91, lambda E: photo.yield_jochims1996(E, ip), partition=partition)
+    coll = im.impact_collisions(im.PROTON, 1e7, nc, nh, 0, ip_ev=ip, uv_model=UV)
+    dep = im.deposition(coll, ip, lambda E: photo.yield_jochims1996(E, ip), partition=partition)
     assert dep.total() == pytest.approx(coll.total, rel=1e-3)
     assert all(np.all(r >= 0.0) for r in dep.rates.values())
 
 
 def test_deposited_energy_never_exceeds_the_energy_transferred():
     nc, nh, ip = 54, 18, 6.14
-    coll = im.impact_collisions(im.PROTON, 1e7, nc, nh, 0, ip_ev=ip)
-    dep = im.deposition(coll, ip, 8.91, lambda E: photo.yield_jochims1996(E, ip), partition="all", e_max=1e4, de=1.0)
+    coll = im.impact_collisions(im.PROTON, 1e7, nc, nh, 0, ip_ev=ip, uv_model=UV)
+    dep = im.deposition(coll, ip, lambda E: photo.yield_jochims1996(E, ip), partition="all", e_max=1e4, de=1.0)
     assert dep.power() <= coll.stopping
 
 
 def test_slow_electrons_get_the_binary_encounter_reduction():
     nc, nh, ip = 24, 12, 7.2
-    plain = im.impact_collisions(im.ELECTRON, 50.0, nc, nh, 0)
-    scaled = im.impact_collisions(im.ELECTRON, 50.0, nc, nh, 0, ip_ev=ip)
+    plain = im.impact_collisions(im.ELECTRON, 50.0, nc, nh, 0, uv_model=UV)
+    scaled = im.impact_collisions(im.ELECTRON, 50.0, nc, nh, 0, ip_ev=ip, uv_model=UV)
     assert scaled.total < plain.total
-    fast = im.impact_collisions(im.ELECTRON, 1e5, nc, nh, 0, ip_ev=ip)
-    assert fast.total == pytest.approx(im.impact_collisions(im.ELECTRON, 1e5, nc, nh, 0).total)
+    fast = im.impact_collisions(im.ELECTRON, 1e5, nc, nh, 0, ip_ev=ip, uv_model=UV)
+    assert fast.total == pytest.approx(im.impact_collisions(im.ELECTRON, 1e5, nc, nh, 0, uv_model=UV).total)
 
 
 def test_csda_attenuation_conserves_particles_and_is_the_identity_at_zero_column():
@@ -249,18 +258,18 @@ def test_close_collisions_below_the_ip_excite_and_do_not_ionise():
     close collision ionises."""
     nc, nh, ip = 24, 12, 7.4
     w = im.w_grid()
-    df = im.oscillator_strength(nc, nh, 0, w)
+    df = im.oscillator_strength(nc, nh, 0, w, UV)
     y = lambda E: photo.yield_jochims1996(E, ip)                                   # noqa: E731
     c = im.collisions(im.ELECTRON, 12.0, df, w, ip_ev=ip)
     share, _ = im.close_ionising(c, ip)
     active = c.close > 0.0                                                         # oscillators with close collisions
     assert active.any() and not share[(w < ip) & active].any() and np.all(share[w >= ip] == 1.0)
     bare = im.Collisions(w, c.distant, np.zeros_like(w), np.zeros_like(w), c.ion_scale, c.kinematics)
-    assert im.deposition(c, ip, 18.9, y).total(1) == pytest.approx(im.deposition(bare, ip, 18.9, y).total(1), rel=1e-12)
+    assert im.deposition(c, ip, y).total(1) == pytest.approx(im.deposition(bare, ip, y).total(1), rel=1e-12)
     p = im.collisions(im.PROTON, 1e6, df, w, correction=im.low_speed_correction(im.PROTON, 1e6), ip_ev=ip)
     share, q = im.close_ionising(p, ip)
     assert np.all((share > 0.0) & (share <= 1.0)) and np.all(q[w < ip] < ip)
-    assert im.deposition(p, ip, 18.9, y, e_max=1e5).total() == pytest.approx(p.total, rel=1e-9)
+    assert im.deposition(p, ip, y, e_max=1e5).total() == pytest.approx(p.total, rel=1e-9)
 
 
 def test_passage_chain_reduces_to_one_state_and_rising_ips_ionise_less():
@@ -271,10 +280,9 @@ def test_passage_chain_reduces_to_one_state_and_rising_ips_ionise_less():
     w = im.w_grid()
     fe = im.nucleus("He", 2, 4.0026)
     t = 4e6
-    ladder = [(ip + 3.0 * k, ip + 3.0 * (k + 1), lambda E, i=ip + 3.0 * k: photo.yield_jochims1996(E, i))
-              for k in range(6)]
-    chain = [(im.collisions(fe, t, im.oscillator_strength(nc, nh, 0, w), w, correction=im.low_speed_correction(fe, t),
-                            ip_ev=a), a, b, f) for a, b, f in ladder]
+    ladder = [(ip + 3.0 * k, lambda E, i=ip + 3.0 * k: photo.yield_jochims1996(E, i)) for k in range(6)]
+    chain = [(im.collisions(fe, t, im.oscillator_strength(nc, nh, 0, w, UV), w, correction=im.low_speed_correction(fe, t),
+                            ip_ev=a), a, f) for a, f in ladder]
     one = im.passage_outcomes(chain[0][0], nc, *ladder[0])
     same = im.passage_outcomes(chain[0][0], nc, *ladder[0], chain=[chain[0]] * 6)
     np.testing.assert_allclose(same.P, one.P, rtol=1e-9, atol=1e-12 * one.P.max())
@@ -290,10 +298,10 @@ def test_measured_partition_leaves_the_photons_hole():
     """``partition="measured"``: the distant ionisations leave the mean hole of a photoionisation at W
     (``photo.photoelectron_energy``), so their mean E* is the hole weighted by their rates, to within the bin."""
     nc, nh, ip = 54, 18, 6.14
-    coll = im.impact_collisions(im.PROTON, 1e7, nc, nh, 0, ip_ev=ip)
+    coll = im.impact_collisions(im.PROTON, 1e7, nc, nh, 0, ip_ev=ip, uv_model=UV)
     y = lambda E: photo.yield_jochims1996(E, ip)                                   # noqa: E731
-    meas = im.deposition(coll, ip, 8.91, y, partition="measured", e_max=1e3, de=0.02)       # bin centres: de/2 at E* = 0
-    none = im.deposition(coll, ip, 8.91, y, partition="none", e_max=1e3, de=0.02)
+    meas = im.deposition(coll, ip, y, partition="measured", e_max=1e3, de=0.02)       # bin centres: de/2 at E* = 0
+    none = im.deposition(coll, ip, y, partition="none", e_max=1e3, de=0.02)
     w, tw = coll.w, im._trapezoid_weights(coll.w)
     s = np.ones_like(w) if coll.ion_scale is None else coll.ion_scale
     q = np.where((w >= ip) & (w < im.K_EDGE_EV), coll.distant * tw * s * np.clip(y(w), 0.0, 1.0), 0.0)
@@ -306,8 +314,8 @@ def test_passages_conserve_crossings_and_collisions(tu):
     """Every crossing has 0, 1, 2 ... collisions; the mixture's mean is sigma_tot."""
     nc, nh, ip = 54, 18, 6.14
     yf = lambda E: photo.yield_jochims1996(E, ip)  # noqa: E731
-    c = im.impact_collisions(im.ALPHA, tu * im.ALPHA.nucleons, nc, nh, 0, ip_ev=ip)
-    ps = im.passage_outcomes(c, nc, ip, 8.91, yf)
+    c = im.impact_collisions(im.ALPHA, tu * im.ALPHA.nucleons, nc, nh, 0, ip_ev=ip, uv_model=UV)
+    ps = im.passage_outcomes(c, nc, ip, yf)
     th = (np.arange(24) + 0.5) * (0.5 * np.pi / 24)
     r, d = im.disc_radius_cm(nc), im.DISC_THICKNESS_CM
     sg = np.pi * r * r * np.cos(th) + 2 * r * d * np.sin(th)
@@ -324,9 +332,9 @@ def test_slow_iron_passages_all_end_beyond_the_grid():
     """Fe at 10 MeV/u makes ~60 collisions crossing C54: always destroyed (Coulomb explosion)."""
     nc, nh, ip = 54, 18, 6.14
     fe = im.nucleus("Fe", 26, 56.0)
-    c = im.impact_collisions(fe, 1e7 * fe.nucleons, nc, nh, 0, ip_ev=ip)
+    c = im.impact_collisions(fe, 1e7 * fe.nucleons, nc, nh, 0, ip_ev=ip, uv_model=UV)
     assert im.passage_multiplicity(c, nc) > 20
-    ps = im.passage_outcomes(c, nc, ip, 8.91, lambda E: photo.yield_jochims1996(E, ip))
+    ps = im.passage_outcomes(c, nc, ip, lambda E: photo.yield_jochims1996(E, ip))
     assert ps.beyond == pytest.approx(ps.passages, rel=1e-3)
 
 
@@ -421,3 +429,16 @@ def test_a_cold_coronene_dication_survives_and_a_hot_one_explodes():
     assert rate(_one_bin_spectrum(5, 5.0), "cold_and_hot") == 1.0                   # above floor(0.2 x 24) = 4 at any E*
     with pytest.raises(ValueError):
         im.destruction_rates(cold, 24, 12, 0, chain, coulomb="x")
+
+
+def test_uv_model_is_required():
+    """B1 (clean-up topic 7): the collisions take the photons' cross section only when told; no silent Li & Draine."""
+    w = im.w_grid(50)
+    with pytest.raises(TypeError):
+        im.oscillator_strength(24, 12, 0, w)
+    with pytest.raises(TypeError):
+        im.impact_collisions(im.PROTON, 1e7, 24, 12, 0)
+    with pytest.raises(TypeError):
+        im.mean_excitation_energy(24, 12, 0, w)
+    with pytest.raises(TypeError):
+        im.passage_spectrum(24, 12, 0, 7.2, [], lambda e: e)

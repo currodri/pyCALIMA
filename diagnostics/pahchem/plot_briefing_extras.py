@@ -119,8 +119,8 @@ def model_sigma(nc, nh, ip, t_ev):
     y = lambda e: photo.yield_jochims1996(e, ip)  # noqa: E731
     out = []
     for t in t_ev:
-        c = impact.impact_collisions(impact.ELECTRON, t, nc, nh, 0, ip_ev=ip, w=w)
-        d = impact.deposition(c, ip, ip + 8.0, y)
+        c = impact.impact_collisions(impact.ELECTRON, t, nc, nh, 0, ip_ev=ip, w=w, uv_model="octopus_library")
+        d = impact.deposition(c, ip, y)
         out.append((d.total(1) + d.total(2)) / 1e-16)
     return np.array(out)
 

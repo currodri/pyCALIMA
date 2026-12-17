@@ -411,7 +411,8 @@ class Environment:
     field_powerlaw: float | None = None       # F_nu ~ nu^-alpha from field_e_min_ev to field_e_max_ev instead of a star (population);
     #                                           field_e_min_ev > 13.6: X-rays only, and g0 is their energy flux in Habing units
     zeta_cr: float = 0.0                      # primary cosmic-ray ionisation rate per H [s^-1], RAMSES-RTZ's input, an input like
-    #                                           n_e (population with Params.cosmic_rays; cosmic_rays.standard_spectra)
+    #                                           n_e (population with Params.cosmic_rays; cosmic_rays.standard_spectra), with
+    #                                           RTZ's zeta(H2) = 2 zeta_H (cosmic_rays.H2_PER_H; Glassgold & Langer give 2.3)
     field_cr_uv: str | None = None            # the cosmic-ray-induced field of pahchem.cr_uv (a source name) instead of a star;
     #                                           g0 is then zeta(H2) / 1e-16 (cr_uv.scale; build with cr_uv.environment)
     cr_uv_x_h2: float = 0.5                   # n(H2) / n_H of that field (cr_uv.X_H2_REF)

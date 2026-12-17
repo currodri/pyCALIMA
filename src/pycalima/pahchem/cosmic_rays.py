@@ -197,7 +197,8 @@ def primary_ionisation_rate(spectra, n: int = 4000) -> float:
 
 
 #: RAMSES-RTZ's cosmic-ray input is the primary ionisation rate per H, ``rtz_primary_cosmic_ray_ionization_rate``, with
-#: zeta(H2) = 2 zeta_H (rtz/rtz_cooling_module.f90; the secondaries' (1 + phi_s(x_e)) multiply both)
+#: zeta(H2) = 2 zeta_H (rtz/rtz_cooling_module.f90; the secondaries' (1 + phi_s(x_e)) multiply both). 2.0 is RTZ's
+#: convention; Glassgold & Langer (1974) give zeta(H2) / zeta(H) = 2.3 (clean-up topic 7, B4)
 H2_PER_H = 2.0
 #: the column the standard spectrum is attenuated through [N(H2) cm^-2]. Unattenuated, primary electrons below ~1 keV
 #: (j ~ E^-1.3) make zeta(H2) 2.8e-14 s^-1; through 1e21 cm^-2 (zeta(H2) 3.0e-17 for L, 6.0e-16 for H) <= 2 % of it comes

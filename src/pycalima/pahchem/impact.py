@@ -31,12 +31,14 @@ ln(2 m c^2 beta^2 gamma^2 / I) - beta^2, with ln I = int f ln W / int f.
 Bethe needs no other input. Its validity at low speed is set by the measured
 stopping of polystyrene, an aromatic CH polymer (``low_speed_correction``).
 
-df/dW is a UV cross section of the PAH (``uv_model``, one of ``photo.UV_CROSS_SECTIONS``:
-Li & Draine 2001 by default; the population passes its photons', ``Params.uv_cross_section``,
-pahchem audit m6) below ``join_ev`` and the Henke et al. (1993) atomic C and H
-photoabsorption above it. It obeys the Thomas-Reiche-Kuhn sum rule
-int f dW = 6 N_C + N_H to 0-4% for C24-C96 (7% at C14) with Li & Draine, and to 0-3% for
-C24-C216 at charges -1 to +3 (2-5% at C14) with the Octopus library (``tests/test_pahchem_impact.py``).
+df/dW is a UV cross section of the PAH (``uv_model``, one of ``photo.UV_CROSS_SECTIONS``, a required argument since
+clean-up topic 7, B1: the population passes its photons', ``Params.uv_cross_section``, pahchem audit m6, by default the
+Octopus library, joined to the atoms at OCTOPUS_JOIN_EV = 130 eV) below ``join_ev`` and the Henke et al. (1993) atomic
+C and H photoabsorption above it. It obeys the Thomas-Reiche-Kuhn sum rule int f dW = 6 N_C + N_H to 0-3% for C24-C216
+at charges -1 to +3 (2-5% at C14) with the Octopus library, and to 0-4% for C24-C96 (7% at C14) with Li & Draine
+(``tests/test_pahchem_impact.py``). On the Octopus library Bethe's I is 61-63 eV for C24-C96, 10-14 % below
+polystyrene's 68.7 eV, which puts the stopping +4 % above PSTAR's at 1 MeV/u (G1: within 7 % from 3e5 eV/u; clean-up
+topic 7, B4).
 
 Energies are in eV and cross sections in cm^2.
 """
@@ -126,7 +128,7 @@ def henke_sigma(element: str, energy_ev) -> np.ndarray:
     return np.where((w >= E[0]) & (w <= E[-1]), out, 0.0)
 
 
-def oscillator_strength(nc: int, nh: int, charge: int, energy_ev, uv_model: str = "li_draine") -> np.ndarray:
+def oscillator_strength(nc: int, nh: int, charge: int, energy_ev, uv_model: str) -> np.ndarray:
     """df/dW [eV^-1] of C_{nc}H_{nh} at charge Z: ``photo.sigma_uv`` of ``uv_model`` below ``join_ev(uv_model)``,
     N_C sigma_C + N_H sigma_H (Henke) above."""
     w = np.asarray(energy_ev, dtype=float)
@@ -143,7 +145,7 @@ def w_grid(n: int = 1200, w_min: float = 0.5, w_max: float = 3.0e4) -> np.ndarra
     return np.geomspace(w_min, w_max, n)
 
 
-def mean_excitation_energy(nc: int, nh: int, charge: int = 0, w=None, uv_model: str = "li_draine") -> float:
+def mean_excitation_energy(nc: int, nh: int, charge: int = 0, w=None, *, uv_model: str) -> float:
     """Bethe's I [eV]: ln I = int f ln W dW / int f dW."""
     w = w_grid() if w is None else w
     f = oscillator_strength(nc, nh, charge, w, uv_model)
@@ -378,7 +380,7 @@ def low_speed_correction(proj: Projectile, t_ev: float) -> float:
 
 
 def impact_collisions(proj: Projectile, t_ev: float, nc: int, nh: int, charge: int = 0,
-                      ip_ev: float | None = None, w=None, uv_model: str = "li_draine") -> Collisions:
+                      ip_ev: float | None = None, w=None, *, uv_model: str) -> Collisions:
     """``collisions`` on C_{nc}H_{nh} (``oscillator_strength`` of ``uv_model``), with the low-speed correction and (for
     slow electrons, given ``ip_ev``) the binary-encounter scaling applied."""
     w = w_grid() if w is None else w
@@ -407,8 +409,7 @@ class Deposition:
 
     ``rates[dz]`` [input units per eV] on the bin centres ``e`` (width
     ``de``), for a charge change dz = 0, +1, +2. ``overflow[dz]`` is the part
-    with E* beyond the grid. Per unit flux the units are cm^2 eV^-1; after
-    ``impact_rates``, s^-1 eV^-1 per molecule.
+    with E* beyond the grid. Per unit flux the units are cm^2 eV^-1.
     """
 
     e: np.ndarray
@@ -424,14 +425,6 @@ class Deposition:
         """Internal energy deposited per unit time (in the grid) [eV x input units]."""
         return float(sum((self.rates[k] * self.e).sum() * self.de for k in self.rates))
 
-    def __add__(self, other: "Deposition") -> "Deposition":
-        return Deposition(self.e, self.de, {k: self.rates[k] + other.rates[k] for k in self.rates},
-                          {k: self.overflow[k] + other.overflow[k] for k in self.overflow})
-
-    def scaled(self, s: float) -> "Deposition":
-        return Deposition(self.e, self.de, {k: s * v for k, v in self.rates.items()},
-                          {k: s * v for k, v in self.overflow.items()})
-
 
 def _trapezoid_weights(x):
     w = np.zeros_like(x)
@@ -441,7 +434,7 @@ def _trapezoid_weights(x):
     return w
 
 
-def deposition(coll: Collisions, ip_ev: float, ip2_ev: float, yield_, e_max: float = 200.0,
+def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
                de: float = 0.25, partition: str = "measured", reference_ev=None, hole=None) -> Deposition:
     """Map collisions on oscillators W to (charge change, internal energy E*).
 
@@ -466,7 +459,8 @@ def deposition(coll: Collisions, ip_ev: float, ip2_ev: float, yield_, e_max: flo
       W < IP only the share n(IP) / n(W) does (``close_ionising``); the rest excite the molecule by their mean Q (dz = 0,
       without Kim's ionisation scaling). Every close collision ionised until 2026-11-05 (pahchem audit C1).
     - **W above the carbon K edge**, either kind: Auger decay gives dz = +2 with
-      E* = K_AUGER_EXCITATION_EV. (``ip2_ev`` is no longer used: it set the K hole's energy before 2026-11-03.)
+      E* = K_AUGER_EXCITATION_EV. (The second IP, which set the K hole's energy before 2026-11-03, left the signature
+      in clean-up topic 7, B3.)
 
     """
     if partition not in PARTITIONS:
@@ -512,34 +506,6 @@ def deposition(coll: Collisions, ip_ev: float, ip2_ev: float, yield_, e_max: flo
     return Deposition(centres, de, {0: r0, 1: r1, 2: r2}, {0: o0, 1: o1, 2: o2})
 
 
-def impact_rates(nc: int, nh: int, charge: int, ip_ev: float, ip2_ev: float, spectra, yield_,
-                 t_grid=None, w=None, uv_model: str = "li_draine", **kwargs) -> dict:
-    """{projectile name: Deposition [s^-1 eV^-1 per molecule]} for ``spectra``.
-
-    ``spectra``: [(Projectile, j(T))] with j in particles eV^-1 s^-1 cm^-2 sr^-1
-    (``cosmic_rays.projectile_spectra``), integrated as 4 pi int j D dT.
-    Single collisions per passage are assumed; ``passage_multiplicity`` says
-    where that fails. ``uv_model``: ``oscillator_strength``'s. ``kwargs`` go to ``deposition``.
-    """
-    w = w_grid() if w is None else w
-    df = oscillator_strength(nc, nh, charge, w, uv_model)
-    out = {}
-    for proj, j in spectra:
-        t = (np.geomspace(max(T_MIN_PER_U_EV * proj.nucleons, 1.0e5), 1.0e12 * proj.nucleons, 120)
-             if not proj.is_electron else np.geomspace(1.0e3, 1.0e12, 160)) if t_grid is None else t_grid
-        jt = np.asarray(j(t), dtype=float)
-        tw = _trapezoid_weights(np.log(t)) * t * jt * 4.0 * np.pi
-        acc = None
-        for ti, wt in zip(t, tw):
-            if wt <= 0.0:
-                continue
-            c = collisions(proj, ti, df, w, correction=low_speed_correction(proj, ti), ip_ev=ip_ev)
-            dep = deposition(c, ip_ev, ip2_ev, yield_, **kwargs).scaled(wt)
-            acc = dep if acc is None else acc + dep
-        out[proj.name] = acc
-    return out
-
-
 def disc_radius_cm(nc: int) -> float:
     """PAH disc radius 0.9 sqrt(N_C) A (Omont 1986), as in Micelotta+11."""
     return 0.9e-8 * np.sqrt(nc)
@@ -550,7 +516,7 @@ DISC_THICKNESS_CM = 4.31e-8
 
 
 def passage_multiplicity(coll: Collisions, nc: int) -> float:
-    """Mean number of collisions per passage, averaged over isotropic passages.
+    """Mean number of collisions per passage, averaged over isotropic passages (a diagnostic, used by the tests only).
 
     That is sigma_tot / <sigma_g> with <sigma_g> = S/4 for the disc (Cauchy).
     Above ~0.3, several collisions in one passage add their energy, and the
@@ -583,7 +549,7 @@ class Passages:
     collisions: float
 
 
-def passage_outcomes(coll: Collisions, nc: int, ip_ev: float, ip2_ev: float, yield_, de: float = 1.0,
+def passage_outcomes(coll: Collisions, nc: int, ip_ev: float, yield_, de: float = 1.0,
                      e_max: float = 512.0, dz_max: int = 15, n_theta: int = 24, tol: float = 1e-12, chain=None,
                      **kwargs) -> Passages:
     """Several collisions in one passage, summed.
@@ -597,13 +563,13 @@ def passage_outcomes(coll: Collisions, nc: int, ip_ev: float, ip2_ev: float, yie
     the mean over the n-fold sums; bin centres before 2026-11-03, de/2 low per
     extra collision).
 
-    ``chain`` = [(Collisions, IP, IP2, yield) with 0, 1, ... charges added]: a collision after k ionisations takes the
+    ``chain`` = [(Collisions, IP, yield[, hole]) with 0, 1, ... charges added]: a collision after k ionisations takes the
     k-th entry (the last for every k beyond), so the k-th ionisation costs IP(z + k) (``_poisson_chain``); None: every
     collision is ``coll``'s, at ``ip_ev``. The sums are truncated to the grid, and the mass that leaves it goes to
     ``beyond``. The mixture over theta is then exact up to ``tol``. No circular FFT wrap is involved, so arbitrarily
     large nu (slow heavy nuclei) is fine. ``collisions`` is the first state's 4 pi sigma_tot.
     """
-    chain = [(coll, ip_ev, ip2_ev, yield_)] if chain is None else chain
+    chain = [(coll, ip_ev, yield_)] if chain is None else chain
     kernels, s_max, s_first, e = _chain_kernels(chain, dz_max, e_max, de, **kwargs)
     r_disc, d = disc_radius_cm(nc), DISC_THICKNESS_CM
     th = (np.arange(n_theta) + 0.5) * (0.5 * np.pi / n_theta)
@@ -731,10 +697,10 @@ def _poisson_chain(kernels, nu, w, tol, dz_n):
 
 def _chain_kernels(chain, dz_max, e_max, de, **kwargs):
     """(kernels for ``_poisson_chain``, the largest total cross section [cm^2], the first state's, the grid E_k): one
-    collision's ``deposition`` at each state of ``chain`` = [(Collisions, IP, IP2, yield[, hole]) at 0, 1, ... charges
+    collision's ``deposition`` at each state of ``chain`` = [(Collisions, IP, yield[, hole]) at 0, 1, ... charges
     added], on the grid of ``_edge_split``."""
-    split = [_edge_split(deposition(c, ip, ip2, y, e_max=e_max, de=de, hole=h[0] if h else None, **kwargs), dz_max)
-             for c, ip, ip2, y, *h in chain]
+    split = [_edge_split(deposition(c, ip, y, e_max=e_max, de=de, hole=h[0] if h else None, **kwargs), dz_max)
+             for c, ip, y, *h in chain]
     sig = [float(p.sum() + lost) for p, lost, _ in split]
     s_max = max(sig)
     kernels = [(p / s if s > 0.0 else np.zeros_like(p), s / s_max if s_max > 0.0 else 0.0)
@@ -759,7 +725,7 @@ def _escape_paths(nc: int, n: int = 24):
     return ww.ravel(), np.minimum(rim, 0.5 * d / mm).ravel()
 
 
-def escape_outcomes(coll: Collisions, nc: int, ip_ev: float, ip2_ev: float, yield_, de: float = 0.5,
+def escape_outcomes(coll: Collisions, nc: int, ip_ev: float, yield_, de: float = 0.5,
                     e_max: float = 320.0, dz_max: int = 6, tol: float = 1e-12, chain=None, **kwargs):
     """What an electron leaving the molecule from inside (an outgoing photo- or Auger electron) does to it on the way:
     (P[dz, k] the probability of ending with dz more charges and internal energy E* = k ``de``, k = 0 ... e_max / de, the
@@ -768,7 +734,7 @@ def escape_outcomes(coll: Collisions, nc: int, ip_ev: float, ip2_ev: float, yiel
     ``_edge_split``, at the charges added so far (``chain`` as for ``passage_outcomes``); no collision sits at E* = 0.
     The collision's own mass off the grid is in the mixture's beyond (it was counted twice before 2026-11-05, pahchem
     audit m11)."""
-    chain = [(coll, ip_ev, ip2_ev, yield_)] if chain is None else chain
+    chain = [(coll, ip_ev, yield_)] if chain is None else chain
     kernels, s_max, s_first, _ = _chain_kernels(chain, dz_max, e_max, de, **kwargs)
     w, L = _escape_paths(int(nc))
     per_sigma = L / (np.pi * disc_radius_cm(nc) ** 2 * DISC_THICKNESS_CM)
@@ -971,22 +937,23 @@ def multifragmentation_energy(nc: int, charge) -> np.ndarray:
     return np.where(np.asarray(charge, dtype=float) / nc * 60.0 < q0, np.inf, e)
 
 
-def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, ip2_ev: float, spectra, yield_,
-                     n_t: int = 48, w=None, t_grid=None, focus: bool = False, ladder=None, uv_model: str = "li_draine",
+def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, spectra, yield_,
+                     n_t: int = 48, w=None, t_grid=None, focus: bool = False, ladder=None, *, uv_model: str,
                      **kwargs) -> dict:
     """{projectile name: Passages} with rates per molecule: P [s^-1 eV^-1], and beyond,
     passages and collisions [s^-1], from int j(T) Passages(T) dT.
 
-    ``spectra``: [(Projectile, j(T))] as for ``impact_rates``; ``kwargs`` go to
+    ``spectra``: [(Projectile, j(T))] with j in particles eV^-1 s^-1 cm^-2 sr^-1 (``cosmic_rays.projectile_spectra``),
+    integrated as 4 pi int j Passages dT; ``kwargs`` go to
     ``passage_outcomes``. ``t_grid``: {projectile name: kinetic energies [eV]} instead of
     the cosmic rays' (electrons 1 keV-1 PeV, nuclei from T_MIN_PER_U_EV per nucleon).
     ``focus``: the Coulomb focusing of thermal particles on a charged PAH (``coulomb_focus``).
-    ``ladder`` = [(IP, IP2, yield[, hole]) with 0, 1, ... charges added]: the collisions after k ionisations are on
+    ``ladder`` = [(IP, yield[, hole]) with 0, 1, ... charges added]: the collisions after k ionisations are on
     charge ``charge`` + k's oscillator strengths, IP and yield (``passage_outcomes``' chain); None: all at ``charge``.
     ``uv_model``: ``oscillator_strength``'s.
     """
     w = w_grid() if w is None else w
-    ladder = [(ip_ev, ip2_ev, yield_)] if ladder is None else ladder
+    ladder = [(ip_ev, yield_)] if ladder is None else ladder
     dfs = [oscillator_strength(nc, nh, charge + k, w, uv_model) for k in range(len(ladder))]
     out = {}
     for proj, j in spectra:
@@ -1003,9 +970,9 @@ def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, ip2_ev: float,
             if wi <= 0.0:
                 continue
             corr = low_speed_correction(proj, ti)
-            chain = [(collisions(proj, ti, df, w, correction=corr, ip_ev=ip), ip, ip2, y, *h)
-                     for df, (ip, ip2, y, *h) in zip(dfs, ladder, strict=True)]
-            ps = passage_outcomes(chain[0][0], nc, ip_ev, ip2_ev, yield_, chain=chain, **kwargs)
+            chain = [(collisions(proj, ti, df, w, correction=corr, ip_ev=ip), ip, y, *h)
+                     for df, (ip, y, *h) in zip(dfs, ladder, strict=True)]
+            ps = passage_outcomes(chain[0][0], nc, ip_ev, yield_, chain=chain, **kwargs)
             ps = Passages(ps.e, ps.de, wi * ps.P, wi * ps.beyond, wi * ps.passages, wi * ps.collisions)
             acc = ps if acc is None else Passages(ps.e, ps.de, acc.P + ps.P, acc.beyond + ps.beyond,
                                                   acc.passages + ps.passages, acc.collisions + ps.collisions)

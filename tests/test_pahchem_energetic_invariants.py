@@ -22,9 +22,8 @@ _CACHE = {}
 
 
 def _ladder(ip0, n=6, step=3.0):
-    """[(IP, IP2, yield)] of a ladder rising by ``step`` per charge (Jochims+96 yields)."""
-    return [(ip0 + step * k, ip0 + step * (k + 1), lambda E, i=ip0 + step * k: photo.yield_jochims1996(E, i))
-            for k in range(n)]
+    """[(IP, yield)] of a ladder rising by ``step`` per charge (Jochims+96 yields)."""
+    return [(ip0 + step * k, lambda E, i=ip0 + step * k: photo.yield_jochims1996(E, i)) for k in range(n)]
 
 
 def _none_collision(nc, sigma):
@@ -53,8 +52,8 @@ def test_chain_passages_conserve_crossings_and_collisions(nc, nh, ip, proj, tu):
     t = tu * (1.0 if proj.is_electron else proj.nucleons)
     lad = _ladder(ip)
     chain = [(im.collisions(proj, t, im.oscillator_strength(nc, nh, k, w, "octopus_library"), w,
-                            correction=im.low_speed_correction(proj, t), ip_ev=a), a, b, f)
-             for k, (a, b, f) in enumerate(lad)]
+                            correction=im.low_speed_correction(proj, t), ip_ev=a), a, f)
+             for k, (a, f) in enumerate(lad)]
     ps = im.passage_outcomes(chain[0][0], nc, *lad[0], chain=chain, e_max=320.0, dz_max=15)
     none = _none_collision(nc, chain[0][0].total)
     assert ps.P.sum() * ps.de + ps.beyond + none == pytest.approx(ps.passages, rel=1e-12)
@@ -70,7 +69,7 @@ def test_passage_spectrum_converges_in_n_t():
     sp = cr.projectile_spectra("L", cr.STANDARD_COLUMN, heavy=False)
     out = {}
     for n_t in (48, 96):
-        ps = im.passage_spectrum(nc, nh, 0, lad[0][0], lad[0][1], sp, lad[0][2], n_t=n_t, de=1.0, e_max=320.0, dz_max=15, ladder=lad,
+        ps = im.passage_spectrum(nc, nh, 0, lad[0][0], sp, lad[0][1], n_t=n_t, de=1.0, e_max=320.0, dz_max=15, ladder=lad,
                                  uv_model="octopus_library")
         P_ = sum(v.P for v in ps.values()) * 1.0
         out[n_t] = (P_[1:].sum(), (P_.sum(axis=0) * ps["H"].e).sum())
@@ -103,7 +102,7 @@ def test_a_thermal_electron_collision_leaves_at_most_its_impact_energy(z, t_inf)
     w = im.w_grid()
     c = im.collisions(im.ELECTRON, t_hit, im.oscillator_strength(nc, nh, z, w, "octopus_library"), w, ip_ev=ip)
     de = 0.25
-    dep = im.deposition(c, ip, ip + 3.0, lambda E: photo.yield_jochims1996(E, ip), e_max=2.0 * t_hit + 10.0, de=de)
+    dep = im.deposition(c, ip, lambda E: photo.yield_jochims1996(E, ip), e_max=2.0 * t_hit + 10.0, de=de)
     for dz, r in dep.rates.items():
         assert dep.overflow[dz] == 0.0
         assert not np.any((r > 0.0) & (dep.e > t_hit + de)), dz

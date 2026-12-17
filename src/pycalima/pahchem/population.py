@@ -800,7 +800,7 @@ _ESCAPE_TABLES, _RESPONSE_MEMO = {}, {}
 
 
 def impact_ladder(mol, z, params, dz_max):
-    """[(IP, IP2, yield, hole) of charge z + k, k = 0 ... min(dz_max, top - z)]: the states a passage or an outgoing
+    """[(IP, yield, hole) of charge z + k, k = 0 ... min(dz_max, top - z)]: the states a passage or an outgoing
     electron ionises the molecule through (``impact.passage_spectrum``, ``impact.escape_outcomes``), so that its k-th
     ionisation costs IP(z + k) (pahchem audit M1). Past the top a passage destroys the molecule, and its collisions there
     take the top state's (``impact._poisson_chain``). ``hole``: None (``impact.deposition``'s partition), or for the
@@ -815,8 +815,7 @@ def impact_ladder(mol, z, params, dz_max):
             thr = float(state_threshold(mol, zk))
             e1 = np.where(E_PH > thr, E_PH - thr - electron_energy(mol, zk, params), 0.0)   # 0 where nothing ionises
             hole = lambda w, e1=e1: np.interp(w, E_PH, e1)                     # noqa: E731
-        out.append((_ladder_ip(mol, zk), _ladder_ip(mol, zk + 1),
-                    (lambda w, zk=zk: _yield(mol, min(zk, top), params, energy_ev=w)), hole))
+        out.append((_ladder_ip(mol, zk), (lambda w, zk=zk: _yield(mol, min(zk, top), params, energy_ev=w)), hole))
     return out
 
 
@@ -830,15 +829,15 @@ def escape_table(mol, z, params):
     (``Population.prepare_escape`` keeps them on disk)."""
     key = _escape_key(mol, z, params)
     if key not in _ESCAPE_TABLES:
-        ip, ip2 = _ladder_ip(mol, z), _ladder_ip(mol, z + 1)
+        ip = _ladder_ip(mol, z)
         y = lambda w: _yield(mol, z, params, energy_ev=w)               # noqa: E731
         ladder = impact_ladder(mol, z, params, ESCAPE_DZ_MAX)
         rows = []
         for t in ESCAPE_T_GRID:
             chain = [(impact.impact_collisions(impact.ELECTRON, float(t), mol.nc, mol.nh, z + k, ip_ev=ipk,
-                                               uv_model=params.uv_cross_section), ipk, ip2k, yk, hk)
-                     for k, (ipk, ip2k, yk, hk) in enumerate(ladder)]
-            P, beyond = impact.escape_outcomes(chain[0][0], mol.nc, ip, ip2, y, de=ESCAPE_DE,
+                                               uv_model=params.uv_cross_section), ipk, yk, hk)
+                     for k, (ipk, yk, hk) in enumerate(ladder)]
+            P, beyond = impact.escape_outcomes(chain[0][0], mol.nc, ip, y, de=ESCAPE_DE,
                                                e_max=float(HEAT_NODES_EV[-1]), dz_max=ESCAPE_DZ_MAX, chain=chain,
                                                partition="measured", reference_ev=photoelectron_reference(mol, params))
             if beyond > ESCAPE_BEYOND_TOL:
@@ -857,8 +856,8 @@ def _escape_key(mol, z, params):
               ESCAPE_T_GRID, ESCAPE_DE, ESCAPE_DZ_MAX, HEAT_NODES_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION,
               photo.uv_model_key(params.uv_cross_section)):
         _feed(h, v)
-    for ip, ip2, y, hole in impact_ladder(mol, z, params, ESCAPE_DZ_MAX):   # every state its collisions ionise through
-        _feed(h, (ip, ip2))
+    for ip, y, hole in impact_ladder(mol, z, params, ESCAPE_DZ_MAX):   # every state its collisions ionise through
+        _feed(h, ip)
         _feed(h, np.asarray(y(w), dtype=float))
         if hole is not None:
             _feed(h, np.asarray(hole(w), dtype=float))
@@ -1091,10 +1090,10 @@ def cr_passages(mol, z, params, protons="L", n_h2=None):
     distant ionisation leaving the photons' mean hole (partition "measured"), with z's threshold and yield."""
     from pycalima.pahchem import cosmic_rays
 
-    ip, ip2 = _ladder_ip(mol, z), _ladder_ip(mol, z + 1)
+    ip = _ladder_ip(mol, z)
     y = lambda w: _yield(mol, z, params, energy_ev=w)                   # noqa: E731
     spectra = cosmic_rays.projectile_spectra(protons, cosmic_rays.STANDARD_COLUMN if n_h2 is None else n_h2)
-    ps = impact.passage_spectrum(mol.nc, mol.nh, z, ip, ip2, spectra, y, de=CR_DE_EV,
+    ps = impact.passage_spectrum(mol.nc, mol.nh, z, ip, spectra, y, de=CR_DE_EV,
                                  e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX, partition="measured",
                                  ladder=impact_ladder(mol, z, params, CR_DZ_MAX), uv_model=params.uv_cross_section,
                                  reference_ev=photoelectron_reference(mol, params))
@@ -1125,10 +1124,10 @@ def hot_passages(mol, z, params, temperature_k):
     ``impact.maxwellian_flux``, Coulomb-focused on the charged PAH, ``impact.coulomb_focus``): as ``cr_passages``."""
     kt = 8.617333262e-5 * float(temperature_k)
     t = np.geomspace(1.0, max(HOT_T_SPAN * kt, 10.0), HOT_N_T)
-    ip, ip2 = _ladder_ip(mol, z), _ladder_ip(mol, z + 1)
+    ip = _ladder_ip(mol, z)
     y = lambda w: _yield(mol, z, params, energy_ev=w)                   # noqa: E731
     spectra = [(impact.ELECTRON, impact.maxwellian_flux(impact.ELECTRON, temperature_k, 1.0))]
-    ps = impact.passage_spectrum(mol.nc, mol.nh, z, ip, ip2, spectra, y, t_grid={"e": t}, focus=True, de=CR_DE_EV,
+    ps = impact.passage_spectrum(mol.nc, mol.nh, z, ip, spectra, y, t_grid={"e": t}, focus=True, de=CR_DE_EV,
                                  e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX, partition="measured",
                                  ladder=impact_ladder(mol, z, params, CR_DZ_MAX), uv_model=params.uv_cross_section,
                                  reference_ev=photoelectron_reference(mol, params))
@@ -1166,8 +1165,8 @@ def _hot_key(mol, z, params, temperature_k, ion):
     for v in (tuple(sorted(mol.ionisation_ev.items())), photoelectron_reference(mol, params), HOT_T_SPAN, HOT_N_T,
               photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section)):
         _feed(h, v)
-    for ip, ip2, y, hole in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
-        _feed(h, (ip, ip2))
+    for ip, y, hole in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
+        _feed(h, ip)
         _feed(h, np.asarray(y(w), dtype=float))
         if hole is not None:
             _feed(h, np.asarray(hole(w), dtype=float))
@@ -1193,8 +1192,8 @@ def _cr_key(mol, z, params, protons):
               impact.K_AUGER_EXCITATION_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION,
               photo.uv_model_key(params.uv_cross_section)):
         _feed(h, v)
-    for ip, ip2, y, hole in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
-        _feed(h, (ip, ip2))
+    for ip, y, hole in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
+        _feed(h, ip)
         _feed(h, np.asarray(y(w), dtype=float))
         if hole is not None:
             _feed(h, np.asarray(hole(w), dtype=float))
@@ -4199,7 +4198,9 @@ class Population:
 
     def _passages(self, env):
         """The passages of every source at ``env`` (cosmic rays, ``_cr_rates``; thermal electrons and ions,
-        ``_hot_rates``), summed; None when there are none."""
+        ``_hot_rates``), summed; None when there are none. The sum drops ``_hot_rates``' "knockout_c" and "knockout_h":
+        harmless, since their consumers (``destruction_rates``, the H chain) read ``_hot_rates`` directly (clean-up
+        topic 7, B4; code scan c13)."""
         srcs = [r for r in (self._cr_rates(env), self._hot_rates(env)) if r is not None]
         if not srcs:
             return None
