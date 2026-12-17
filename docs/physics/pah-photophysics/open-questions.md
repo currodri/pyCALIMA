@@ -154,8 +154,38 @@ gives the details.
 - **Carbon 1s Auger decay** takes its mean excitation of 17.3 eV from benzene, since no PAH Auger spectrum exists,
   and its double-Auger share of 9 % lies in the lower half of 7 to 12 % (a fit through the measured hydrocarbons
   gives 11 to 12 % for aromatic carbon). ({doc}`photoionisation`)
-- **Bare skeletons** take their IR cooling from a size law, and their fission
-  barriers are fitted to PAHs no larger than C₂₄. ({doc}`destruction`)
+- **C₂H₂ loss of large and pericondensed cations.** The end-ring barrier (4.50 eV) is measured on cations of up to 16 carbon
+  atoms and carried to every end ring and to dications. The pericondensed channel (7.86 eV for the cation, 7.05 eV for
+  the dication) is a DFT barrier computed for pyrene and coronene only, with anthracene$^+$'s entropy, a degeneracy of 1 and no size dependence;
+  the same barrier is applied at every $N_{\rm H}$. Transition-state frequencies of coronene$^+$ and of larger pericondensed
+  cations, and k(E) of C₂H₂ loss from a cation above 24 carbon atoms, would settle it. ({doc}`destruction`)
+- **Deep-state C₂H₂ loss.** States that have lost many H keep their end ring's barrier, or the pericondensed one. No
+  measurement or calculation exists on a dehydrogenated end ring, and for N$_{\rm H}$ = 1 the model has no carbon channel at all.
+  The deposits that the tables do not hold take the nearest same-parity state's response. Barriers of C₂H₂ loss
+  along the dehydrogenation ladder of one end-ring and one pericondensed cation would settle it. ({doc}`destruction`)
+- **The bare skeleton's IR and recurrent fluorescence.** PAHdb has bare skeletons for a few sizes (C₂₄ and C₅₄, C₆₆, C₉₆ and
+  204 neutrals of 14 to 34 carbon atoms), and the other sizes take a size law fitted to them (rms $\times$1.95 for neutrals, $\times$1.28 for
+  cations). The bare ground states are polyradicals with many spin states within a few kcal mol$^{-1}$, and BP86 gives 1.9 to
+  3.6 times less IR than B3LYP. Recurrent fluorescence is off by default (`bare_rf` is one ad hoc level at 2 eV, $10^7$ s$^{-1}$).
+  Measured RF is for C$_N^+$ rings and chains, not flakes. Electronic levels and oscillator strengths of the bright states
+  of bare C₂₄ (a singlet) and C₅₄ and C₉₆ (high spin), and IR spectra of bare flakes, would settle it. ({doc}`destruction`)
+- **Folding: size limit and rate.** The fold ($10^{15}$ s$^{-1}$, 4.0 eV) is Berné et al.'s (2015) value from molecular dynamics of
+  C₉₆ and C₃₈₄, applied to C₆₆ only, and the model takes it from $N_{\rm C} = 66$. Zhen et al. (2014) see planar C₆₀H₂₀$^+$ fragment
+  without forming a cage and C₆₆ and C₇₈ fold after losing C₂, which is the opposite order. Folding rates of other sizes and
+  charges, and the order of C₂ loss and folding, would settle it. ({doc}`destruction`)
+- **C₂ loss of the C₆₀ cage.** The opt-in `c60_cage` and `c60_berne15` replace the bare skeleton's carbon loss by the C₂ loss of
+  a C₆₀ cage. The two literature sets differ by factors of 148 at 2000 K and 18 at 3000 K, and neither is a measurement of
+  a PAH flake; the default (Léger et al. 1989, graphite) is not one either. A measured C₂ loss rate of C₆₀$^+$ and of
+  a C₆₆ cage as a function of energy would settle it. ({doc}`destruction`)
+- **The proton-emission barrier beyond C₂₄ and $q$ = 10.** Holm et al.'s DFT barrier fit covers $N_{\rm C} \le 24$ at $q$ = 3 to 10
+  (rms 0.28 eV; coronene 0.14 to 0.43 eV above it), is used to $N_{\rm C}$ = 400, and its transition state is the H loss's. Their
+  C₂H₂$^+$ emission barrier (naphthalene) is lower than the proton's. Barriers and transition-state frequencies of proton and
+  C₂H₂$^+$ emission from PAH ions of 54 or more carbon atoms and charges above 3 would settle it. ({doc}`destruction`)
+- **The top charge for $N_{\rm C} \ge 60$.** Holm et al.'s stable ions are of up to 24 carbon atoms, and C₆₀ is
+  the only anchor above that (12 charges seen intact, 14 computed; the model gives 12). Chabot et al.'s (2020) $4/60$
+  is a boundary for hot ions. The top of larger PAHs is the grain law's emission term, an extrapolation. A measured
+  or calculated highest charge of a PAH of 54 or more carbon atoms (coronene's larger relatives, a fullerene above C₆₀) would
+  settle it. ({doc}`destruction`)
 - **Cosmic rays.** The secondary electrons are not included, and the
   cosmic-ray-induced UV is Heays et al. (2017)'s. ({doc}`energetic-particles`)
 - **H on intact and super-hydrogenated anions.** Nothing is measured. Demarais et al. (2012) saw associative detachment on
@@ -216,6 +246,7 @@ gives the details.
 - Vibrational modes, ionisation potentials and electron affinities along the
   hydrogenation ladder, beyond what our own B3LYP calculations cover.
 - Barriers and k(E) for H and H₂ loss of neutral, anionic and large (above 24 carbon atoms) PAHs, site by site, and the rate of H + a neutral PAH radical.
+- Barriers and k(E) of C₂H₂ loss from large and dehydrogenated cations, and the electronic levels of bare carbon flakes.
 - UV cross sections of each charge and hydrogenation state, and gas-phase spectra of compact neutral PAHs of
   54 or more carbon atoms to test the band positions.
 - Photo-ion recombination rates of cations of 24 or more carbon atoms or of C₆₀⁺ (none measured above C₁₆), and
