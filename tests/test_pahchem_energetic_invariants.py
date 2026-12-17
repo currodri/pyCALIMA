@@ -226,14 +226,17 @@ def _pop1(params, name="C24H12 (18)"):
 
 def test_cosmic_rays_at_zero_zeta_are_bitwise_the_population_without_them():
     """F-2: with ``Params.cosmic_rays`` and zeta = 0 the cell has no passages, keeps its plain shape and live set, and
-    every result is bitwise the population's without the flag; with zeta > 0 every charge is live."""
-    a, b = _pop1(Params()), _pop1(Params(cosmic_rays=True))
-    for env in (Environment("dark", 1e-3, 1.0, 1e-4, 10.0, None), Environment("diffuse", 1.7, 50.0, 8e-3, 80.0, None)):
-        assert np.array_equal(a.charge_matrix(env), b.charge_matrix(env))
-        da, db = a.destruction_rates(env), b.destruction_rates(env)
-        assert set(da) == set(db) and all(np.array_equal(da[k], db[k]) for k in da)
-        assert np.array_equal(a.photoelectric_heating(env)[0], b.photoelectric_heating(env)[0])
-        assert b._shape(env) == P.field_shape(env) and not isinstance(b._shape(env), P._PassageShape)
+    every result is bitwise the population's without the flag, for either chain; with zeta > 0 every charge is live.
+    The flag is the default since L1 (the user's D8), so the defaults at zeta = 0 are unchanged by it."""
+    assert Params().cosmic_rays
+    for chain in ("charge_averaged", "joint"):
+        a, b = _pop1(Params(cosmic_rays=False, hydrogen_chain=chain)), _pop1(Params(cosmic_rays=True, hydrogen_chain=chain))
+        for env in (Environment("dark", 1e-3, 1.0, 1e-4, 10.0, None), Environment("diffuse", 1.7, 50.0, 8e-3, 80.0, None)):
+            assert np.array_equal(a.charge_matrix(env), b.charge_matrix(env))
+            da, db = a.destruction_rates(env), b.destruction_rates(env)
+            assert set(da) == set(db) and all(np.array_equal(da[k], db[k]) for k in da)
+            assert np.array_equal(a.photoelectric_heating(env)[0], b.photoelectric_heating(env)[0])
+            assert b._shape(env) == P.field_shape(env) and not isinstance(b._shape(env), P._PassageShape)
     lit = replace(env, zeta_cr=1e-16)
     assert isinstance(b._shape(lit), P._PassageShape) and np.array_equal(b._live(b._shape(lit)), b.present)
 

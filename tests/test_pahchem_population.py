@@ -435,7 +435,7 @@ def test_cosmic_rays_ionise_in_the_dark_and_deposit_what_their_passages_leave():
     mol = next(m for m in _library() if m.nc <= 24)
     dark = lambda zeta: Environment("dark", 1e-2, 1e3, 1e-6, 20.0, None, optical_isrf=0.0, zeta_cr=zeta)  # noqa: E731
     with pytest.raises(ValueError, match="cosmic_rays"):
-        population.Population([mol], WINDOWS).charge_matrix(dark(1e-16))
+        population.Population([mol], WINDOWS, params=Params(cosmic_rays=False)).charge_matrix(dark(1e-16))
     pop = population.Population([mol], WINDOWS, params=Params(cosmic_rays=True))
     zs = np.array(pop.zs, dtype=float)
     zbar = [float(pop.charge_matrix(dark(z))[0] @ zs) for z in (0.0, 1e-16, 1e-15)]

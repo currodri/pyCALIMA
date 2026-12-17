@@ -206,9 +206,10 @@ class Params:
     photoelectron_partition: float | str = photo.PHOTOELECTRON_PARTITION
     # population only: cosmic-ray passages (impact.passage_spectrum of cosmic_rays.standard_spectra, per unit
     # Environment.zeta_cr) in the charge chain (+dz steps) and as deposits (E* on population.HEAT_NODES_EV, the state's own
-    # with dz = 0). Every charge state is then live, so it costs bases the photons alone would not need; False: an
-    # Environment with zeta_cr > 0 raises
-    cosmic_rays: bool = False
+    # with dz = 0), with the CR-induced UV field (cr_uv, clean-up topic 7, J1). Every charge state is then live in the
+    # cells with zeta_cr > 0, so they cost bases the photons alone would not need; at zeta_cr = 0 nothing changes (F-2).
+    # Default True since clean-up topic 7 (L1, the user's D8); False: an Environment with zeta_cr > 0 raises
+    cosmic_rays: bool = True
     # population only: every charge state of the ladder live in every cell, whatever the field and the passages
     # (Population._live). gsd.pah_kernels needs one state set across all its bases; it adds no process and changes no
     # rate (a state the cell does not reach keeps f = 0). Until clean-up topic 7 (F-2) Params.cosmic_rays did this in
