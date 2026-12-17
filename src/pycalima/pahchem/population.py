@@ -1178,7 +1178,8 @@ HOT_T_SPAN, HOT_N_T = 40.0, 48
 
 def hot_passages(mol, z, params, temperature_k):
     """Thermal electrons' passages through charge z per unit n_e [cm^-3] at ``temperature_k`` (Maxwellian,
-    ``impact.maxwellian_flux``, Coulomb-focused on the charged PAH, ``impact.coulomb_focus``): as ``cr_passages``."""
+    ``impact.maxwellian_flux``, focused on the PAH by its charge and the electron's image, ``impact.coulomb_focus``'s
+    DS87 default since clean-up topic 7, I1): as ``cr_passages``."""
     kt = 8.617333262e-5 * float(temperature_k)
     t = np.geomspace(1.0, max(HOT_T_SPAN * kt, 10.0), HOT_N_T)
     ip = _ladder_ip(mol, z)
@@ -1204,8 +1205,8 @@ def hot_ion_passages(mol, z, temperature_k, ion):
 #: bump when ``hot_passages``, ``hot_ion_passages`` or the collisions of ``impact`` they take change, so stored passages
 #: are rebuilt (2, 2026-11-30: the portable keys of ``_feed``; the passages are unchanged; 3, clean-up topic 7 C1-C2:
 #: Params.photoelectron_partition and the module constants read in the key, ``_collision_constants``, ``_ion_constants``;
-#: 4, G-1: a close ionisation keeps the distant hole)
-HOT_VERSION = 4
+#: 4, G-1: a close ionisation keeps the distant hole; 5, I1: DS87 focusing)
+HOT_VERSION = 5
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
@@ -1809,8 +1810,8 @@ def capture_stop_factors(mol, z, temperature_k, params, p_stop, p_stop0=None):
     (``Params.hot_gas``) when a captured electron must lose its energy in the molecule (Weingartner & Draine 2001,
     Sect. 3.1; ``p_stop`` = ``capture_stopping``). An arrival at E sticks with the effective low-energy sticking s
     (``attachment_sticking`` x ``_capture_factor``) up to the stopping peak, and with min(s, P_stop(E)) above it, the
-    bound of energy conservation (the user's choice, 2026-11-04). Arrivals weigh E exp(-E/kT) (1 - U/E), classical
-    focusing.
+    bound of energy conservation (the user's choice, 2026-11-04). Arrivals weigh E exp(-E/kT) g(E), with
+    ``impact.coulomb_focus``'s DS87 g, as ``hot_passages`` (clean-up topic 7, I1; before, the classical 1 - U/E).
 
     The peak (clean-up topic 7, D-1; a modelling rule, no PAH data, UNRESOLVED U54) is max(argmax of P_stop on
     CAPTURE_STOP_EV, t0 + U): t0 the neutral's argmax (``p_stop0``, ``capture_stopping`` of z = 0, computed if None;
@@ -1830,7 +1831,8 @@ def capture_stop_factors(mol, z, temperature_k, params, p_stop, p_stop0=None):
     s = (attachment_sticking(mol, temperature_k, params) if z == 0 else 1.0) * _capture_factor(mol, z, params,
                                                                                                temperature_k)
     e = np.geomspace(1e-3 * kt, 50.0 * kt, 400)
-    w = impact._trapezoid_weights(np.log(e)) * e * e * np.exp(-e / kt) * np.clip(1.0 - u / e, 0.0, None)
+    w = impact._trapezoid_weights(np.log(e)) * e * e * np.exp(-e / kt) * impact.coulomb_focus(impact.ELECTRON, z,
+                                                                                                mol.nc, e)[0]
     if s <= 0.0 or w.sum() <= 0.0:
         return 1.0, 1.0, 1.0
     p0 = capture_stopping(mol, 0, params) if p_stop0 is None else p_stop0

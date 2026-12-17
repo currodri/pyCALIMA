@@ -959,7 +959,7 @@ def multifragmentation_energy(nc: int, charge) -> np.ndarray:
 
 
 def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, spectra, yield_,
-                     n_t: int = 48, w=None, t_grid=None, focus: bool = False, ladder=None, *, uv_model: str,
+                     n_t: int = 48, w=None, t_grid=None, focus: bool | str = False, ladder=None, *, uv_model: str,
                      **kwargs) -> dict:
     """{projectile name: Passages} with rates per molecule: P [s^-1 eV^-1], and beyond,
     passages and collisions [s^-1], from int j(T) Passages(T) dT.
@@ -968,7 +968,8 @@ def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, spectra, yield
     integrated as 4 pi int j Passages dT; ``kwargs`` go to
     ``passage_outcomes``. ``t_grid``: {projectile name: kinetic energies [eV]} instead of
     the cosmic rays' (electrons 1 keV-1 PeV, nuclei from T_MIN_PER_U_EV per nucleon).
-    ``focus``: the Coulomb focusing of thermal particles on a charged PAH (``coulomb_focus``).
+    ``focus``: the focusing of thermal particles on the PAH (``coulomb_focus``), one of FOCUS_MODELS or True for its
+    default; False: none.
     ``ladder`` = [(IP, yield[, hole[, k_escape]]) with 0, 1, ... charges added]: the collisions after k ionisations are on
     charge ``charge`` + k's oscillator strengths, IP and yield (``passage_outcomes``' chain); None: all at ``charge``.
     ``uv_model``: ``oscillator_strength``'s.
@@ -984,11 +985,14 @@ def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, spectra, yield
             t = np.geomspace(1.0e3, 1.0e12, n_t)
         else:
             t = np.geomspace(T_MIN_PER_U_EV * proj.nucleons, 1.0e11 * proj.nucleons, n_t)
-        g, t_hit = coulomb_focus(proj, charge, nc, t) if focus else (np.ones_like(t), t)
+        g, t_hit = (coulomb_focus(proj, charge, nc, t, *(() if focus is True else (focus,))) if focus
+                    else (np.ones_like(t), t))
         wt = _trapezoid_weights(np.log(t)) * t * np.asarray(j(t), dtype=float) * g
         acc = None
         for ti, wi in zip(t_hit, wt):
             if wi <= 0.0:
+                continue
+            if ti <= 0.0:                  # in below the Coulomb barrier (``coulomb_focus``): no collision
                 continue
             corr = low_speed_correction(proj, ti)
             chain = [(collisions(proj, ti, df, w, correction=corr, ip_ev=ip), ip, y, *h)
@@ -1013,14 +1017,60 @@ def maxwellian_flux(proj: Projectile, temperature_k: float, density: float):
     return j
 
 
-def coulomb_focus(proj: Projectile, charge: int, nc: int, t_ev):
-    """(g, T at impact) of a projectile reaching a PAH of ``charge``: classically, through the potential U = q Z e^2 / R on
-    Micelotta's disc (R = 0.9 sqrt(N_C) A; q = -1 for electrons, z for nuclei), the passage rate scales by g = 1 - U / T
-    (> 1 attracted, 0 below a repulsive barrier) and the particle arrives with T - U. Matters for thermal particles only:
-    U = 2.7 eV for an electron on C24+, T ~ 8.6 eV at 1e5 K."""
+#: ``coulomb_focus``'s forms: Draine & Sutin (1987)'s energy-resolved Coulomb plus image potential (the default since
+#: clean-up topic 7, I1, the user's D4(b)), and the Coulomb potential alone (before; kept for comparison)
+FOCUS_MODELS = ("ds87", "classical")
+
+
+def ds87_cross_section(eps, nu: float) -> np.ndarray:
+    """Draine & Sutin (1987)'s reduced cross section sigma~(eps, nu) = sigma / (pi a^2) of a point charge q reaching a
+    conducting sphere of radius a and charge nu q, through the Coulomb and image potential
+    phi(x) = nu / x - 1 / (2 x^2 (x^2 - 1)) (their eq. 2.4; x = r / a, energies in q^2 e^2 / a): the largest (b / a)^2
+    whose orbit reaches x = 1, the minimum over x > 1 of x^2 (1 - phi(x) / eps), 0 where it is negative.
+    eps = T a / (q^2 e^2), T the energy at infinity.
+
+    x^2 (1 - phi / eps) is convex on x > 1 (its second derivative 2 + (3 x^2 + 1) / (eps (x^2 - 1)^3) > 0), so its
+    minimum is the root of the derivative, found by bisection in ln(x - 1). The Maxwellian flux average
+    int u e^-u sigma~(u tau) du is DS87's J~(tau, nu) itself; ``J_function_DS87``'s fits (their eqs. 3.3-3.6) are
+    exact at nu = 0 and 1-4 % off elsewhere at tau >~ 0.03 (more where repulsive and tau << nu, where J~ ~ e^(-nu/tau))."""
+    eps = np.asarray(eps, dtype=float)
+    lo = np.full_like(eps, np.log(1e-12))
+    hi = np.log(1.0 + (abs(nu) + 1.0) / (2.0 * eps) + 1.0)
+    for _ in range(100):
+        mid = 0.5 * (lo + hi)
+        x = 1.0 + np.exp(mid)
+        rising = 2.0 * eps * x - nu - x / (x * x - 1.0) ** 2 >= 0.0
+        lo, hi = np.where(rising, lo, mid), np.where(rising, mid, hi)
+    x = 1.0 + np.exp(0.5 * (lo + hi))
+    return np.clip(x * x - nu * x / eps + 1.0 / (2.0 * eps * (x * x - 1.0)), 0.0, None)
+
+
+def coulomb_focus(proj: Projectile, charge: int, nc: int, t_ev, focus: str = "ds87"):
+    """(g, T at impact) of a projectile of kinetic energy T at infinity reaching a PAH of ``charge``, on Micelotta's disc
+    radius R = 0.9 sqrt(N_C) A, the one ``chemistry.electron_capture`` takes. g scales the passage rate:
+
+    - ``focus="ds87"`` (the default since clean-up topic 7, I1; the user's D4(b)): ``ds87_cross_section`` at
+      eps = T R / (q^2 e^2), nu = Z / q (q = -1 for electrons, z for nuclei), the Coulomb focusing and the projectile's
+      image potential on a conducting sphere, as ``electron_capture``'s J~ for the same electrons. Its flux average is
+      J~: on C24H12 at 1e4 K 14.9, 3.4, 1.9, 1.7x the classical g for Z = -1, 0, +1, +2; 1.2-1.3x at 1e6 K.
+    - ``"classical"`` (before): the Coulomb potential U = q Z e^2 / R alone, g = 1 - U / T (> 1 attracted, 0 below a
+      repulsive barrier).
+
+    Either way the projectile arrives with T - U (the image potential diverges at a conducting surface; its energy
+    there is not followed), at least 0: below the Coulomb barrier, where only the image attraction lets it in, it
+    arrives with nothing to give (E* 0). Matters for thermal particles only: U = 2.7 eV for an electron on C24+,
+    T ~ 8.6 eV at 1e5 K."""
+    if focus not in FOCUS_MODELS:
+        raise ValueError(f"focus must be one of {FOCUS_MODELS}, not {focus!r}")
     t = np.asarray(t_ev, dtype=float)
-    u = (-1.0 if proj.is_electron else float(proj.z)) * float(charge) * E2_EV_CM / disc_radius_cm(nc)
-    return np.clip(1.0 - u / t, 0.0, None), np.maximum(t - u, 0.0)
+    q = -1.0 if proj.is_electron else float(proj.z)
+    e2_r = E2_EV_CM / disc_radius_cm(nc)
+    u = q * float(charge) * e2_r
+    if focus == "classical" or q == 0.0:
+        g = np.clip(1.0 - u / t, 0.0, None)
+    else:
+        g = ds87_cross_section(t / (q * q * e2_r), float(charge) / q)
+    return g, np.maximum(t - u, 0.0)
 
 
 # --- thermal ions: electronic friction and elastic collisions (Micelotta, Jones & Tielens 2010a, b) -------------------
@@ -1161,7 +1211,7 @@ def knock_on(element: str, t_ev, t0_ev: float, target: str = "C"):
 
 def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: float = 1.0, charge: int = 0,
                          ion_charge: int = 1, nh: int = 0, n_t: int = 48, de: float = 1.0, e_max: float = 512.0,
-                         dz_max: int = 15, t0_ev: dict = KNOCKOUT_T0_EV):
+                         dz_max: int = 15, t0_ev: dict = KNOCKOUT_T0_EV, focus: str = "ds87"):
     """(Passages, {target: knock-outs [s^-1]}) per molecule of a thermal gas of ions of ``element`` and charge
     ``ion_charge`` at ``temperature_k`` and ``density`` [cm^-3] on C_{nc}H_{nh} of ``charge``.
 
@@ -1178,7 +1228,7 @@ def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: f
       it). The molecule's shadowing of its own atoms is not followed: Chen+14's Monte Carlo puts whole-molecule cross
       sections at 0.44 (H) and 0.74 (He) of the atoms' sum, for their own per-atom cross section.
 
-    Maxwellian fluxes (``maxwellian_flux``) Coulomb-focused on the charged PAH (``coulomb_focus``). ``P[dz, k]`` and
+    Maxwellian fluxes (``maxwellian_flux``) focused on the PAH (``coulomb_focus`` with ``focus``). ``P[dz, k]`` and
     ``e`` are as for ``passage_outcomes``: each chord's deposit is split between the grid points E_k = k de about it,
     keeping its mean, and those beyond ``e_max`` go to ``beyond``.
     """
@@ -1193,7 +1243,7 @@ def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: f
     P = np.zeros((dz_max + 1, n_bins + 1))
     beyond = passages = 0.0
     t = np.geomspace(1e-2 * kt, 40.0 * kt, n_t)
-    g, t_hit = coulomb_focus(proj, charge, nc, t)
+    g, t_hit = coulomb_focus(proj, charge, nc, t, focus)
     wt = _trapezoid_weights(np.log(t)) * t * j(t) * g
     # the elastic stopping below threshold per C atom of the column: the targets' per-atom values, by their numbers
     below = sum((knock_on(element, t_hit, t0_ev[x], x)[1] * counts[x] / nc for x in targets), np.zeros_like(t))
@@ -1218,7 +1268,7 @@ def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: f
         m1, m2 = ATOMS[element][1], ATOMS[x][1]
         e0 = max(t0_ev[x] * (m1 + m2) ** 2 / (4.0 * m1 * m2) + u_ev, 0.0)
         tk = e0 + kt * np.concatenate([[0.0], np.geomspace(1e-4, 40.0, 95)])
-        gk, tk_hit = coulomb_focus(proj, charge, nc, tk)
+        gk, tk_hit = coulomb_focus(proj, charge, nc, tk, focus)
         sigma, _ = knock_on(element, tk_hit, t0_ev[x], x)
         knockouts[x] = float(counts[x] * np.sum(_trapezoid_weights(tk) * 4.0 * np.pi * j(tk) * gk * sigma))
     return Passages(e, de, P / de, beyond, passages, passages), knockouts

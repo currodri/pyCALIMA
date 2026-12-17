@@ -158,11 +158,37 @@ def test_maxwellian_flux_and_coulomb_focus_of_thermal_particles():
     v_mean = im.C_CM_S * np.sqrt(8.0 * kt / (np.pi * im.ELECTRON.rest_ev))
     assert 4.0 * np.pi * np.trapezoid(j(t), t) == pytest.approx(n * v_mean, rel=1e-3)
     t = np.array([1.0, 10.0, 100.0])
-    g, hit = im.coulomb_focus(im.ELECTRON, 2, 24, t)
+    g, hit = im.coulomb_focus(im.ELECTRON, 2, 24, t, "classical")
     assert np.all(g > 1.0) and np.all(hit > t)
-    g, hit = im.coulomb_focus(im.ELECTRON, -1, 24, t)
+    g, hit = im.coulomb_focus(im.ELECTRON, -1, 24, t, "classical")
     assert g[0] == 0.0 and np.all(g[1:] < 1.0) and np.all(hit[1:] < t[1:])
-    assert np.array_equal(im.coulomb_focus(im.PROTON, 0, 24, t)[0], np.ones(3))
+    assert np.array_equal(im.coulomb_focus(im.PROTON, 0, 24, t, "classical")[0], np.ones(3))
+    # DS87 adds the image attraction: more arrivals at every charge, the same impact energy, the excess fading with T
+    for proj in (im.ELECTRON, im.PROTON):
+        for z in (-1, 0, 1, 2):
+            gc, hc = im.coulomb_focus(proj, z, 24, t, "classical")
+            gd, hd = im.coulomb_focus(proj, z, 24, t)
+            assert np.all(gd >= gc) and np.array_equal(hd, hc)
+            assert gd[2] / gc[2] < gd[1] / gc[1]
+
+
+@pytest.mark.parametrize("z", [-1, 0, 1, 2, 3])
+def test_ds87_focusing_averages_to_j_tilde(z):
+    """G-DS87 (clean-up topic 7, I1): the Maxwellian flux average of ``coulomb_focus``'s DS87 g for electrons on C24H12,
+    int u e^-u g(u kT) du, is Draine & Sutin's J~ (``chemistry.electron_capture``'s): exactly at Z = 0 (1e-6), and within
+    their fits' accuracy (5 %) at Z = -1 ... +3, 1e3-1e7 K. As the image term vanishes (eps -> infinity, as a -> infinity
+    at fixed T) it is the classical 1 - nu / eps, the image adding ~sqrt(2 / eps): 1e-3 at eps 1e7."""
+    from pycalima.models.PAH_photophysics.pah_charge_utils import J_function_DS87
+
+    a = im.disc_radius_cm(24)
+    u = np.exp(np.linspace(-14.0, 6.0, 20001))
+    for T in (1e3, 1e4, 1e5, 1e6, 1e7):
+        kt = 8.617333262e-5 * T
+        g, _ = im.coulomb_focus(im.ELECTRON, z, 24, u * kt)
+        jt = np.trapezoid(u * u * np.exp(-u) * g, np.log(u))
+        assert jt == pytest.approx(J_function_DS87(z, -1, a, T), rel=1e-6 if z == 0 else 0.05)
+    eps = np.array([1e7, 1e8])
+    np.testing.assert_allclose(im.ds87_cross_section(eps, -z), 1.0 + z / eps, rtol=1e-3)
 
 
 def test_disc_chords_hold_the_disc_s_electrons_and_atoms():
@@ -211,9 +237,10 @@ def test_knock_on_starts_at_the_critical_energy_and_leaves_the_rest_as_heat():
 def test_thermal_ion_heat_and_knock_outs():
     """``thermal_ion_passages``: the heat in the grid is the friction and elastic stopping of every chord (``disc_chords``'
     sums), to the grid's split; at MJT's T_0 the He knock-outs at 1e5 K are twice Micelotta+10b's nuclear-dominated fit
-    (their factor 1/2, which is dropped); a cation draws fewer of them than the neutral, an anion more."""
+    (their factor 1/2, which is dropped); a cation draws fewer of them than the neutral, an anion more. Without focusing
+    (``focus="classical"`` on the neutral, MJT's convention); DS87's image attraction on the neutral adds 1.6x."""
     nc, t = 50, 1e5
-    ps, ko = im.thermal_ion_passages(nc, "He", t)
+    ps, ko = im.thermal_ion_passages(nc, "He", t, focus="classical")
     assert ps.beyond == 0.0 and ps.P[1:].sum() == 0.0 and set(ko) == {"C"}
     kt = 8.617333262e-5 * t
     tt = np.geomspace(1e-2 * kt, 40.0 * kt, 48)
@@ -226,7 +253,9 @@ def test_thermal_ion_heat_and_knock_outs():
     assert (ps.P[0] * ps.e).sum() * ps.de == pytest.approx(heat, rel=1e-6)
     x = np.log10(t)
     fit = 10.0 ** sum(c * x**i for i, c in enumerate((-971.448, 770.259, -245.561, 38.8995, -3.05787, 0.0954303)))
-    assert im.thermal_ion_passages(nc, "He", t, t0_ev={"C": 7.5})[1]["C"] / (fit / 0.1) == pytest.approx(2.0, rel=0.15)
+    assert im.thermal_ion_passages(nc, "He", t, t0_ev={"C": 7.5}, focus="classical")[1]["C"] / (fit / 0.1) == \
+        pytest.approx(2.0, rel=0.15)
+    assert im.thermal_ion_passages(nc, "He", t)[0].passages / ps.passages == pytest.approx(1.6, rel=0.1)
     ko_z = [im.thermal_ion_passages(nc, "H", t, charge=z)[1]["C"] for z in (-1, 0, 2)]
     assert ko_z[0] > ko_z[1] > ko_z[2] > 0.0
 
