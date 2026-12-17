@@ -70,8 +70,8 @@ size, and to dications: an **assumption**.
 A molecule that has lost many H keeps its end ring, so its C₂H₂ loss belongs to the ring and not to the number of H. The
 states $N_{\rm H} = 2 \ldots N_{\rm H,0}-4$ lie deeper than the ladder that the hydrogenation chain follows with its own
 modes ({doc}`hydrogenation`). They lose C₂H₂ with the same $E_0$ on their own stripped modes, in tables of their own
-(about a minute of computation per state, stored on disk). Explicit tables differ from the rate of the nearest
-computed state by up to a factor 15, so the model uses them. The deposits these tables do not hold (the energy that an
+(about a minute of computation per state, stored on disk); taking the rate of the nearest computed state instead
+would be wrong by up to a factor 15. The deposits these tables do not hold (the energy that an
 electron capture leaves, for example) take the response of the same-parity $N_{\rm H,0}-2$ or $N_{\rm H,0}-3$ state, an
 **assumption**.
 
