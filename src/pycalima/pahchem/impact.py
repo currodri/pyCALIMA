@@ -51,6 +51,7 @@ import scipy.fft
 from scipy.special import gammainc, gammaln
 
 from pycalima import _paths
+from pycalima.models.dust_charge import disruption as _disruption
 from pycalima.pahchem import photo
 
 E2_EV_CM = 1.439964548e-7                         # e^2 [eV cm]
@@ -817,6 +818,13 @@ def rrkm_whitten_rabinovitch(freqs_cm, channel: Channel, energy_ev) -> np.ndarra
 class FragmentationChain:
     """Expected atoms lost after a deposit of internal energy E*.
 
+    A comparison path (clean-up topic 6, G3; the user's D8 of 2026-12-16; topic 7 decides on retirement): with
+    ``destruction_rates`` and ``lifetime_yr`` below it serves ``check_cr_impact`` and the tests, not ``Population``. It
+    counts a molecule destroyed when it loses N_C / 3 of its carbon (Micelotta+11) or multifragments, while
+    ``Population.destruction_rates`` counts every loss event (any carbon lost, an explosion, a passage beyond), its
+    lifetime 1 / "events". Its kinetic release per loss is ~1 kT_micro, against Klots' ~2 kT (~3 % of the energy per
+    fragment, an estimate).
+
     Above the dissociation onset, a hot PAH loses one fragment after another,
     each loss chosen with branching k_c / sum k. Each loss removes its barrier
     plus a kinetic release ~ k T_micro (Klots), until the remainder cools by
@@ -891,11 +899,6 @@ class FragmentationChain:
         return np.interp(np.asarray(energy_ev, dtype=float), self.e, self.radiated)
 
 
-#: The highest charge a cold PAH holds, per carbon: floor(0.2 N_C) gives the thermodynamic limits of Holm+11
-#: (DFT; q = 2, 2, 2, 3, 4 for naphthalene, biphenylene, anthracene, pyrene, coronene) and the C60^12+ seen intact
-#: (14 computed, Diaz-Tendero+05). Metastable ions reach one more at C14-C16 (PAH^3+, Lee+22; pyrene^4+, Lawicki+11),
-#: ovalene^3+ and HBC^3+ are seen intact (Zhen+15). Beyond C60 an extrapolation; confidence C.
-COLD_CHARGE_PER_C = 0.2
 #: Chabot+20 Fig. 7 (C60, after Qian+13 and Martin+08): the internal energy [eV] at which multifragmentation and fission
 #: are equally probable, 105 eV at q = 3 and 60 eV at q = 5 (read from the figure, +-5 eV). Chabot+20 scale it to every
 #: size as Q/N_C and E*/N_C; along their CR internal energy (~20 eV per charge) it crosses at Q/N_C ~ 4/60, the
@@ -908,8 +911,16 @@ COULOMB_CHARGE_PER_C = 4.0 / 60.0
 #: (a, b) of the fission barrier for proton emission, B = a - b q / sqrt(N_C) [eV]: Holm+11 (J. Chem. Phys. 134, 044301)
 #: Fig. 7, B3LYP/6-31G(d) for naphthalene, biphenylene, anthracene, pyrene and coronene at q = 3-10 (23 points read from
 #: the figure, +-0.1-0.2 eV; rms 0.28 eV about the fit, against 0.53 for q / N_C). q / sqrt(N_C) is the charge over the
-#: disc's radius: the Coulomb energy that lowers the barrier. Confidence C (DFT, 5 molecules, N_C <= 24)
-FISSION_BARRIER = (6.30, 2.88)
+#: disc's radius: the Coulomb energy that lowers the barrier. Confidence C (DFT, 5 molecules, N_C <= 24). The shared
+#: disruption law's constant, aliased (clean-up topic 6, G1; one definition, ``disruption.HOLM11_BARRIER``).
+#:
+#: Its range (clean-up topic 6, G2): fitted to N_C <= 24 at q 3-10 (rms 0.279 eV); coronene sits +0.14 to +0.43 eV above
+#: the fit, and the fit reaches B = 0 at q 10.7 for coronene where Holm+11 still have 0.85 eV. It is used up to N_C 400
+#: and q 40. The top charge (``coulomb_limit``, the disruption law) and this barrier have different anchors: B(top + 1)
+#: is 0.4-3.4 eV where the law says the step past the top explodes (thermodynamic tops: C24 3.4, C54 2.0, C96 0.4 eV)
+#: or emits at once (emission-limited tops: 0.40-0.54 eV). Holm+11's C2H2+ emission barrier (naphthalene only) may lie
+#: below the proton's
+FISSION_BARRIER = _disruption.HOLM11_BARRIER
 
 
 def fission_barrier(nc: int, charge) -> np.ndarray:
@@ -924,8 +935,9 @@ def coulomb_limit(nc: int, law=None) -> int:
     a = 10 A (N_C / 468)^1/3 (density ``disruption.RHO_PAH``). The same law gives the grain bins theirs, so the top has
     no jump at the molecule-grain seam (the user's choice, 2026-12-09; CALIMA_GSD_dev studies/disruption_law_20261208).
 
-    - The thermodynamic limit floor(``COLD_CHARGE_PER_C`` N_C) (Holm+11's DFT, coronene4+ and C60^12+ seen intact)
-      binds up to N_C 99.
+    - The thermodynamic limit floor(q_th N_C), q_th = 0.2 (``disruption.DisruptionLaw.q_th``: Holm+11's DFT, q = 2, 2,
+      2, 3, 4 for naphthalene, biphenylene, anthracene, pyrene and coronene; C60^12+ seen intact, 14 computed by
+      Diaz-Tendero+05, where the law gives 12), binds up to N_C 99.
     - Above it the emission limit, (E_inf a^2 / e)^2 + c_em^2 N_C with c_em from C60's q = 14 (Diaz-Tendero+05):
       C110 20, C150 24, C216 29, C400 40. A step past such a top emits an ion instead of exploding (``Population._routed``).
       Holm+11's proton-emission barrier (``FISSION_BARRIER``, c_em = 2.19), this function's rule from 2026-11-04 to
@@ -1226,7 +1238,8 @@ def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: f
 
 def destruction_rates(spectrum: dict, nc: int, nh: int, charge: int, chain: FragmentationChain,
                       coulomb: str = "cold_and_hot", law=None) -> dict:
-    """Per projectile: the rates [s^-1 per molecule] of what passages do to C_{nc}H_{nh}^Z.
+    """Per projectile: the rates [s^-1 per molecule] of what passages do to C_{nc}H_{nh}^Z. A comparison path with its
+    own definition of destruction (``FragmentationChain``; not ``Population.destruction_rates``'s).
 
     ``spectrum`` is a ``passage_spectrum`` result. The keys are:
 
@@ -1270,6 +1283,7 @@ def destruction_rates(spectrum: dict, nc: int, nh: int, charge: int, chain: Frag
 
 def lifetime_yr(rates: dict, nc: int) -> float:
     """1 / (destroyed + carbon / (N_C / 3)) in years: Micelotta's 1/3-of-the-carbon criterion,
-    applied to the gradual loss, plus the passages that destroy outright."""
+    applied to the gradual loss, plus the passages that destroy outright. Not ``Population``'s lifetime, 1 / "events"
+    (``FragmentationChain``)."""
     r = sum(v["destroyed"] + v["carbon"] / (nc / 3.0) for v in rates.values())
     return float(1.0 / r / 3.15576e7) if r > 0 else np.inf

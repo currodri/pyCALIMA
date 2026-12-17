@@ -656,20 +656,34 @@ def loss_extras(mol, z, n_h, params):
 
     - "C2H2" (``Params.c2h2_loss``): only for a skeleton with catacondensed end rings (PAHdb's quartet H), degeneracy 1/2
       per end ring (Ling & Lifshitz 1998 fitted 1 for anthracene's two), the C-C stretch as reaction coordinate (as
-      ``impact``'s West+18 channel); none for pericondensed parents, which West+18 see lose no hydrocarbon fragment.
-      Only for cations and above (pahchem audit m9, the user's choice of 2026-11-06): the parameters are anthracene+'s, and
-      West+18's cations (Table 1, E0 2.6-5.2 eV) bracket them; no barrier is measured or computed for a neutral or an anion,
-      whose hot relatives (benzene, 1-naphthol, azulene at 193 nm) lose H instead. Dications and above take the cation's,
-      untested (their C2Hx+ losses are mostly charge separation).
+      ``impact``'s West+18 channel). The parameters are Ling & Lifshitz 1998 Table 2's anthracene+ (4.50 eV, +12.8 eu,
+      sigma 1); their phenanthrene+ has 3.99 eV (+12.3 eu), x19-52 faster at a fixed E: the end-ring barrier is known to a
+      4.0-4.5 eV band. For N_C >~ 30 it is anthracene+'s barrier carried to any end ring (a local reaction), untested:
+      no data above C16 (West+18 Table 1, L&L C14). Pericondensed parents take their own channel (below; until clean-up topic 6, E2, none): their
+      cations do lose C2H2 at high E or long times (West+18 p. 12 CID, Wolf+16 D 6.3 eV, Hrodmarsson+23), at ~1e-5 to 1e-4 of
+      their H loss (an estimate; clean-up topic 6, E1). Only for cations and above (pahchem audit m9, the user's choice
+      of 2026-11-06): West+18's cations (Table 1, E0 2.6-5.2 eV) bracket the parameters; no barrier is measured or
+      computed for a neutral or an anion, whose hot relatives (benzene, 1-naphthol, azulene at 193 nm) lose H instead.
+      Dications and above take the cation's, untested (their C2Hx+ losses are mostly charge separation).
+      Pericondensed cations take ``Params.c2h2_peri`` instead (the user's D3 of 2026-12-16, clean-up topic 6 E2; on by
+      default): Trinquier+17b's coronene+ / ++ direct-route barriers, 7.86 / 7.05 eV, anthracene+'s dS (a probable upper
+      bound), degeneracy 1; same E0 at every N_H >= 2 (assumed). It feeds the same "C2H2" name: a molecule has one of the
+      two channels.
     - "Hp" (``Params.fission``): proton emission from z >= +1 (to z - 1, one H less), over max(D, B): D = the member's H-loss
-      E0 + IE_H_EV - IP(z - 1 -> z) (the ladder's; within 0.1-1 eV of Holm+11's Table V), B = ``impact.fission_barrier``;
+      E0 + IE_H_EV - IP(z - 1 -> z) (the ladder's; within 0.4 eV of Holm+11's Table V: 11.0 against 11.4 eV at q 1, 7.7
+      against 8.0 at q 2), B = ``impact.fission_barrier``;
       the H-loss transition state (dS, degeneracy N_H for even N_H, the radical's for odd), an assumption: Holm+11
       computed barriers, not transition-state frequencies. A barrier at or below 0 (above the barrier's charge limit)
-      leaves the barrierless RRKM rate, E0 = 0."""
+      leaves the barrierless RRKM rate, E0 = 0. B's fit covers N_C <= 24 at q 3-10 only and its anchor is not the top
+      charge's (``impact.FISSION_BARRIER``; clean-up topic 6, G2). D takes the intact ladder's threshold at every N_H:
+      the joint chain's threshold shifts (``Population._threshold_shift``) are not applied to it (G4)."""
     out = []
     quartets = mol.edges.get("quartet", 0) / 4.0
     if params.c2h2_loss is not None and quartets > 0 and n_h >= 2 and z >= 1:
         out.append(("C2H2", float(params.c2h2_loss[0]), float(params.c2h2_loss[1]), 0.5 * quartets, 1600.0))
+    elif params.c2h2_peri is not None and quartets == 0 and n_h >= 2 and z >= 1:
+        e1, e2, ds = params.c2h2_peri
+        out.append(("C2H2", float(e1 if z == 1 else e2), float(ds), 1.0, 1600.0))
     if params.fission and z >= 1 and n_h >= 1:
         (e0_h, ds_h), deg = _h_values(n_h, params.h_even, params.h_odd, mol.nh % 2 == 1)
         d_hp = e0_h + IE_H_EV - float(state_threshold(mol, z - 1))
@@ -2453,28 +2467,71 @@ def _loss_states(freqs, einstein_a, nh, h2_ok, h, h_even, h_odd, h2, grid=None, 
 # -- the bare skeleton (N_H = 0) and its destruction (2026-11-04) ----------------------------------------------------
 #: (a, b): a bare skeleton without PAHdb modes takes its parent's ``stripped(0)`` modes (their frequencies set its state
 #: counts) with the Einstein A times R = a N_C^b, the ratio of the thermal IR power at 800 K of PAHdb v4.00's bare skeletons
-#: to their parents' stripped(0), over the 166 matched pairs (neutral parents, N_C 14-96): ~12 at N_C ~ 17, 8-11 at 20-35,
-#: 5.5 (C54), 3.4 (C66), 4.4 (C96); rms x1.98 about the law. stripped(0) lacks the C-C bands that carry a bare skeleton's
-#: emission (``PAHSpecies.stripped``), so it would cool 4-12x too slowly
-BARE_IR_LAW = (54.66, -0.522)
+#: to their parents' stripped(0). This law is the neutral one (z <= 0): 175 matched neutral pairs, N_C 14-96, rms x1.95
+#: about the law; ~11 at N_C 20, 6.6 (C54), 5.9 (C66), 4.7 (C96); the N_C >= 50 pairs sit -0.15 in ln below it.
+#: stripped(0) lacks the C-C bands that carry a bare skeleton's emission (``PAHSpecies.stripped``), so it would cool
+#: 4-12x too slowly. Refitted in clean-up topic 6 (D-2; before (54.66, -0.522) on 166 pairs, within 10 % at N_C 24-216)
+BARE_IR_LAW = (64.31, -0.571)
+#: (a, b) and the N_C range of the cation law (z >= 1), the same ratio for PAHdb's bare cations over their cation
+#: parents' stripped(0): 18 z = +1 pairs on four skeletons (C24, C54, C66, C96), rms x1.28; N_C is held at 24 and 96
+#: outside that range (the user's D2 of 2026-12-16). A cation parent's stripped(0) already carries strong C-C bands, so
+#: the neutral law cooled the cations 2-10x too fast (carbon loss x0.05-0.44 of PAHdb's own skeletons, A3(ii)); the
+#: neutral law on the neutral parent was x3-800 off the other way. Leaving one skeleton out moves the held-out carbon
+#: loss by x0.7-2.3 (impl/d2_bare_law_loo). Dications take it too (C96++ within x0.70-1.18 of PAHdb). A fit to
+#: Bauschlicher & Ricca 2013's B3LYP intensities (PAHdb's source) on four skeletons: BP86 gives x1.9 (cation) and x3.6
+#: (dication) less IR, the stated bracket
+BARE_IR_LAW_CATION, BARE_IR_LAW_CATION_NC = (0.0505, 0.921), (24, 96)
 #: folding of a bare flake into a cage (a fullerene: the PAH gone), (A [s^-1], E_a [eV]) in the inverse-Laplace form:
-#: Berné, Montillaud & Joblin 2015 (A&A 577, A133) Table 2, from the MD of C96 by Lebedeva+12; for N_C >= BARE_FOLD_MIN_NC
-#: (C60, the smallest stable fullerene)
-BARE_FOLD, BARE_FOLD_MIN_NC = (1.0e15, 4.0), 60
+#: Berné, Montillaud & Joblin 2015 (A&A 577, A133) Table 2, a model (from the MD of C96 and C384 by Lebedeva+12, not
+#: read here); for N_C >= BARE_FOLD_MIN_NC = 66 (the user's D5 of 2026-12-16; 60 before, Berné+15's "between 60 and 66
+#: C" for the precursors, which is not a folding limit: they apply the rate to C66 only). Zhen+14 see planar C60H20+
+#: fragment without forming a cage while C66 and C78 fold, after losing C2 first; Berné+15 fold first, "by many orders of
+#: magnitude". The order here is Berné's: fold competes with C loss from N_H = 0 (UNRESOLVED U39). The change took the
+#: fold sink from the 213 library molecules with N_C 60-65 (120 at C60, 72 at C64): their bare skeletons lose carbon
+#: instead. With the pericondensed C2H2 (E2) the fold mattered only at G0 1e5 (Kurucz 40 kK cut at 13.6 eV, n_H 1e4):
+#: events x0.0054 (median; x8.6e-6 to 1), carbon x1 (up to x202); at G0 <= 1e4 its share of the events was <= 8e-13
+#: (all 213; without E2, an 8-molecule sample lived x1e6-1e9 longer at G0 1e2-1e5)
+BARE_FOLD, BARE_FOLD_MIN_NC = (1.0e15, 4.0), 66
 #: bump when ``bare_loss_table`` changes, so stored tables are rebuilt. 2 (2026-11-29): band-cut fields counted once at
 #: their edges (``fields.RadiationField.flux_on``), as the bases (BASIS_VERSION 11); 3 (2026-11-30): the portable keys of
 #: ``_feed`` (the tables are unchanged)
 BARE_VERSION = 3
+#: (Delta E [eV], k_F [s^-1]) of the bare skeleton's one effective recurrent-fluorescence level with ``Params.bare_rf``
+#: (the user's D9 of 2026-12-16, opt-in): Léger+88 eq. 3, k_RF(E) = k_F rho(E - Delta E) / rho(E), through
+#: ``cooling.recurrent_fluorescence_rates`` (f = k_F / (RF_A_PER_F nu^2) = 0.057 at 2 eV). An ad hoc stand-in, pending
+#: computed levels of bare flakes (follow-up study S-RF); it agrees with Berné+15 eq. 1 within ~10 % at the crossing
+#: (lit/scripts/rf_bare.out)
+BARE_RF_LEVEL = (2.0, 1.0e7)
+#: salts the bare tables' and yields' keys when ``Params.bare_rf`` is on (only then: the default keys are unchanged)
+BARE_RF_VERSION = 1
+#: ``destruction_rates``' event keys other than the bare skeleton's channels, in the order "events" sums them
+DESTRUCTION_LEAVES = ("C2H2", "explosions", "Cp", "cr_beyond", "hot_beyond", "knockout")
+
+
+def bare_rf_levels(params):
+    """((E_n [cm^-1], f), ...) of the bare skeleton's recurrent fluorescence: ``BARE_RF_LEVEL`` with ``Params.bare_rf``,
+    else ()."""
+    from pycalima.pahchem.cooling import RF_A_PER_F
+
+    if not params.bare_rf:
+        return ()
+    e_cm = BARE_RF_LEVEL[0] * dos.CM_PER_EV
+    return ((e_cm, BARE_RF_LEVEL[1] / (RF_A_PER_F * e_cm**2)),)
 
 
 def bare_species(mol, z):
     """The bare skeleton of ``mol`` (N_H = 0) at charge z: PAHdb's (``Molecule.bare``, at z or the nearest charge it
-    computed), else the parent's ``stripped(0)`` with its Einstein A times BARE_IR_LAW."""
+    computed), else the charge-z parent's ``stripped(0)`` with its Einstein A times BARE_IR_LAW (z <= 0) or
+    BARE_IR_LAW_CATION at N_C clipped to BARE_IR_LAW_CATION_NC (z >= 1; clean-up topic 6, D-1: until then BARE_IR_LAW at
+    every z)."""
     if mol.bare:
         return mol.bare[min(mol.bare, key=lambda q: (abs(q - z), q))]
     st = mol.species[z].stripped(0)
-    a, b = BARE_IR_LAW
-    return replace(st, einstein_a=st.einstein_a * a * mol.nc ** b, source=f"{st.source} (bare, BARE_IR_LAW)")
+    if z <= 0:
+        (a, b), n, tag = BARE_IR_LAW, mol.nc, "BARE_IR_LAW"
+    else:
+        (a, b), n, tag = BARE_IR_LAW_CATION, float(np.clip(mol.nc, *BARE_IR_LAW_CATION_NC)), "BARE_IR_LAW_CATION"
+    return replace(st, einstein_a=st.einstein_a * a * n ** b, source=f"{st.source} (bare, {tag})")
 
 
 def bare_channels(mol, params):
@@ -2504,10 +2561,11 @@ def _bare_rates(freqs, E, counts, pick, beta, channels):
 
 
 def bare_loss_table(freqs, einstein_a, channels, nc, z, yield_, shape, sigma_scale, threshold_ev, ionising_heat=False,
-                    electron_ev=None, uv_cross_section=None, detach_ea=None):
+                    electron_ev=None, uv_cross_section=None, detach_ea=None, rf_levels=()):
     """{channel: rate [s^-1] on K_H_G0_GRID} of the bare skeleton (``freqs``, ``einstein_a``) at charge z under ``shape``:
     its ``bare_channels`` competing in its multiphoton cascade, heated as the state (its sigma, yield and deposits); the
-    ceiling rises as ``_loss_tables``' does. Top-level, so it runs in worker processes."""
+    ceiling rises as ``_loss_tables``' does; ``rf_levels``: its recurrent fluorescence (``bare_rf_levels``), cooling it
+    with the IR. Top-level, so it runs in worker processes."""
     field1 = _unit_field(shape)
     sigma = absorption_sigma(nc, z, E_PH, uv_cross_section, sigma_scale, detach_ea)
     e_dep = deposit_grid(field1, sigma, yield_)
@@ -2517,7 +2575,7 @@ def bare_loss_table(freqs, einstein_a, channels, nc, z, yield_, shape, sigma_sca
     f_ = np.asarray(freqs, dtype=float)
     e_max = _loss_ceiling(e_dep, h)
     while True:
-        cm, E, counts, beta = _loss_grid(f_, einstein_a, e_max)
+        cm, E, counts, beta = _loss_grid(f_, einstein_a, e_max, rf_levels)
         pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
         ch = _bare_rates(f_, E, counts, pick, beta, channels)
         out = {c: [] for c in ch}
@@ -2531,19 +2589,24 @@ def bare_loss_table(freqs, einstein_a, channels, nc, z, yield_, shape, sigma_sca
 
 
 def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
-    """``bare_loss_table``'s inputs for state z of ``mol`` under ``shape``."""
+    """``bare_loss_table``'s inputs for state z of ``mol`` under ``shape``: the intact state's sigma, yield, threshold
+    and deposits (the joint chain's threshold shifts, ``Population._threshold_shift``, are not applied to the bare
+    skeleton; clean-up topic 6, G4)."""
     inp = _basis_inputs(mol, z, shape, de_cm, e_max_cm, params)
     sp = bare_species(mol, z)
     keep = ("nc", "z", "yield_", "shape", "sigma_scale", "threshold_ev", "ionising_heat", "electron_ev", "uv_cross_section",
             "detach_ea")
+    rf = bare_rf_levels(params)
     return {k: inp[k] for k in keep if k in inp} | dict(freqs=np.asarray(sp.freqs_cm, dtype=float),
                                                         einstein_a=np.asarray(_einstein_a(sp, params), dtype=float),
-                                                        channels=bare_channels(mol, params))
+                                                        channels=bare_channels(mol, params)) | (
+        {"rf_levels": rf} if rf else {})                 # only with Params.bare_rf: the default keys are unchanged
 
 
 def _bare_key(inp):
     inp = _key_inputs(inp)
-    h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + _shape_salt(inp["shape"]))
+    h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + _shape_salt(inp["shape"])
+                     + (f"rf{BARE_RF_VERSION}".encode() if inp.get("rf_levels") else b""))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
         _feed(h, v)
@@ -2557,20 +2620,93 @@ def _build_bare(inp):
     return bare_loss_table(**inp)
 
 
-def bare_event_yields(freqs, einstein_a, channels, e_max_ev):
+def bare_event_yields(freqs, einstein_a, channels, e_max_ev, rf_levels=()):
     """(loss-grid energies [cm^-1], {channel: P(E)}): the single-event destruction yields of a bare skeleton after a deposit
-    E (``CascadeModel.photon_yields``), for the deposits the tables do not hold (``Population._deposit_flows``)."""
+    E (``CascadeModel.photon_yields``), for the deposits the tables do not hold (``Population._deposit_flows``);
+    ``rf_levels`` as ``bare_loss_table``'s."""
     h = hashlib.sha1(b"bare-yields")
     for v in (np.asarray(freqs, dtype=float), np.asarray(einstein_a, dtype=float), tuple(channels), float(e_max_ev),
-              LOSS_DE_CM):
+              LOSS_DE_CM) + ((tuple(rf_levels), BARE_RF_VERSION) if rf_levels else ()):
         _feed(h, v)
     key = h.hexdigest()
     if key not in _YIELD_MEMO:
         f_ = np.asarray(freqs, dtype=float)
-        cl, E, counts, beta = _loss_grid(f_, einstein_a, e_max_ev)
+        cl, E, counts, beta = _loss_grid(f_, einstein_a, e_max_ev, rf_levels)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
         _YIELD_MEMO[key] = (cl.energy_cm, cl.photon_yields(_bare_rates(f_, E, counts, pick, beta, channels)))
     return _YIELD_MEMO[key]
+
+
+# -- C2H2 loss of the deep dehydrogenated states (clean-up topic 6, B1/B2) -------------------------------------------------
+#: bump when ``deep_c2h2_table`` changes, so stored tables are rebuilt (own cache, ``cache_dir``/deep_c2h2; the bases'
+#: BASIS_VERSION is not involved)
+DEEP_C2H2_VERSION = 1
+
+
+def deep_c2h2_members(mol, z, params):
+    """N_H = 2 ... N_H0 - 4 of state z of ``mol`` that lose C2H2 (``loss_extras``): the deep dehydrogenated states, past the
+    ladder's N_H0 ... N_H0 - 3, of a cation with catacondensed end rings (``Params.c2h2_loss``) or of a pericondensed one
+    (``Params.c2h2_peri``, E2); () for z <= 0 or with the molecule's channel off. An assumption (UNRESOLVED U44): the end
+    ring stays intact, and keeps anthracene+'s barrier, down to N_H = 2 (the pericondensed barrier is held likewise);
+    N_H = 1 has no carbon channel (an explicit zero)."""
+    cata = mol.edges.get("quartet", 0) > 0
+    if z < 1 or (params.c2h2_loss if cata else params.c2h2_peri) is None:
+        return ()
+    return tuple(range(2, mol.nh - 3))
+
+
+def _deep_inputs(mol, z, shape, de_cm, e_max_cm, params):
+    """``deep_c2h2_table``'s inputs for state z of ``mol`` under ``shape``: the state's deposits (sigma, yield, threshold,
+    as its basis), and per deep member its own ``stripped(n)`` modes, H2 class and ``loss_extras``, as the basis ladder
+    builds N_H0 ... N_H0 - 3."""
+    inp = _basis_inputs(mol, z, shape, de_cm, e_max_cm, params)
+    keep = ("nc", "z", "yield_", "shape", "sigma_scale", "threshold_ev", "ionising_heat", "electron_ev", "uv_cross_section",
+            "detach_ea", "h_even", "h_odd", "h2", "rf_levels", "parent_odd")
+    solo = mol.edges.get("solo", 0)
+    members = []
+    for n in deep_c2h2_members(mol, z, params):
+        sp = mol.species[z].stripped(n)
+        members.append((np.asarray(sp.freqs_cm, dtype=float), np.asarray(_einstein_a(sp, params), dtype=float), int(n),
+                        bool((mol.nh - n) % 2 == 0 and n > solo), loss_extras(mol, z, n, params)))
+    return {k: inp[k] for k in keep if k in inp} | {"members": tuple(members)}
+
+
+def deep_c2h2_table(nc, z, yield_, shape, sigma_scale, threshold_ev, members, h_even, h_odd, h2, ionising_heat=False,
+                    electron_ev=None, uv_cross_section=None, detach_ea=None, rf_levels=(), parent_odd=False):
+    """C2H2-loss rates [s^-1] on the shape's G0 nodes, [member, node], of the deep members (``deep_c2h2_members``) of one
+    state: each its own ``_loss_tables`` (stripped(n) modes, H, H2, C2H2 and proton emission competing in its multiphoton
+    cascade) on the state's deposits, as the basis ladder's members. Top-level, so it runs in worker processes."""
+    nodes = g0_nodes(shape)
+    out = np.zeros((len(members), nodes.size))
+    field1 = _unit_field(shape)
+    sigma = absorption_sigma(nc, z, E_PH, uv_cross_section, sigma_scale, detach_ea)
+    e_dep = deposit_grid(field1, sigma, yield_)
+    h = deposit_spectrum(field1, sigma, yield_, threshold_ev, ionising_heat, electron_ev, e_dep)
+    if not np.any(h > 0.0):                          # no photon deposits: no photon-driven loss
+        return out
+    for i, (f_, a_, n_, ok_, extra) in enumerate(members):
+        kx = _loss_tables(f_, a_, n_, ok_, h, h_even, h_odd, h2, None, e_dep, None, extra, parent_odd=parent_odd,
+                          nodes=nodes, rf_levels=rf_levels)[2]
+        out[i] = kx.get("C2H2", 0.0)
+    return out
+
+
+def _deep_key(inp):
+    inp = _key_inputs(inp)
+    # BASIS_VERSION too: the deep tables run on the bases' machinery (_loss_tables, _extra_rates, _loss_ceiling), so a
+    # change that bumps it must rebuild them (review R6; the deep cache then rebuilds lazily)
+    h = hashlib.sha1(f"deep-c2h2{DEEP_C2H2_VERSION}-basis{BASIS_VERSION}".encode() + _shape_salt(inp["shape"]))
+    for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
+              LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
+        _feed(h, v)
+    for k in sorted(inp):
+        h.update(k.encode())
+        _feed(h, inp[k])
+    return h.hexdigest()[:20]
+
+
+def _build_deep(inp):
+    return deep_c2h2_table(**inp)
 
 
 # -- super-hydrogenated states (Params.hydrogen_chain = "joint", 2026-11-08) ---------------------------------------------
@@ -5219,6 +5355,64 @@ class Population:
             self._arrays[key] = out
         return self._arrays[key]
 
+    def prepare_deep(self, shape, workers=None):
+        """``deep_c2h2_table`` of every live state with deep C2H2 members (``deep_c2h2_members``) under ``shape``: from
+        memory, the disk cache (``cache_dir``/deep_c2h2) or computed in parallel. Built only when the C2H2 losses are asked
+        for (``loss_rates``, ``destruction_rates``, ``joint_state_observables``)."""
+        todo = []
+        for mol in self.library:
+            for z in self._live_charges(mol, shape):
+                ck = ("deep_c2h2", shape, z, self.de_cm, self.e_max_cm, self.p)
+                if ck in mol._cache or not deep_c2h2_members(mol, z, self.p):
+                    continue
+                inp = _deep_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p)
+                f = None if self.cache_dir is None else self.cache_dir / "deep_c2h2" / f"{_deep_key(inp)}.npz"
+                if f is not None and f.exists():
+                    with np.load(f) as d:
+                        mol._cache[ck] = d["k"]
+                else:
+                    todo.append((mol, ck, f, inp))
+
+        def keep(t, r):
+            mol, ck, f, _ = t
+            mol._cache[ck] = r
+            if f is not None:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                tmp = f.with_suffix(f".{os.getpid()}.tmp.npz")
+                np.savez(tmp, k=r)
+                os.replace(tmp, f)
+        workers = default_workers(workers)
+        if workers > 1 and len(todo) > 2:
+            from concurrent.futures import ProcessPoolExecutor
+
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                for t, r in zip(todo, ex.map(_build_deep, [t[3] for t in todo])):
+                    keep(t, r)
+        else:
+            for t in todo:
+                keep(t, deep_c2h2_table(**t[3]))
+
+    def _deep_c2h2(self, env):
+        """[k[slot, N_H]] [s^-1 per molecule in the state], N_H = 0 ... N_H0, of every molecule at ``env``'s G0: the deep
+        members' C2H2 loss (``deep_c2h2_table``, interpolated in G0), 0 elsewhere (N_H = 0, 1, the ladder's N_H0 ...
+        N_H0 - 3, z <= 0, and skeletons without a C2H2 channel: pericondensed ones only with ``Params.c2h2_peri=None``,
+        since clean-up topic 6, E2)."""
+        shape = field_shape(env)
+        key = ("deep_c2h2", shape)
+        if key not in self._arrays:
+            self.prepare_deep(shape)
+            tabs = []
+            for mol in self.library:
+                t = np.zeros((len(self.zs), mol.nh + 1, g0_nodes(shape).size))
+                for z in self._live_charges(mol, shape):
+                    members = deep_c2h2_members(mol, z, self.p)
+                    if members:
+                        t[z - self.zmin, list(members)] = mol._cache[("deep_c2h2", shape, z, self.de_cm, self.e_max_cm,
+                                                                      self.p)]
+                tabs.append(t)
+            self._arrays[key] = tabs
+        return [self._interp_g0(t, env.g0, shape) for t in self._arrays[key]]
+
     def _flow_energies(self, mol, z, which):
         """(energies [eV], weights rows or None) of the deposits of response set ``which`` of state z (``_response_inputs``)."""
         key = ("flow_energies", id(mol), z, which)
@@ -5228,19 +5422,42 @@ class Population:
         return self._arrays[key]
 
     def destruction_rates(self, env):
-        """Per molecule at ``env`` [s^-1]: {"fold", "C", "C2", "C3", ...: the bare skeleton's destruction events (its
-        share f(N_H = 0) of the chain on the dehydrogenated charge fractions ``_charge_deh``, photon-driven from
-        ``_bare_stack`` and after the deposits the tables do not hold, ``bare_event_yields``), "C2H2" (``loss_rates``),
-        "explosions" (``chain_overflow`` past a thermodynamic or fracture top), "Cp" (``chain_overflow`` past an emission-limited top, ``_routed``: the bare skeleton's C+ emissions) and
-        "Cp_atoms" (the C+ ions they emit, one per charge past the top), "cr_beyond" (``cr_beyond``), "hot_beyond"
-        (``hot_beyond``), "knockout" (thermal ions' C knock-outs, ``_hot_rates``; one C each), "events": their sum (not
-        "Cp_atoms"), the rate at which the molecule leaves the library, and "carbon": the C atoms lost per second (a whole
-        molecule for an explosion or a passage beyond)}. The chain is quasi-static: these are slow leaks from its
-        steady state. With ``Params.hydrogen_chain = "joint"``: the sums of ``joint_state_observables``' weights over the
-        joint steady state (the bare skeleton's own charge shares f(Z, N_H = 0), each deposit in its source state's share)."""
+        """Per molecule at ``env``: the ways it leaves the library [s^-1] and their books. The chain is quasi-static:
+        these are slow leaks from its steady state.
+
+        ============== ================================================================================== ===============
+        key            what                                                                               C per event
+        ============== ================================================================================== ===============
+        "fold", "C",   the bare skeleton's destruction channels (``bare_channels``): its share            the channel's
+        "C2", "C3",    f(N_H = 0) of the chain on the dehydrogenated charge fractions ``_charge_deh``,    own count, per
+        ...            photon-driven from ``_bare_stack`` and after the deposits the tables do not hold   molecule
+                       (``bare_event_yields``)
+        "C2H2"         ``loss_rates``                                                                     2
+        "explosions"   ``chain_overflow`` past a thermodynamic or fracture top                            N_C
+        "Cp"           ``chain_overflow`` past an emission-limited top (``_routed``): the bare            (in Cp_atoms)
+                       skeleton's C+ emissions
+        "cr_beyond"    ``cr_beyond``                                                                      N_C
+        "hot_beyond"   ``hot_beyond``                                                                     N_C
+        "knockout"     thermal ions' C knock-outs (``_hot_rates``)                                        1
+        "Cp_atoms"     the C+ ions "Cp" emits, one per charge past the top [C s^-1]; not an event         1 per ion
+        "events"       the sum of the event keys above (not "Cp_atoms"): the rate of leaving the library
+        "carbon"       the C atoms lost per second, the events times their counts [C s^-1]
+        ============== ================================================================================== ===============
+
+        ``_destruction_parts`` gives the keys up to "Cp_atoms", ``_destruction_books`` "events" and "carbon" (clean-up
+        topic 6, H1; shared with the joint chain). With ``Params.hydrogen_chain = "joint"``: the sums of
+        ``joint_state_observables``' weights over the joint steady state (the bare skeleton's own charge shares
+        f(Z, N_H = 0), each deposit in its source state's share)."""
         if self._joint_on():
             W = self._joint_weights(env, bare=True)
             return self._joint_sums(W, env, [k for k in W[0] if k not in ("Hp", "h2")])
+        out = self._destruction_parts(env)
+        channels = [c for c in out if c not in DESTRUCTION_LEAVES + ("Cp_atoms",)]
+        out["events"], out["carbon"] = self._destruction_books(out, channels, self._nc_lost(channels), self.nc)
+        return out
+
+    def _destruction_parts(self, env):
+        """``destruction_rates``' keys up to "Cp_atoms" on the charge-averaged chain (the table there), without the books."""
         shape = field_shape(env)
         f = self.charge_matrix(env)
         f_deh = self._charge_deh(env)     # the bare skeleton is a dehydrogenated member (review S4: before, on f)
@@ -5258,13 +5475,14 @@ class Population:
             mol = self.library[s]
             sp = bare_species(mol, z)
             energies, W = self._flow_energies(mol, z, which)
-            e_cl, Y = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top[s])
+            e_cl, Y = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top[s],
+                                         bare_rf_levels(self.p))
             for c, y in Y.items():
                 p = np.interp(energies * dos.CM_PER_EV, e_cl, y)
                 pe = float(W[idx] @ p) if W is not None else float(p[idx])
                 out.setdefault(c, np.zeros(len(self.library)))[s] += rate * p0[s] * pe
         out["C2H2"] = self.loss_rates(env)["C2H2"]
-        boom, routed = self.chain_overflow(env), self._routed()
+        boom, routed = self.chain_overflow(env, destruction=True), self._routed()
         out["explosions"] = np.where(routed, 0.0, boom)
         out["Cp"] = np.where(routed, boom, 0.0)            # past an emission-limited top, the bare skeleton's C+
         out["cr_beyond"] = self.cr_beyond(env)
@@ -5272,54 +5490,109 @@ class Population:
         hot = self._hot_rates(env)
         out["knockout"] = (f * hot["knockout_c"]).sum(axis=1) if hot is not None else np.zeros(len(self.library))
         # one C+ per charge carried past the top (a +j step from below can carry more than one)
-        cp_atoms = (np.where(routed, p0 * (f_deh * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
-                    if routed.any() else np.zeros(len(self.library)))
-        nc_lost = {name: n for m in self.library for name, n, *_ in bare_channels(m, self.p)}
-        carbon = sum(nc_lost.get(c, 0) * v for c, v in out.items()) + 2.0 * out["C2H2"] + out["knockout"] \
-            + self.nc * (out["explosions"] + out["cr_beyond"] + out["hot_beyond"]) + cp_atoms
-        out["events"] = sum(out.values())
-        out["Cp_atoms"] = cp_atoms
-        out["carbon"] = carbon
+        out["Cp_atoms"] = (np.where(routed, p0 * (f_deh * self._past_top(env, self._single_up(env))[1]).sum(axis=1), 0.0)
+                           if routed.any() else np.zeros(len(self.library)))
         return out
 
+    @staticmethod
+    def _destruction_books(parts, channels, nc_lost, nc):
+        """("events", "carbon") of ``destruction_rates`` from its ``parts`` (per molecule, or per joint state):
+        ``channels`` the bare skeleton's channel names, ``nc_lost`` {name: C atoms per event} and ``nc`` N_C (arrays over
+        the library, or one molecule's numbers). The carbon per event of the table in ``destruction_rates``."""
+        events = sum((parts[c] for c in list(channels) + list(DESTRUCTION_LEAVES)), 0.0)
+        carbon = sum((nc_lost.get(c, 0) * parts[c] for c in channels), 0.0) + 2.0 * parts["C2H2"] + parts["knockout"] \
+            + nc * (parts["explosions"] + parts["cr_beyond"] + parts["hot_beyond"]) + parts["Cp_atoms"]
+        return events, carbon
+
     def loss_rates(self, env):
-        """{"C2H2": C2H2 losses, "Hp": proton emissions} [s^-1 per molecule] at ``env``: the loss tables at its G0 and the
-        deposits (``_deposit_losses``; N_H0's on ``charge_matrix``'s fractions, the others on ``_charge_deh``'s), weighted
-        over charge and the emitting hydrogenation states N_H0 ... N_H0-3
-        (``emission_weights``; the deeper states and the bare skeleton are not in them). A C2H2 loss destroys the molecule
-        as the library holds it (C_{N-2}H_{N_H-2} is another). With ``Params.hydrogen_chain = "joint"`` each deposit's losses
-        are taken in its source state's own share (``_joint_weights``), not in the product of the charge and hydrogenation
-        marginals."""
+        """{"C2H2": C2H2 losses, "Hp": proton emissions} [s^-1 per molecule] at ``env``.
+
+        - "C2H2": the loss tables at its G0 and the deposits (``_deposit_losses``; N_H0's on ``charge_matrix``'s
+          fractions, the others on ``_charge_deh``'s), weighted over charge and the emitting hydrogenation states
+          N_H0 ... N_H0-3 (``emission_weights``), plus the deep members N_H = 2 ... N_H0-4 on their own tables
+          (``_deep_c2h2_losses``; clean-up topic 6, B1). N_H = 1 and the bare skeleton lose none. A C2H2 loss destroys
+          the molecule as the library holds it (C_{N-2}H_{N_H-2} is another).
+        - "Hp": every proton the chain emits, ``_chain_h_flows``' "protons" (the tables' and the deposits' of every
+          H-bearing state, the states past N_H0-3 on the chain's mapping, and those past an emission-limited top), the
+          quantity the joint chain returns too (clean-up topic 6, C1; until then the emitting states' tables and deposits
+          only, 2.6e-29 instead of 1.6e-15 s^-1 for C22H14 at G0 1e4).
+
+        With ``Params.hydrogen_chain = "joint"`` each deposit's losses are taken in its source state's own share
+        (``_joint_weights``), not in the product of the charge and hydrogenation marginals, and "Hp" is the network's
+        proton flux."""
         if self._joint_on():
             return self._joint_sums(self._joint_weights(env, bare=False), env, ("C2H2", "Hp"))
         W = self.emission_weights(env)
         shape = field_shape(env)
-        _, _, tab_c, tab_hp = self._ladders(shape)
-        _, _, dlc, dlhp = self._deposit_losses(env)
+        tab_c = self._ladders(shape)[2]
+        dlc = self._deposit_losses(env)[2]
         if self._two_solves(env):         # N_H0-1 ... on their own charge fractions, as emission_weights (review S4)
-            _, _, dc, dhp = self._deposit_losses(env, self._charge_deh(env))
+            dc = self._deposit_losses(env, self._charge_deh(env))[2]
             dlc = np.concatenate([dlc[:, :1], dc[:, 1:]], axis=1)
-            dlhp = np.concatenate([dlhp[:, :1], dhp[:, 1:]], axis=1)
         h = W.sum(axis=1)
-        return {"C2H2": np.einsum("szk,szk->s", W, self._interp_g0(tab_c, env.g0, shape)) + (h * dlc).sum(axis=1),
-                "Hp": np.einsum("szk,szk->s", W, self._interp_g0(tab_hp, env.g0, shape)) + (h * dlhp).sum(axis=1)}
+        c2h2 = np.einsum("szk,szk->s", W, self._interp_g0(tab_c, env.g0, shape)) + (h * dlc).sum(axis=1)
+        if self.dehydrogenated_emission:
+            c2h2 = c2h2 + self._deep_c2h2_losses(env, dlc)
+        return {"C2H2": c2h2, "Hp": self._chain_h_flows(env)["protons"]}
 
-    def chain_overflow(self, env):
+    def _deep_c2h2_losses(self, env, dlc):
+        """[s] [s^-1 per molecule]: the C2H2 losses of the deep members N_H = 2 ... N_H0 - 4 (``deep_c2h2_members``) of the
+        charge-averaged chain, sum_N_H f(N_H) [sum_z f_deh(z) k(z, N_H) + the deposits'] (clean-up topic 6, B1, the
+        user's D1 with A3(i)'s explicit tables: until then none, so that C32H18 (535) lived 2.1 yr at G0 316 and 2300 yr
+        at G0 3160). k: each member's own table (``deep_c2h2_table``). The deposits the tables do not hold take the
+        same-parity N_H0 - 2 / N_H0 - 3 member's response (``dlc``, per molecule; the responses hold N_H0 ... N_H0 - 3
+        only): the remaining mapping (U44)."""
+        out = np.zeros(len(self.library))
+        members = [np.array(deep_c2h2_members(m, max(m.charges), self.p), dtype=int) for m in self.library]
+        if not any(m.size for m in members):
+            return out
+        f_deh = self._charge_deh(env)
+        deep = self._deep_c2h2(env)
+        for s, (p, mol) in enumerate(zip(self._chain_distributions(env), self.library)):
+            m = members[s]
+            if m.size == 0:
+                continue
+            ref = np.where((mol.nh - 2) % 2 == m % 2, 2, 3)
+            out[s] = float(np.asarray(p)[m] @ (f_deh[s] @ deep[s][:, m] + dlc[s, ref]))
+        return out
+
+    def _nc_lost(self, names):
+        """{name: [s]}: the C atoms each molecule loses per event of its bare skeleton's channel ``name``
+        (``bare_channels`` of that molecule; 0 where it lacks the channel or the name is no channel), clean-up topic 6,
+        C3 (until then one dictionary over the library, right only while a name means one carbon count everywhere)."""
+        own = [{name: n for name, n, *_ in bare_channels(m, self.p)} for m in self.library]
+        return {c: np.array([float(d.get(c, 0)) for d in own]) for c in names}
+
+    def chain_overflow(self, env, destruction=False):
         """Steps out of each molecule's ladder that the chain does not hold [s^-1 per molecule]: the ionisations, and the
         ions' charge transfers (counted since 2026-11-05, pahchem audit m10), that land past the top state
         (``_past_top``). With ``Params.charge_ladder = "cold_limit"`` the molecule leaves the library: all of them are
         Coulomb explosions ("explosions" of ``destruction_rates``), or past an emission-limited top (``_routed``) only the
         bare skeleton's share f(N_H = 0) leaves, by C+ emission ("Cp"), the H-bearing rest emitting protons and staying.
         With "library", EUV photons above Y_UNITY_EV out of the library's top charge, a truncation that is harmless where
-        it is small against the chain's rates."""
+        it is small against the chain's rates.
+
+        ``destruction`` (``destruction_rates``; clean-up topic 6, C2): the steps on the charge fractions of the states that
+        take them, as "Cp_atoms" and the bare tables do: past an emission-limited top f(N_H = 0) on ``_charge_deh``'s
+        fractions; past any other top the intact share on ``charge_matrix``'s and the dehydrogenated rest on
+        ``_charge_deh``'s (``gas_rates``' f_mix). Until then both on ``charge_matrix``'s, so that "Cp_atoms" >= "Cp" could
+        fail where the two solves differ. Without it (the diagnostics) ``charge_matrix``'s, as before; the two agree
+        wherever ``_two_solves`` is False."""
         if self._joint_on():                     # the steps the joint network drops, over its states (_joint_build)
             return np.array([float((dropped * F).sum()) for _, F, _, dropped in self._joint_distributions(env)])
         f = self.charge_matrix(env)
         past = self._past_top(env, self._single_up(env))[0]
-        rate = (f * past).sum(axis=1)
         routed = self._routed()
+        f_deh = self._charge_deh(env) if destruction else f
+        if f_deh is f:
+            rate = (f * past).sum(axis=1)
+            if routed.any():
+                rate = np.where(routed, self._bare_share(env) * rate, rate)
+            return rate
+        p = self.intact_fractions(env)[:, None]
+        rate = ((p * f + (1.0 - p) * f_deh) * past).sum(axis=1)
         if routed.any():
-            rate = np.where(routed, self._bare_share(env) * rate, rate)
+            rate = np.where(routed, self._bare_share(env) * (f_deh * past).sum(axis=1), rate)
         return rate
 
     def _bare_share(self, env):
@@ -6279,9 +6552,11 @@ class Population:
 
     def _joint_weights(self, env, bare=True):
         """[{name: W[slot - lo, N_H]}] [s^-1 per molecule in the state] of every molecule at ``env``, from one
-        ``_joint_build``: "C2H2" of ``loss_rates`` (the ladders' tables of the emitting states N_H0 ... N_H0-3, or every
-        N_H <= N_H0 the parent's without ``dehydrogenated_emission``, as ``emission_weights``; their deposits in the source
-        state's own share; the super-hydrogenated states their own, ``Params.superh_carbon_loss``), "Hp" (the network's
+        ``_joint_build``: "C2H2" of ``loss_rates`` (the ladders' tables of the emitting states N_H0 ... N_H0-3 and the deep
+        members' own, N_H = 2 ... N_H0-4 (``deep_c2h2_table``, clean-up topic 6 B2), or every N_H <= N_H0 the parent's
+        without ``dehydrogenated_emission``, as ``emission_weights``; their deposits in the source state's own share, the
+        deep members' on the same-parity N_H0-2/-3 response; the super-hydrogenated states their own,
+        ``Params.superh_carbon_loss``), "Hp" (the network's
         proton steps, "proton loss" and the deposits' "a proton lost"; clean-up topic 5b, C5), "explosions"
         (the network's dropped steps; past an emission-limited top "Cp" and "Cp_atoms" instead), "cr_beyond", "hot_beyond",
         "knockout" (as ``destruction_rates``) and "h2" (the H2 of
@@ -6296,7 +6571,8 @@ class Population:
         tabs = {c: self._interp_g0(t, env.g0, shape) for c, t in self._bare_stack(shape).items()} if bare else {}
         K = int(self.p.superh_levels)
         sc = self._interp_g0(self._superh_stack(shape)[1], env.g0, shape) if K else None
-        nc_lost = {name: n for m in self.library for name, n, *_ in bare_channels(m, self.p)}
+        deep_m = [np.array(deep_c2h2_members(m, max(m.charges), self.p), dtype=int) for m in self.library]
+        deep = self._deep_c2h2(env) if self.dehydrogenated_emission and any(m.size for m in deep_m) else None
         out = []
         for s, ((lo, net, dropped, deposits, cplus), mol) in enumerate(zip(self._joint_build(env), self.library)):
             nz, nn = net.shape
@@ -6318,6 +6594,13 @@ class Population:
                 ok = on & (kmap < P.shape[1])
                 w[i_src - lo, ok] += cm[ok] * P[2, kmap[ok]]
                 w[i_src - lo] += cm * pe["C"]
+            if self.dehydrogenated_emission and deep_m[s].size:  # the deep members' own tables, B2 (as loss_rates)
+                m = deep_m[s]
+                ref = np.where((nh0 - 2) % 2 == m % 2, 2, 3)
+                w[:, m] += deep[s][sl][:, m]
+                for _, _, _, i_src, cm, pe, P in deposits:
+                    ok = ref < P.shape[1]
+                    w[i_src - lo, m[ok]] += cm[m[ok]] * P[2, ref[ok]]
             W["C2H2"] = w
             if K:
                 W["C2H2"][:, nh0 + 1:] += sc[s, sl]
@@ -6347,7 +6630,8 @@ class Population:
                         continue
                     if z not in yields:
                         sp = bare_species(mol, z)
-                        yields[z] = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top)
+                        yields[z] = bare_event_yields(sp.freqs_cm, _einstein_a(sp, self.p), bare_channels(mol, self.p), top,
+                                                 bare_rf_levels(self.p))
                     e_cl, Y = yields[z]
                     energies, Wf = self._flow_energies(mol, z, which)
                     for c, y in Y.items():
@@ -6357,16 +6641,13 @@ class Population:
             out.append(W)
         if bare:
             channels = list(dict.fromkeys(c for W in out for c in W if c not in
-                                          ("C2H2", "Hp", "explosions", "Cp", "Cp_atoms", "cr_beyond", "hot_beyond",
-                                           "knockout", "h2")))
+                                          DESTRUCTION_LEAVES + ("Hp", "Cp_atoms", "h2")))
             for s, W in enumerate(out):
+                nc_lost = {name: n for name, n, *_ in bare_channels(self.library[s], self.p)}     # C3: per molecule
                 zero = np.zeros_like(W["C2H2"])
                 for c in channels:
                     W.setdefault(c, zero.copy())
-                W["events"] = sum((W[c] for c in channels + ["C2H2", "explosions", "Cp", "cr_beyond", "hot_beyond",
-                                                             "knockout"]), zero)
-                W["carbon"] = sum((nc_lost.get(c, 0) * W[c] for c in channels), zero) + 2.0 * W["C2H2"] + W["knockout"] \
-                    + self.nc[s] * (W["explosions"] + W["cr_beyond"] + W["hot_beyond"]) + W["Cp_atoms"]
+                W["events"], W["carbon"] = self._destruction_books(W, channels, nc_lost, self.nc[s])
         if len(self._joint_wts) >= FLOW_MEMO:
             del self._joint_wts[next(iter(self._joint_wts))]
         self._joint_wts[key] = out

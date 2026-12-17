@@ -545,8 +545,9 @@ def test_a_large_pah_in_shielded_gas_with_old_stars_gets_its_basis():
 
 
 def test_c2h2_loss_and_proton_emission_open_where_their_physics_allows():
-    """``population.loss_extras``: C2H2 loss only for skeletons with catacondensed end rings (quartet H) and only from
-    Z >= +1, where it was measured (pahchem audit m9), proton emission only from Z >= +1 over max(the ladder's H+ dissociation energy, ``impact.fission_barrier``). For a compact closed-shell PAH
+    """``population.loss_extras``: C2H2 loss from end rings (quartet H; ``Params.c2h2_loss``) or, for pericondensed
+    skeletons, the compact channel (``Params.c2h2_peri``, clean-up topic 6 E2: at a higher barrier, none with
+    ``c2h2_peri=None``), only from Z >= +1, where it was measured (pahchem audit m9), proton emission only from Z >= +1 over max(the ladder's H+ dissociation energy, ``impact.fission_barrier``). For a compact closed-shell PAH
     of 20-32 C at +4 the barrier (< 4.1 eV) is below the H loss's 4.41 eV, so a hot deposit sheds more protons than H atoms
     (a radical's weakest C-H, 3.16 eV, would not); the extra
     sinks compete, and never raise the H-loss yield of the same deposit."""
@@ -560,7 +561,10 @@ def test_c2h2_loss_and_proton_emission_open_where_their_physics_allows():
     cata = next(m for m in lib if m.edges.get("quartet", 0) > 0)
     peri = next(m for m in lib if m.edges.get("quartet", 0) == 0 and 20 <= m.nc <= 32 and m.nh % 2 == 0)   # closed shell
     names = lambda m, z: [c[0] for c in population.loss_extras(population.extend_ladder(m), z, m.nh, p)]   # noqa: E731
-    assert "C2H2" in names(cata, 1) and "C2H2" in names(cata, 2) and "C2H2" not in names(peri, 1)
+    assert "C2H2" in names(cata, 1) and "C2H2" in names(cata, 2) and "C2H2" in names(peri, 1)
+    e0 = lambda m, z, q: dict((c[0], c[1]) for c in population.loss_extras(population.extend_ladder(m), z, m.nh, q))  # noqa: E731
+    assert e0(peri, 1, p)["C2H2"] == p.c2h2_peri[0] > e0(cata, 1, p)["C2H2"]
+    assert "C2H2" not in e0(peri, 1, replace(p, c2h2_peri=None))
     assert "C2H2" not in names(cata, 0) and "C2H2" not in names(cata, -1)
     assert "Hp" not in names(peri, 0) and "Hp" in names(peri, 1)
     cor = population.extend_ladder(peri)
@@ -575,8 +579,9 @@ def test_c2h2_loss_and_proton_emission_open_where_their_physics_allows():
 
 
 def test_bare_skeletons_cool_as_calibrated_and_are_destroyed_only_where_stripped():
-    """``bare_species``: without PAHdb modes, the parent's stripped(0) frequencies with the Einstein A times BARE_IR_LAW;
-    folding only from N_C 60. ``destruction_rates``: nothing from the bare skeleton where no molecule is bare (a large
+    """``bare_species``: without PAHdb modes, the parent's stripped(0) frequencies with the Einstein A times BARE_IR_LAW
+    (the neutral; cations BARE_IR_LAW_CATION);
+    folding only from N_C BARE_FOLD_MIN_NC (66). ``destruction_rates``: nothing from the bare skeleton where no molecule is bare (a large
     PAH in a mild field), C loss where a small one is stripped, more in a stronger field; the parts add up to the events,
     and the carbon lost to the channels' atoms."""
     from pycalima.pahchem.baseline import Params
@@ -588,7 +593,7 @@ def test_bare_skeletons_cool_as_calibrated_and_are_destroyed_only_where_stripped
     a, b = population.BARE_IR_LAW
     assert np.array_equal(sp.freqs_cm, st.freqs_cm) and np.allclose(sp.einstein_a, st.einstein_a * a * small.nc ** b)
     assert all(c[0] != "fold" for c in population.bare_channels(small, Params()))
-    assert any(c[0] == "fold" for c in population.bare_channels(population.extend_ladder(big), Params())) == (big.nc >= 60)
+    assert any(c[0] == "fold" for c in population.bare_channels(population.extend_ladder(big), Params())) == (big.nc >= population.BARE_FOLD_MIN_NC)
     pop = population.Population([small, big], WINDOWS)
     d = {g: pop.destruction_rates(Environment("pdr", g, 1e4, 1.0, 500.0, 40000)) for g in (1e3, 1e5)}
     p0 = {g: [float(c[0]) for c in pop._chain_distributions(Environment("pdr", g, 1e4, 1.0, 500.0, 40000))] for g in d}
@@ -860,7 +865,7 @@ def test_past_an_emission_limited_top_a_molecule_emits_rather_than_exploding():
     assert not population.Population([small, big], WINDOWS, params=Params(fission=False))._routed().any()
     pop = population.Population([small, big], WINDOWS)
     env = Environment("hii", 1e6, 1.0, 1e2, 1e4, 40000, field_e_max_ev=100.0)
-    r, boom = pop.destruction_rates(env), pop.chain_overflow(env)
+    r, boom = pop.destruction_rates(env), pop.chain_overflow(env, destruction=True)
     assert boom[1] > 0.0 and r["explosions"][1] == 0.0 and r["Cp"][1] == pytest.approx(boom[1], rel=1e-12)
     assert r["Cp_atoms"][1] >= r["Cp"][1] and r["Cp"][0] == 0.0 and r["Cp_atoms"][0] == 0.0
     assert r["explosions"][0] == pytest.approx(boom[0], rel=1e-12)
@@ -2352,12 +2357,14 @@ def test_joint_observables_follow_the_networks_thresholds_and_deposit_shares():
     """Without threshold shifts the heating and cooling weights are the intact states' at every N_H, so the joint
     heating is charge_matrix times ``_pe_stack``; with the DFT ladder (coronene) the CH2 radical N_H0 + 1, whose IP is
     1.3 eV lower, heats more per neutral, the stripped neutral less. A deposit's C2H2 losses (``loss_rates``; coronene,
-    with no end rings, has deposit protons only, so C2H2 is 0 here) are taken in its source state's share: where F is the
-    product of its marginals, the sum is the charge-averaged chain's (the marginals times ``_deposit_losses``)."""
+    with no end rings, has deposit protons only, so C2H2 is 0 here; run without the pericondensed channel of clean-up topic
+    6, E2, ``c2h2_peri=None``, whose deep members the formula below does not hold) are taken in its source state's share:
+    where F is the product of its marginals, the sum is the charge-averaged chain's (the marginals times
+    ``_deposit_losses``)."""
     lib = _v400_parents(("C24H12 (18)",))
     env = Environment("euv", 1e3, 1e2, 1.0, 1e4, 15000, field_e_max_ev=100.0)
     shape = population.field_shape(env)
-    flat, dft = _joint(lib, threshold_shifts="none"), _joint(lib)
+    flat, dft = _joint(lib, threshold_shifts="none", c2h2_peri=None), _joint(lib, c2h2_peri=None)
     nh0, lo = lib[0].nh, flat.joint_fractions(env)[0][0][0] - flat.zmin
     w, = flat.joint_state_observables(env)
     (zs, F), = flat.joint_fractions(env)

@@ -213,9 +213,19 @@ class Params:
     hot_gas: bool = False
     # population only: C2H2 loss of PAHs with catacondensed end rings (a quartet of edge H), the loss of their first carbon:
     # RRKM (E0 [eV], dS(1000 K) [J/K/mol]) of Ling & Lifshitz 1998 Table 2 (anthracene+: 4.50 eV, +12.8 eu, a loose
-    # transition state, path degeneracy 1 for its two end rings; phenanthrene+ 3.99 eV, +12.3 eu); None: no C2H2 loss.
-    # Pericondensed parents get none: pyrene+, perylene+ and coronene+ lose no hydrocarbon fragments (West+18)
+    # transition state, path degeneracy 1 for its two end rings; phenanthrene+ 3.99 eV, +12.3 eu, x19-52 faster at a
+    # fixed E: a 4.0-4.5 eV band); None: no C2H2 loss. Above C16 untested (anthracene+'s barrier carried to any end ring).
+    # End rings only: pericondensed cations take ``c2h2_peri`` (below; on by default since clean-up topic 6, E2), whose
+    # evidence is West+18 CID, Wolf+16 and Hrodmarsson+23 (~1e-5 to 1e-4 of their H loss; topic 6, E1)
     c2h2_loss: tuple | None = (4.50, 53.6)
+    # population only: C2H2 loss of pericondensed cations (no quartet H, z >= 1; the user's D3 of 2026-12-16, clean-up topic
+    # 6 E2): (E0 at z = +1 [eV], E0 at z >= +2 [eV], dS(1000 K) [J/K/mol]). E0: Trinquier+17b Table 9, coronene+ and ++,
+    # ZPE-corrected transition state of the direct route (computed; 0.5-0.6 eV above the dissociation energy; brackets:
+    # pyrene's (7.35, 6.93, 53.6) and Holm+11/Wolf+16's D, (6.3, 6.4, 53.6)). No size law (two sizes computed, C16 and
+    # C24) and the same E0 at every N_H >= 2 (an assumption: no N_H-dependent barrier is known). dS: anthracene+'s
+    # (Ling & Lifshitz 1998), a probable upper bound (Trinquier's four-membered-ring TS is tighter), until a coronene+ TS
+    # frequency run replaces it. Path degeneracy 1 (an assumption). Neutrals and anions get none (audit m9). None: off
+    c2h2_peri: tuple | None = (7.86, 7.05, 53.6)
     # population only: hot ions emit protons (charge -1, one H less) over the larger of impact.fission_barrier (Holm+11)
     # and the H+ dissociation energy (the H-loss E0 + IE(H) - IP(z-1)), with the H-loss transition state; False: none
     fission: bool = True
@@ -354,6 +364,10 @@ class Params:
     threshold_calibration: str = "measured"
     # carbon loss of the bare skeleton (a key of CARBON_LOSS)
     carbon_loss: str = "leger89"
+    # population only: recurrent fluorescence of the bare skeleton, one effective level (population.BARE_RF_LEVEL, Léger+88
+    # eq. 3, Delta E 2 eV, k_F 1e7 s^-1: an ad hoc stand-in pending computed levels; the user's D9 of 2026-12-16). Off by
+    # default: no RF for N_H = 0
+    bare_rf: bool = False
     # recurrent fluorescence of the charges in RF_SPECTRA (H-bearing states; not the bare skeleton)
     recurrent_fluorescence: bool = True
     # where the RF levels come from (photo.rf_levels): "malloci07" (the default: BaselineModel's named parents,
@@ -431,13 +445,19 @@ RF_SPECTRA = {"C24": {1: "coronene"}, "C54": {1: "circumcoronene"}}      # mallo
 
 #: Carbon loss from the bare skeleton: name -> (rate form, {fragment: (n_C, A [s^-1] or dS [J/K/mol], E0 [eV])}).
 #:
-#: - "leger89": Leger+89 Table 2, from graphite sublimation, inverse-Laplace form (grade C; the default).
-#: - "c60_cage": C2 loss of C60+ (Matt+01): the slow bound if bare flakes fold into cages first.
+#: - "leger89": Leger+89 Table 2, from graphite sublimation, inverse-Laplace form (their eq. 8; grade C; the default).
+#: - "c60_cage": C2 loss of the C60 cage, Matt+01 (5e19 s^-1, 10.0 eV) as Berné+15 section 2.2.4 quote it (Matt+01 itself
+#:   not read): the faster of the two literature C60 sets, x148 Berné's standard at 2000 K and x18 at 3000 K (equal at
+#:   ~9200 K). Until clean-up topic 6 (D-4) labelled "the slow bound".
+#: - "c60_berne15": C2 loss of the C60 cage, Berné+15's standard (2.0e20 s^-1, 11.1 eV; Zhang+92, Gluch+04 11.2 eV),
+#:   inverse-Laplace form; opt-in (the user's D4 of 2026-12-16).
 #: - "micelotta10b": C2H2 loss from small cations raised to a 1e8 yr lifetime (Micelotta+10b, as
-#:   Murga & Wiebe 2022 "Arrh. 2"), RRKM; not a bare-skeleton value, the fast bound (grade D).
+#:   Murga & Wiebe 2022 "Arrh. 2"), RRKM, E0 lifetime-calibrated (1e8 yr for 50 C; their fit 3.65 eV); not a
+#:   bare-skeleton value, the fast bound (grade D).
 CARBON_LOSS = {
     "leger89": ("ilt", {"C": (1, 6.2e15, 7.37), "C2": (2, 3.5e17, 8.49), "C3": (3, 1.5e18, 7.97)}),
     "c60_cage": ("ilt", {"C2": (2, 5.0e19, 10.0)}),
+    "c60_berne15": ("ilt", {"C2": (2, 2.0e20, 11.1)}),
     "micelotta10b": ("rrkm", {"C2": (2, 10.0 * 4.184, 4.6)}),
 }
 
@@ -635,40 +655,58 @@ class BaselineModel:
         return y, photo.heating_spectrum(field, sigma, heat_y, E_PH)
 
     def carbon_loss_rates(self, env, bare=None):
-        """{Z: carbon atoms lost per second} of the bare skeleton (N_H = 0).
+        """{Z: carbon atoms lost per second} of the bare skeleton (N_H = 0), one cascade per charge on the bare skeleton of
+        that charge, as the population's (``population.bare_channels``: ``CARBON_LOSS[params.carbon_loss]`` and, from
+        N_C ``population.BARE_FOLD_MIN_NC``, folding into a cage, which removes the PAH but no carbon). The channels
+        compete with each other and with IR cooling; the result is sum_channel n_C k_channel.
 
-        Each fragment of ``CARBON_LOSS[params.carbon_loss]`` is a sink of the
-        cascade, so the channels compete with each other and with IR cooling;
-        the result is sum_fragment n_C k_fragment. ``bare`` is the PAHSpecies
-        of the bare skeleton (e.g. PAHdb C54); if None, ``species.stripped(0)``.
-        An RRKM entry builds its transition state by removing the C-C stretch
-        nearest 1600 cm^-1 and scaling the 5 lowest modes to its dS. Sources
-        and confidence are in the card.
+        ``bare``: {Z: PAHSpecies} of the bare skeletons by charge (``export_pah_tables.pahdb_bare_skeletons``; a charge
+        PAHdb did not compute takes the nearest one, as ``population.bare_species``), or one PAHSpecies for every charge,
+        or None: the stand-in ``species.stripped(0)`` with its Einstein A times ``population.BARE_IR_LAW`` (BaselineModel
+        holds the neutral parent's modes only, so its cations cannot take the population's cation law: the export always
+        passes PAHdb's skeletons). An RRKM entry builds its transition state by removing the C-C stretch nearest
+        1600 cm^-1 and scaling the 5 lowest modes to its dS. Sources and confidence are in the card.
+
+        Clean-up topic 6 (F-1, F-2; the user's D6): until then one mode set for every charge, ``stripped(0)`` without the
+        law by default, no fold channel, and a cache that ignored ``bare``, so the C96 bin ran ~5e4x above the
+        population.
         """
-        sp = self.species.stripped(0) if bare is None else bare
-        form, fragments = CARBON_LOSS[self.p.carbon_loss]
-        if "bare" not in self._cm:
-            cm = energy_me.CascadeModel(sp.freqs_cm, scaled_einstein_a(sp, self.p),
-                                        e_max_cm=self.p.e_max_ev * dos.CM_PER_EV, de_cm=self.p.de_cm)
-            E, counts = dos.beyer_swinehart(sp.freqs_cm, cm.energy_cm[-1] + 200.0)
-            pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
-            k = {}
-            for name, (_, a_or_ds, e0) in fragments.items():
-                if form == "ilt":
-                    k[name] = rates.inverse_laplace_arrhenius(E, counts, a_or_ds, e0 * dos.CM_PER_EV)[pick]
-                else:
-                    ts = rates.transition_state_for_entropy(sp.freqs_cm, 1600.0, a_or_ds, n_scaled=5)
-                    k[name] = rates.rrkm(E, counts, ts, e0 * dos.CM_PER_EV)[pick]
-            self._cm["bare"] = (cm, k)
-        cm, k = self._cm["bare"]
+        from types import SimpleNamespace
+
+        from pycalima.pahchem import population
+
+        channels = population.bare_channels(SimpleNamespace(nc=self.nc), self.p)
         field = env.field()
         out = {}
         for z in self.charges:
+            sp = self._bare_skeleton(z, bare)
+            # keyed on the skeleton's modes and the channels (F-1: until then on "bare" alone, so a second call with
+            # another ``bare`` returned the first's rates, x30 for C24: 1.31e-7 instead of 4.38e-9)
+            key = ("bare", np.asarray(sp.freqs_cm, float).tobytes(), np.asarray(sp.einstein_a, float).tobytes(), channels)
+            if key not in self._cm:
+                cm = energy_me.CascadeModel(sp.freqs_cm, scaled_einstein_a(sp, self.p),
+                                            e_max_cm=self.p.e_max_ev * dos.CM_PER_EV, de_cm=self.p.de_cm)
+                E, counts = dos.beyer_swinehart(sp.freqs_cm, cm.energy_cm[-1] + 200.0)
+                pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
+                self._cm[key] = (cm, population._bare_rates(sp.freqs_cm, E, counts, pick, 0.0, channels))
+            cm, k = self._cm[key]
             sigma = photo.sigma_uv(self.nc, z, E_PH, self.p.uv_cross_section) * self.p.sigma_scale
             _, h = self._absorption(field, sigma, z, 0)
             r = cm.steady_state(E_PH, h, k).rates
-            out[z] = float(sum(fragments[name][0] * r[name] for name in fragments))
+            out[z] = float(sum(n * r[name] for name, n, *_ in channels))
         return out
+
+    def _bare_skeleton(self, z, bare):
+        """The PAHSpecies of the bare skeleton at charge z for ``carbon_loss_rates``' ``bare``."""
+        from pycalima.pahchem import population
+
+        if isinstance(bare, dict) and bare:
+            return bare[min(bare, key=lambda q: (abs(q - z), q))]
+        if bare is not None and not isinstance(bare, dict):
+            return bare
+        st = self.species.stripped(0)
+        a, b = population.BARE_IR_LAW
+        return replace(st, einstein_a=st.einstein_a * a * self.nc ** b)
 
     def network(self, photo_rates, env):
         from pycalima.pahchem.population import ASSOCIATIVE_DETACHMENT

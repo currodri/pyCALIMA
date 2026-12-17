@@ -1387,9 +1387,50 @@ def test_pahchem_carbon_loss_parameter_sets(pah_states):
     bare = PAHSpecies.from_states_file(pah_states / "C54_0.dat")
     env = Environment("t", 1e4, 1.0, 1.0, 100.0, teff_k=None)
     r = {name: BaselineModel("C54", sp, Params(carbon_loss=name, de_cm=600.0, e_max_ev=40.0))
-         .carbon_loss_rates(env, bare)[0] for name in ("micelotta10b", "leger89", "c60_cage")}
+         .carbon_loss_rates(env, bare)[0] for name in ("micelotta10b", "leger89", "c60_cage", "c60_berne15")}
     assert Params().carbon_loss == "leger89"
     assert r["micelotta10b"] > 1e3 * r["leger89"] > 1e5 * r["c60_cage"] > 0, r
+    assert r["c60_cage"] > r["c60_berne15"] > 0, r     # Matt+01's is the faster C60 set below ~9200 K (topic 6, D-4)
+
+
+def test_carbon_loss_cache_follows_the_bare_skeleton(pah_states):
+    """G-BM (ii), clean-up topic 6 F-1: on one BaselineModel a second ``carbon_loss_rates`` call with another bare
+    skeleton returns that skeleton's rates, those of a fresh model, not the first call's (C24 at G0 1e3: x30 before)."""
+    from dataclasses import replace
+
+    from pycalima.pahchem.baseline import BaselineModel, Environment, Params
+
+    sp = PAHSpecies.from_states_file(pah_states / "C24H12_0.dat")
+    other = replace(sp.stripped(0), einstein_a=10.0 * sp.stripped(0).einstein_a)
+    env = Environment("t", 1e3, 1.0, 1.0, 100.0, teff_k=None)
+    bm = BaselineModel("C24", sp, Params(de_cm=600.0, e_max_ev=40.0))
+    first, second = bm.carbon_loss_rates(env), bm.carbon_loss_rates(env, other)
+    fresh = BaselineModel("C24", sp, Params(de_cm=600.0, e_max_ev=40.0)).carbon_loss_rates(env, other)
+    assert second[0] != first[0] and second == fresh
+
+
+def test_export_header_records_the_pahdb_bare_uids(pah_states, tmp_path):
+    """F-3 (clean-up topic 6): ``export_pah_tables.main`` takes each bin's bare skeletons by charge from PAHdb v4.00 and
+    records their UIDs in the table header (one G0 node, one n_H, T and x_e). The default config's one PAH bin with a
+    PAHdb parent takes C54H18 (UIDs +0: 704, +1: 705), checked here; C96's (708, 709, 710) are checked in
+    test_pahdb_bare_skeletons_by_charge."""
+    import v400_records
+
+    from pycalima.pahchem import export_pah_tables as X
+
+    axes = {"log_g0": np.array([3.0]), "log_nh": np.array([2.0]), "log_t": np.array([2.0]), "log_xe": np.array([-3.0])}
+    out = X.main(output_dir=tmp_path, axes=axes, states_dir=pah_states, workers=1, records=v400_records.records())
+    files = sorted(tmp_path.glob("pahchem_dissociation_*.dat"))
+    assert out["file_count"] == len(files) > 0
+    for f in files:
+        head = "".join(line for line in f.read_text().splitlines(True) if line.startswith("#"))
+        assert "bare skeleton PAHdb v4.00 UIDs" in head
+    c54 = [f for f in files if "molecule C54H18;" in f.read_text()]
+    assert c54
+    uids = X.pahdb_bare_skeletons(X.PARENT_UIDS[54], v400_records.records())
+    want = "bare skeleton PAHdb v4.00 UIDs " + ", ".join(f"{z:+d}: {u}" for z, (u, _) in sorted(uids.items()))
+    for f in c54:
+        assert want in f.read_text(), want
 
 
 def test_conditions_card_has_sources_and_brackets():
