@@ -6,6 +6,8 @@ cold-limit ladder.
 Ported from the topic's code-scan checks (results/pahchem/cleanup_2026-12/05-hydrogenation/code, c02, c04, c05, c11).
 The chain's inputs are captured where ``Population._chain_distributions`` hands them to ``_chain_distribution``.
 """
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -374,9 +376,11 @@ def _seq_k(pop, env):
 
 def test_sequential_outcomes_conserve_probability():
     """``SeqCascade``: each column of the outcome distribution sums to 1, and the H-first (H2-first) events sum to the
-    cold single-event yields P(H) (P(H2)), to 1e-12, for C24H12+ (every H-loss event above 13.6 eV removes >= 2 H)."""
+    cold single-event yields P(H) (P(H2)), to 1e-12, for C24H12+ (every H-loss event above 13.6 eV removes >= 2 H). Without
+    the pericondensed C2H2 of clean-up topic 6, E2 (``c2h2_peri=None``): with it, a hot product can lose C2H2 after its
+    first H (up to 2e-3 of the H-first events above 14 eV end with one H)."""
     mol = P.calibrate_thresholds(_raw(("C24H12 (18)",)))[0]
-    p = Params()
+    p = replace(Params(), c2h2_peri=None)
     inp = P._basis_inputs(mol, 1, ("draine",), 100.0, 21.5 * 8065.54, p)
     for ker in ("klots", "zero"):
         sq = P.SeqCascade(inp["ladder"], inp["extras"], mol.edges.get("solo", 0), p.h_even, p.h_odd, p.h2, 45.0, ker)
