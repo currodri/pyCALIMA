@@ -203,7 +203,7 @@ def test_cache_keys_hash_every_constant_they_read(monkeypatch, module, name, val
     assert [a != b for a, b in zip(before, other)] == [True, True, False, True]
 
 
-# -- F-1, F-2, F-3 ---------------------------------------------------------------------------------------------------
+# -- F-1, F-2, J1 ----------------------------------------------------------------------------------------------------
 def test_cr_grid_to_the_top_heat_node_changes_nothing(monkeypatch):
     """G-emax (F-1): ``cr_passages`` with the E* grid to 320 eV (the top of HEAT_NODES_EV) against 512 eV: k_node, beyond
     and heat agree to 1e-12 (relative)."""
@@ -238,19 +238,27 @@ def test_cosmic_rays_at_zero_zeta_are_bitwise_the_population_without_them():
     assert isinstance(b._shape(lit), P._PassageShape) and np.array_equal(b._live(b._shape(lit)), b.present)
 
 
-def test_zeta_without_the_cr_uv_field_warns_once(monkeypatch):
-    """F-3: a cell with zeta > 0 and cosmic rays on, whose field holds no cr_uv part, warns once per process."""
-    import warnings
+def test_cosmic_rays_bring_their_uv_field():
+    """G-CRUV (ii) (J1, the user's D5a(b)): with cosmic rays on and zeta > 0 the cell's field gains the CR-UV part at
+    ``cr_uv.scale(zeta)`` (a "sum" with the star at weight 1; at G0 = 0 the CR-UV field alone), unless it holds one;
+    idempotent; zeta = 0 leaves the cell as it is. The population's field is the star's plus scale(zeta) x the unit
+    CR-UV field."""
+    from pycalima.pahchem import cr_uv
 
-    monkeypatch.setattr(P, "_CR_UV_WARNED", [])
     pop = _pop1(Params(cosmic_rays=True))
-    env = Environment("dark", 1e-3, 1.0, 1e-4, 10.0, None, zeta_cr=1e-16)
-    monkeypatch.setattr(pop, "_cr_stack", lambda sh: {"k": 0.0, "beyond": 0.0, "power": 0.0, "k_node": {}})
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        pop._cr_rates.__wrapped__(pop, env)
-        pop._cr_rates.__wrapped__(pop, replace(env, zeta_cr=2e-16))
-    assert sum("cr_uv" in str(r.message) for r in rec) == 1
+    diffuse = Environment("diffuse", 1.7, 50.0, 8e-3, 80.0, None, zeta_cr=1e-16)
+    cell = pop._cell_env(diffuse)
+    shape = P.field_shape(cell)
+    assert shape[0] == "sum" and P.has_cr_uv(shape) and pop._cell_env(cell) == cell
+    (star, w_star), (cr, w_cr) = shape[1]
+    assert star == P.field_shape(replace(diffuse, zeta_cr=0.0)) and w_star == 1.0
+    assert cr[:3] == ("cr_uv", "heays17", 0.5) and w_cr * diffuse.g0 == pytest.approx(cr_uv.scale(1e-16), rel=1e-12)
+    want = diffuse.g0 * P._unit_field(star).flux_on(P.E_PH) + cr_uv.scale(1e-16) * P._unit_field(cr).flux_on(P.E_PH)
+    np.testing.assert_allclose(P.env_field(cell).flux_on(P.E_PH), want, rtol=1e-12, atol=0.0)
+    dark = pop._cell_env(Environment("dark", 0.0, 1.0, 1e-4, 10.0, None, zeta_cr=1e-16))
+    assert dark.field_cr_uv == "heays17" and dark.g0 == pytest.approx(cr_uv.scale(1e-16))
+    lit = cr_uv.environment("dark", 1e-16, 1.0, 1e-4, 10.0, zeta_cr=1e-16)
+    assert pop._cell_env(lit) == lit and pop._cell_env(replace(diffuse, zeta_cr=0.0)) == replace(diffuse, zeta_cr=0.0)
     assert P.has_cr_uv(("sum", ((("draine",), 1.0), (("cr_uv", "heays17", 0.5, "x"), 0.1)))) and not P.has_cr_uv(("draine",))
 
 

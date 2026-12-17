@@ -1944,7 +1944,7 @@ def env_field(env):
     ``field_shape`` (with the E_PH_MIN_EV start and the unscaled old stars of a Draine cell)."""
     f1 = _unit_field(field_shape(env))
     return fields.RadiationField(f1.energy_ev, env.g0 * f1.photon_flux, f1.name,
-                                 tuple((f, env.g0 * w) for f, w in f1.parts))
+                                 tuple((f, env.g0 * w) for f, w in f1.parts), f1.lines)
 
 
 #: PAH- + H -> PAH(0, N_H+1) + e- [cm^3 s^-1] (Demarais+12, measured on dehydrogenated anions)
@@ -2123,7 +2123,8 @@ def has_cr_uv(shape):
     return shape[0] == "cr_uv" or (shape[0] == "sum" and any(has_cr_uv(sh) for sh, _ in shape[1]))
 
 
-_CR_UV_WARNED = []
+#: the CR-UV source ``Population._cell_env`` adds (``cr_uv.SOURCES``)
+CR_UV_SOURCE = "heays17"
 
 
 class _PassageShape(tuple):
@@ -3842,9 +3843,33 @@ class Population:
         return mol if s is None else self.library[s]
 
     def _cell_env(self, env):
-        """``env`` as the population sees the cell (every method taking an Environment, ``_in_cell``): ``env`` itself for
-        now. Idempotent."""
-        return env
+        """``env`` as the population sees the cell (every method taking an Environment, ``_in_cell``). Idempotent.
+
+        With ``Params.cosmic_rays`` and zeta_cr > 0 the cosmic-ray-induced UV field (``cr_uv``) joins the cell's field
+        unless it holds one already (clean-up topic 7, J1, the user's D5a(b), automatic at any G0): a "sum" of the
+        field's own shape (or parts) at weight 1 and ("cr_uv", "heays17", cr_uv_x_h2, signature) at
+        ``cr_uv.scale(zeta_cr) / g0``; at g0 = 0 (a dark cell) the CR-UV field alone, g0 = ``cr_uv.scale(zeta_cr)``.
+        A cell of its own (G0, zeta) ratio is a shape of its own, with its bases. Before, the field was the caller's
+        to add (F-3 warned once when it was missing). Elsewhere ``env`` itself."""
+        if not (self.p.cosmic_rays and getattr(env, "zeta_cr", 0.0) > 0.0):
+            return env
+        sh = field_shape(env)
+        if has_cr_uv(sh):
+            return env
+        from pycalima.pahchem import cr_uv
+
+        g = cr_uv.scale(env.zeta_cr)
+        if env.g0 <= 0.0:
+            return replace(env, g0=g, field_cr_uv=CR_UV_SOURCE, field_sum=())
+        part = (("cr_uv", CR_UV_SOURCE, float(env.cr_uv_x_h2), cr_uv.signature(CR_UV_SOURCE)), g / env.g0)
+        own = tuple(sh[1]) if sh[0] == "sum" else ((tuple(sh), 1.0),)
+        return replace(env, field_cr_uv=None, field_sum=own + (part,))
+
+    @_in_cell
+    def cell_shape(self, env):
+        """The field shape the population reads ``env`` with (``_cell_env``, ``_shape``): pass it to the functions of a
+        shape (``basis``, ``prepare``, ``_live_charges``) for that cell."""
+        return self._shape(env)
 
     def _passages_on(self, env):
         """Whether the cell has passages: cosmic rays (``Params.cosmic_rays``, zeta_cr > 0) or hot gas
@@ -4297,13 +4322,6 @@ class Population:
             return None
         if not self.p.cosmic_rays:
             raise ValueError("Environment.zeta_cr > 0 needs a Population with Params.cosmic_rays")
-        if not has_cr_uv(field_shape(env)) and not _CR_UV_WARNED:
-            import warnings
-
-            _CR_UV_WARNED.append(True)
-            warnings.warn("zeta_cr > 0 without the cosmic-ray-induced UV field (cr_uv): it ionises 10-113x and heats "
-                          "175-320x more than the direct passages (clean-up topic 7, F-3); add it to the field "
-                          "(cr_uv.environment, or a field_sum with a cr_uv part)", stacklevel=3)
         from pycalima.pahchem import cosmic_rays
 
         key = ("cr_rates", float(env.zeta_cr))

@@ -6,13 +6,17 @@ with x(H2) = n(H2) / n_H and zeta(H2) the *primary* H2 ionisation rate: P(lambda
 ionisation, its secondary electrons' excitations included (their Fig. 32). zeta(H2) = 2 zeta_H, zeta_H being RTZ's
 primary rate per H (``Environment.zeta_cr``). RTZ scales the Heays+17 rates by 2 zeta_H (1 + phi_s(x_e)) / 1e-16, the
 total rate, which counts the photons of the secondaries twice: 1.67x too many in neutral gas (pahchem audit A1, the
-user's choice of 2026-11-05: primary here; RTZ to be fixed in RAMSES). The photons are absorbed close to
+user's choice of 2026-11-05: primary here; RTZ to be fixed in RAMSES). Padovani+24 (App. A) state the opposite of
+Heays' caption: Gredel+89's excitation weights, on which P(lambda) rests, are per *total* ionisation (primaries and
+their secondaries). Per total, every CR-UV rate here is low by zeta_tot / zeta_prim, 1.75-1.94 in CRISpy at
+1e20-1e22 cm^-2. The primary convention holds until Gredel+89 decides it (U46; the user's D5b; clean-up topic 7, J2:
+FIELD_VERSION moves only if it changes). The photons are absorbed close to
 where they are made, mostly by dust, so a molecule sees the 4 pi photon flux F = R / sigma_abs, sigma_abs being the
 absorption cross section per H nucleus (their eqs. 17-18 with the dust alone).
 
 The generation spectrum comes from a *source*: ``SOURCES`` maps a name to a function that returns (wavelength [nm],
 cumulative photons per H2 ionisation below it). Another model is one more entry, which ``field`` then takes by name:
-CRISpy's escaping Lyman-Werner lines (Padovani+24), the planned replacement.
+"crispy", CRISpy's escaping Lyman-Werner lines (opt-in; clean-up topic 7, J4).
 
 - "heays17" (the default, the user's choice of 2026-11-04): Heays+17's P(lambda), Gredel+89's spectrum for para-H2 and
   1 km/s lines, 0.36 photons per ionisation in all. Digitised from their Fig. 32 (``diagnostics/pahchem/
@@ -59,8 +63,24 @@ def heays17():
     return d[:, 0], d[:, 1]
 
 
-#: generation spectra by name: () -> (wavelength [nm], cumulative photons per H2 ionisation below it)
-SOURCES = {"heays17": heays17}
+@lru_cache(maxsize=None)
+def crispy():
+    """(wavelength [nm], cumulative photons per primary H2 ionisation) escaping the H2 lines in CRISpy
+    (``crispy_cr_uv_cumulative.csv``, ``diagnostics/pahchem/extract_crispy_cr_uv.py``; clean-up topic 7, J4): its
+    Padovani+18 L cosmic rays through 1e21 cm^-2 and Spencer-Fano secondaries exciting cold para-H2, the lines to
+    v'' = 0, J'' <= 1 opaque, its per-total emission times zeta_tot / zeta_prim = 1.75. 1.22 photons per primary
+    ionisation above the Lyman limit, 3.4x Heays+17's 0.36 (no Lyman alpha); CRISpy's own Padovani+24 comparison puts
+    its dust-limited flux 7.4x their eq. 26 (their transfer also absorbs in the H2 line forest and by H, CO, N2).
+    Opt-in."""
+    path = _paths.get_external_data_path("pahchem", "crispy_cr_uv_cumulative.csv")
+    with open(path) as f:
+        rows = [line for line in f if not line.startswith("#")][1:]
+    d = np.array([[float(x) for x in r.split(",")] for r in rows])
+    return d[:, 0], d[:, 1]
+
+
+#: generation spectra by name: () -> (wavelength [nm], cumulative photons per primary H2 ionisation below it)
+SOURCES = {"heays17": heays17, "crispy": crispy}
 
 
 def scale(zeta_h):
@@ -115,14 +135,22 @@ def field(zeta_h2_s: float, x_h2: float = X_H2_REF, source: str = "heays17", ene
 
     Each node gets the photons generated in its trapezoid cell (half-way to its neighbours, cut at ``e_max``), so the
     trapezoid integral of sigma F on that grid counts every photon once, Lyman alpha included:
-    F = zeta(H2) x(H2) dN / (w sigma_abs)."""
+    F = zeta(H2) x(H2) dN / (w sigma_abs), w the node's cell, and at the outermost nodes with photons (13.6 eV on E_PH)
+    the half cell inside the field, as ``fields.RadiationField.flux_on`` (what every rate takes) counts a band edge on a
+    node. Until clean-up topic 7 (J3) w was the whole cell there, and with flux_on's halving of the nodes next to the
+    zeros between lines (``flux_on``, fixed with it) the rates saw 7.1 % fewer photons than generated on E_PH (the
+    c09 Phi of 1876 photons cm^-2 s^-1 at zeta(H2) = 1e-17, on a 0.01 eV grid, against 2225 on E_PH now)."""
     E = np.arange(1.0, e_max + 1e-9, 0.025) if energy_ev is None else np.asarray(energy_ev, dtype=float)
     edges = np.minimum(np.concatenate([[E[0]], 0.5 * (E[1:] + E[:-1]), [E[-1]]]), e_max)
     w = np.diff(np.concatenate([[E[0]], 0.5 * (E[1:] + E[:-1]), [E[-1]]]))
     dn = photons_per_cell(edges, source)
+    lit = np.flatnonzero(dn > 0.0)
+    for i, j in ((lit[:1], 1), (lit[-1:], -1)):          # the outermost nodes with photons, if inside the grid
+        if i.size and 0 < i[0] < E.size - 1:
+            w[i[0]] = 0.5 * abs(E[i[0] + j] - E[i[0]])   # flux_on's trapezoid takes their half cell inside (J3)
     with np.errstate(divide="ignore", invalid="ignore"):
         F = np.where(w > 0.0, float(zeta_h2_s) * float(x_h2) * dn / (w * dust_absorption_per_h(E)), 0.0)
-    return fields.RadiationField(E, np.maximum(F, 0.0), f"cr_uv:{source}")
+    return fields.RadiationField(E, np.maximum(F, 0.0), f"cr_uv:{source}", lines=True)
 
 
 def environment(name, zeta_h, n_h, n_e, temperature_k, x_h2=X_H2_REF, source="heays17", **kw):

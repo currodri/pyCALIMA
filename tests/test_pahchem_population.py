@@ -464,7 +464,9 @@ def test_a_dark_cloud_at_g0_zero_is_the_limit_of_a_dim_one():
     """G0 = 0 (cosmic rays only): every photon rate is 0, the limit of ``_interp_g0``'s continuation below the k_H table,
     so the fission default's proton emission (which reads those tables in every charge solve) solves there too, and the
     charge meets that of G0 -> 0, linearly (single photons). Before 2026-11-26 it raised (check_dense_cloud_charge.py's
-    G0 = 0 cross-check)."""
+    G0 = 0 cross-check). Since clean-up topic 7 (J1) the cell holds the CR-induced UV field (G0 2 here), so the dim
+    cells are a sum of it and G0 x Draine: the gap is linear from G0 1e-6 down to a round-off floor of ~1e-8 (2e-8 at
+    G0 1e-10, from 1e-8 and 1e-10 before)."""
     from pycalima.pahchem.baseline import Params
 
     assert Params().fission
@@ -473,7 +475,7 @@ def test_a_dark_cloud_at_g0_zero_is_the_limit_of_a_dim_one():
     dark = lambda g0: Environment("dark", g0, 1e3, 1e-6, 20.0, None, optical_isrf=0.0, zeta_cr=1e-16)  # noqa: E731
     f = pop.charge_matrix(dark(0.0))
     assert np.isfinite(f).all() and f.sum() == pytest.approx(1.0)
-    gap = [np.abs(pop.charge_matrix(dark(g0)) - f).max() for g0 in (1e-8, 1e-10)]
+    gap = [np.abs(pop.charge_matrix(dark(g0)) - f).max() for g0 in (1e-6, 1e-8)]
     assert gap[0] > 0.0 and gap[1] == pytest.approx(1e-2 * gap[0], rel=1e-2)
     tab = np.ones((2, population.K_H_G0_GRID.size))
     assert np.array_equal(pop._interp_g0(tab, 0.0), [0.0, 0.0])

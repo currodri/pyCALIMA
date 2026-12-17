@@ -58,12 +58,16 @@ class RadiationField:
     """Photon flux F(E) [photons cm^-2 s^-1 eV^-1] on ``energy_ev``.
 
     ``parts``: ((RadiationField, w), ...) when the field is the sum of w x each of them (``population._unit_field``,
-    "sum"). Its ``flux_on``, and so every rate in it, is then the sum of the parts' (``flux_on``)."""
+    "sum"). Its ``flux_on``, and so every rate in it, is then the sum of the parts' (``flux_on``).
+
+    ``lines``: True for a line spectrum (``cr_uv.field``), whose zeros between its outermost photons are its own values,
+    not band edges (``flux_on``; clean-up topic 7, J3)."""
 
     energy_ev: np.ndarray = field(repr=False)
     photon_flux: np.ndarray = field(repr=False)
     name: str = ""
     parts: tuple = field(default=(), repr=False)
+    lines: bool = field(default=False, repr=False)
 
     def __post_init__(self):
         E = np.asarray(self.energy_ev, dtype=float)
@@ -90,7 +94,7 @@ class RadiationField:
         """The same spectral shape with Habing G0 = ``g0`` (``intensity`` = g0 for a field with no far UV)."""
         k = g0 / self.intensity()
         return RadiationField(self.energy_ev, self.photon_flux * k, f"{self.name} (G0={g0:g})",
-                              tuple((f, w * k) for f, w in self.parts))
+                              tuple((f, w * k) for f, w in self.parts), self.lines)
 
     def flux_at(self, energy_ev) -> np.ndarray:
         """F at arbitrary energies: log-linear interpolation, zero outside."""
@@ -118,7 +122,12 @@ class RadiationField:
         half cell at the node they share, so its rates (linear in F) are the sums of its parts'. From PR #41 to the
         summed-field fix (both 2026-11-29) it took the rule above on its own spectrum, which holds the mean of the two
         sides there, under the whole node's weight: wrong where the two cells differ, -1.8 % of the photons of two
-        nu^-1 groups that meet at 15.2 eV (cells of 0.32 and 0.02 eV), +1.6 % for nu^-12 ones."""
+        nu^-1 groups that meet at 15.2 eV (cells of 0.32 and 0.02 eV), +1.6 % for nu^-12 ones.
+
+        In a line spectrum (``lines``) only the field's outer edges are cuts. A zero inside it (between the lines of
+        ``cr_uv.field``) is the field's own value, which its trapezoid takes as it is; until clean-up topic 7 (J3) the
+        nodes next to each such zero kept half their cell, and the CR-induced field lost 8.6 % of its photons on E_PH (2034 against 2225
+        photons cm^-2 s^-1 at zeta(H2) = 1e-17), 16 % on a 0.01 eV grid."""
         if self.parts:
             return sum(w * f.flux_on(energy_ev) for f, w in self.parts)
         E = np.asarray(energy_ev, dtype=float)
@@ -135,9 +144,12 @@ class RadiationField:
         w[1:] += 0.5 * h
         new = w.copy()
         fe, ff = self.energy_ev, self.photon_flux
+        lit = fe[ff > 0.0] if self.lines else fe[:0]
         for c in cuts:
             k, m = (c, c + 1) if pos[c] else (c + 1, c)              # the node inside the field, the node beyond
             lo, hi = min(E[k], E[m]), max(E[k], E[m])
+            if lit.size and lo >= lit[0] and hi <= lit[-1]:
+                continue                                            # a gap inside the spectrum, not a band edge
             inside = np.nonzero((fe >= lo) & (fe <= hi) & (ff > 0.0))[0]
             if not inside.size:
                 continue

@@ -174,8 +174,9 @@ files = ["henke1993_carbon_f2.csv", "henke1993_hydrogen_f2.csv",
          "beb_hf_naphthalene_cc-pvdz_sigma.csv", "beb_hf_anthracene_cc-pvdz_sigma.csv",
          "beb_hf_tetracene_cc-pvdz_sigma.csv", "beb_hf_pentacene_cc-pvdz_sigma.csv",
          "beb_hf_hexacene_cc-pvdz_sigma.csv", "beb_hf_pyrene_cc-pvdz_sigma.csv",
-         "beb_hf_coronene_cc-pvdz_sigma.csv", "beb_hf_circumcoronene_6-31g_sigma.csv"]
-size_bytes = 156_000
+         "beb_hf_coronene_cc-pvdz_sigma.csv", "beb_hf_circumcoronene_6-31g_sigma.csv",
+         "crispy_cr_uv_cumulative.csv"]
+size_bytes = 187_000
 citation = "Henke, Gullikson & Davis (1993), ADNDT 54, 181 (CXRO atomic scattering factors f2 of C and H); Berger, Coursey, Zucker & Chang, NIST SRD 124 (PSTAR, ASTAR, ESTAR for polystyrene and H2 gas; public domain); Heays, Bosman & van Dishoeck (2017), A&A 602, A105, Fig. 32 (cosmic-ray-induced photons, digitised); Draine (2003), ApJ 598, 1017 and Weingartner & Draine (2001), ApJ 548, 296 (Milky Way R_V = 3.1 extinction and albedo, kext_albedo_WD_MW_3.1_60_D03); Gerrits, Juaristi & Meyer (2020), Phys. Rev. B 102, 155130, Supplemental Material (LDA jellium friction coefficients); Moretto-Capelle et al. (2004), Physica Scripta T110, 325, Fig. 2 (H+, H2+, H3+ + C60 single capture, read from the figure)"
 url = "https://physics.nist.gov/Star"
 url_status = "confirmed"
@@ -190,7 +191,9 @@ anchors the ions' charge transfer onto PAH cations (pahchem.chemistry.capture_fi
 2026-11-05, the first from the Supplemental Material's text, the second by eye from the figure.
 The BEB(HF) electron-impact ionisation cross sections of eight PAHs, C10H8-C54H18 (the G2 reference,
 tests/test_pahchem_impact.py, and Params.electron_ionisation = "beb_hf") were computed here with diagnostics/pahchem/beb_hf_pah.py
-(Kim & Rudd 1994's BEB on Hartree-Fock orbitals) and copied 2026-12-17 from results/pahchem/beb_hf."""
+(Kim & Rudd 1994's BEB on Hartree-Fock orbitals) and copied 2026-12-17 from results/pahchem/beb_hf. The CRISpy
+cosmic-ray-induced UV spectrum (pahchem.cr_uv "crispy") was extracted 2026-12-17 with
+diagnostics/pahchem/extract_crispy_cr_uv.py."""
 
 [datasets.digitised-figures]
 kind = "bundled"

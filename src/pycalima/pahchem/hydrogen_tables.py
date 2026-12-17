@@ -145,7 +145,7 @@ def molecule_grid(job):
     prepared = set()
     for idx in np.ndindex(*shape):
         env = environment(*(axes[a][i] for a, i in zip(AXES, idx)), optical_isrf=optical_isrf)
-        sh = population.field_shape(env)
+        sh = pop.cell_shape(env)
         if sh not in prepared:
             pop.prepare(sh, workers=1)
             prepared.add(sh)
