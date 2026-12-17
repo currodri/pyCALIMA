@@ -258,10 +258,16 @@ def gems_growth_step(grid, N, M, inv: GEMSInventory, gas: dict[str, float], T_ga
     overflow = float(getattr(pop, "overflow_M", 0.0))
     if overflow > 0.0:
         pop.M[-1] += overflow
-        pop.N[-1] = max(pop.N[-1], pop.M[-1] / float(grid.m_edges[-1]))
+        pop.N[-1] = float(np.clip(pop.N[-1], pop.M[-1] / float(grid.m_edges[-1]), pop.M[-1] / float(grid.m_edges[-2])))
     dM = float(res.dM)
-    inv.record_growth(M_old, max(dM, 0.0), stoich)
     new_gas = dict(gas)
-    for e, val in res.gas.items():
-        new_gas[e] = float(val)
+    if dM >= 0.0:
+        inv.record_growth(M_old, dM, stoich)
+        for e, val in res.gas.items():
+            new_gas[e] = float(val)
+    else:
+        # Sublimation returns atoms at the chain's bulk inventory for exact 4-element conservation
+        ret = inv.return_to_gas(-dM)
+        for e, dv in ret.items():
+            new_gas[e] = float(gas.get(e, 0.0)) + dv
     return pop.N.copy(), pop.M.copy(), new_gas, stoich

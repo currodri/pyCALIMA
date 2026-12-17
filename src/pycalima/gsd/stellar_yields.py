@@ -58,6 +58,7 @@ def agb_dust_yield(M_star: float, Z: float = 0.014) -> StellarDustYield:
     """AGB dust yield [M_sun] for initial mass ``M_star`` in ``[1, 8] M_sun`` (Ferrarotti & Gail 2006; Zhukovska+08).
 
     Includes:
+
     - Low-mass O-rich AGB (``1.0 <= M < M_c_lo``): modest silicate + iron scaling with Z.
     - Carbon-star window (``M_c_lo <= M <= M_c_hi``): shifts down at low Z (``M_c_lo ~ 1.25-1.5 M_sun``,
       ``M_c_hi ~ 3.5-4.0 M_sun``), dominated by carbonaceous dust (weakly Z-dependent via dredge-up).
