@@ -93,3 +93,46 @@ def test_cell_update_with_esmerian26_and_ac_processing_conserves_carbon_and_erod
     tot1 = res.gas["C"] + float(c.M.sum()) * c.per_gram
     assert math.isclose(tot1, tot0, rel_tol=1e-12)
     assert float(c.M.sum()) < float(M.sum())
+
+
+def test_ac_processing_edge_cases_local_g0_scalar_fbare_gd89_and_non_carbon():
+    """Verify local G0 with G0_bg=0, scalar f_bare in make_callable, gd89 guard, and non-carbon guard."""
+    mod = acp.ACProcessingModel()
+    fn = mod.make_callable(np.array([1e-7, 1e-5]), 1.0, n_HI=30.0, T_gas=100.0, G0_bg=1.7)
+    assert np.all(fn(np.array([1e-7, 1e-5])) > 0.0)
+
+    layout = carbon.CarbonLayout(n_pah_bins=0, n_grain_bins=6)
+    gr = layout.grid()
+    mat = materials.get_material("themis_ac")
+    N = np.full(6, 1e-10)
+    M = N * np.sqrt(gr.m_edges[:-1] * gr.m_edges[1:])
+    c = cell.Composition(gr, N.copy(), M.copy(), key="C", per_gram=mat.growth.atoms_per_gram()["C"],
+                         material="graphite", grain=mat, ac_processing=mod)
+    # Local G0=1.7 with G0_bg=0, photons=None must still erode in WNM
+    inp = cell.CellInputs(T=8000.0, T_d=20.0, n_H=0.5, n_e=0.05, n_HI=0.45,
+                          gas={"C": 1e-4, "O": 2e-4}, G0=1.7, G0_bg=0.0)
+    cell.update([c], inp, None, dt=1e13, opt=cell.Options(
+        processes=frozenset({"accretion"}), growth=exchange.GrowthOptions(law="reactants", sticking="esmerian26"),
+    ))
+    assert float(c.M.sum()) < float(M.sum())
+
+    # law='gd89' with ac_processing must raise
+    with pytest.raises(ValueError, match="ac_processing requires"):
+        cell.update([c], inp, None, dt=1e11, opt=cell.Options(
+            processes=frozenset({"accretion"}), growth=exchange.GrowthOptions(law="gd89"),
+        ))
+
+    # Non-carbon grain with ac_processing must raise
+    mat_s = materials.get_material("mg_silicate")
+    from pycalima.gsd import grid as gmod
+    gr_s = gmod.MassGrid(4.0 / 3.0 * math.pi * mat_s.rho * np.geomspace(5e-8, 2e-5, 5) ** 3, rho=mat_s.rho)
+    Ns = np.full(4, 1e-10)
+    Ms = Ns * np.sqrt(gr_s.m_edges[:-1] * gr_s.m_edges[1:])
+    c_sil = cell.Composition(gr_s, Ns, Ms, key="Si", per_gram=mat_s.growth.atoms_per_gram()["Si"],
+                             material="silicate", grain=mat_s, ac_processing=mod)
+    inp_s = cell.CellInputs(T=100.0, T_d=18.0, n_H=30.0, n_e=0.03,
+                            gas={"Mg": 1e-3, "Si": 1e-3, "O": 1e-2}, G0=1.7, G0_bg=1.7)
+    with pytest.raises(ValueError, match="carbon-bearing"):
+        cell.update([c_sil], inp_s, None, dt=1e11, opt=cell.Options(
+            processes=frozenset({"accretion"}), growth=exchange.GrowthOptions(law="reactants"),
+        ))

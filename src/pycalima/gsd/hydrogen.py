@@ -75,8 +75,7 @@ def skin_fraction(a_cm, d_skin: float = 1.5e-7):
     d = max(float(d_skin), 0.0)
     if d <= 0.0:
         return np.zeros_like(a, dtype=float)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.where(a > 0.0, d / np.where(a > 0.0, a, 1.0), np.inf)
+    ratio = np.where(a > 0.0, d / np.where(a > 0.0, a, 1.0), np.where(np.isnan(a), np.nan, np.inf))
     inner = np.maximum(1.0 - ratio, 0.0)
     return 1.0 - inner ** 3
 

@@ -1340,6 +1340,8 @@ def _prepare_exchange(c, g, N, M, inputs, pre, k, state, gopt, avail_all, use_pr
         focus = None if state is None else _coulomb_factors(c, state, inputs)
     a_nodes, D = (None, None) if focus is None else (focus[0][mb:nb], focus[1][mb:nb])
     if gopt.law == "gd89":
+        if c.ac_processing is not None:
+            raise ValueError("Composition.ac_processing requires growth law 'reactants' or 'lebourlot12'")
         model = c.sublimation if c.sublimation is not None else c.grain.sublimation_model("GD89")
         if not np.isclose(model.density_gcm3, g.rho, rtol=1e-6):
             raise ValueError(f"the sublimation model's density ({model.density_gcm3} g/cm3) differs from the "
@@ -1373,12 +1375,15 @@ def _prepare_exchange(c, g, N, M, inputs, pre, k, state, gopt, avail_all, use_pr
         E_extra = None
         allow_eff = False
         if c.ac_processing is not None:
+            if "C" not in c.grain.growth.nu:
+                raise ValueError(f"Composition.ac_processing only applies to carbon-bearing grains, not {c.grain.name!r}")
             n_hi = inputs.n_H if inputs.n_HI is None else inputs.n_HI
             G0_ac = inputs.G0_bg if inputs.G0 is None else inputs.G0
+            dark_ac = (inputs.photons is None and float(G0_ac) <= 0.0) or (inputs.photons is not None and inputs.photon_free)
             E_extra = c.ac_processing.make_callable(
                 a_nodes, f_bare, n_HI=float(n_hi), T_gas=float(inputs.T), photons=inputs.photons,
                 G0_bg=float(G0_ac if inputs.photons is None else inputs.G0_bg),
-                c_red=float(inputs.c_photons), dark=inputs.photon_free,
+                c_red=float(inputs.c_photons), dark=dark_ac,
             )
             allow_eff = bool(getattr(c.ac_processing, "allow_effective", False))
         law = CellLaw(c.grain, gg, gopt, inputs.T, T_d, avail, stages, area, a_nodes, D=D, f_bare=f_bare,

@@ -52,13 +52,14 @@ def _mathis_fuv_flux_per_g0() -> float:
     if _MATHIS_FUV_PER_G0 is None:
         from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
 
-        E_hab = np.geomspace(6.0, 13.6, 80)
-        u_E = np.array([Mathis83_radiation_field(float(e)) for e in E_hab], float)
-        u_hab = float(np.trapezoid(u_E, E_hab))
-        mask = E_hab >= UV_RANGE_EV[0]
-        E_uv = E_hab[mask]
-        n_E = u_E[mask] * (5.29e-14 / max(u_hab, 1e-300)) / (E_uv * EV)
-        _MATHIS_FUV_PER_G0 = float(C_L * np.trapezoid(n_E, E_uv))
+        _trapz = getattr(np, "trapezoid", None) or getattr(np, "trapz")
+        E_hab = np.union1d(np.linspace(6.0, 13.6, 200), np.array([11.2]))
+        u_hab_arr = np.array([Mathis83_radiation_field(float(e)) for e in E_hab], float)
+        u_hab = float(_trapz(u_hab_arr, E_hab))
+        E_uv = np.union1d(np.linspace(UV_RANGE_EV[0], UV_RANGE_EV[1], 200), np.array([11.2]))
+        u_uv = np.array([Mathis83_radiation_field(float(e)) for e in E_uv], float)
+        n_E = u_uv * (5.29e-14 / max(u_hab, 1e-300)) / (E_uv * EV)
+        _MATHIS_FUV_PER_G0 = float(C_L * _trapz(n_E, E_uv))
     return _MATHIS_FUV_PER_G0
 
 
@@ -132,7 +133,7 @@ class ACProcessingModel:
         k_h_skin = float(k_h(n_h, T_f))
         _, r_h_loss = skin_equilibrium_h(k_uv_skin, k_h_skin, p.x_min, p.x_max)
         f_sk = skin_fraction(a, p.d_skin)
-        E_phot = (a / 3.0) * f_sk * p.b_C * r_h_loss * fb
+        E_phot = (np.maximum(a, 0.0) / 3.0) * f_sk * p.b_C * r_h_loss * fb
 
         # 2. Optional H-atom chemical sputtering (default off: eta_chem = 0), sharing Mennella+06 70 K barrier
         if p.eta_chem > 0.0 and n_h > 0.0:
@@ -149,7 +150,7 @@ class ACProcessingModel:
                       c_red: float = C_L, dark: bool = False):
         """Return a vectorized ``E_extra(a)`` [cm s^-1] callable for ``exchange.CellLaw``."""
         la_n = np.log(np.maximum(np.asarray(a_nodes, float), 1e-30))
-        fb_n = np.clip(np.asarray(f_bare, float), 0.0, 1.0)
+        fb_n = np.clip(np.broadcast_to(np.asarray(f_bare, float), la_n.shape), 0.0, 1.0)
 
         def _e_extra(a_arr):
             a = np.asarray(a_arr, float)
