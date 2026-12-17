@@ -63,7 +63,9 @@ RAMSES_LAMBDA_UM = np.logspace(-3, 3, 241)
 
 @dataclass
 class Chain:
-    """One chain: its material ('graphite' or 'silicate'), density [g cm^-3], radius edges [cm] and the radii per
+    """One chain: its material (any material accepted by ``optics.mie_per_gram``, e.g. 'graphite', 'silicate', 'iron',
+    'forsterite', 'enstatite', 'mg_silicate', 'iron_oxide'; note that RAMSES's Fortran ``gsd_optics_init`` contract
+    currently expects 'graphite' or 'silicate' until extended), density [g cm^-3], radius edges [cm] and the radii per
     bin of its charging tables (an int, or one per bin)."""
     material: str
     rho: float
@@ -187,9 +189,24 @@ def pseudo_bin_optics(chain, n=5, n_nodes=64, lam_um=RAMSES_LAMBDA_UM):
     return pseudo_bin_tables(chain.grid(), lambda a: f(a, lam_um), n=n, n_nodes=n_nodes)
 
 
-def export_optics(out, first_bin, chain, n=5, n_nodes=64, lam_um=RAMSES_LAMBDA_UM):
+#: Materials currently accepted by RAMSES's Fortran ``gsd_optics_init`` contract check.
+RAMSES_CONTRACT_MATERIALS = ("graphite", "silicate")
+
+
+def _check_ramses_material(material, allow_unsupported_material=False):
+    if not allow_unsupported_material and material not in RAMSES_CONTRACT_MATERIALS:
+        raise ValueError(
+            f"RAMSES gsd_optics_init currently accepts only {RAMSES_CONTRACT_MATERIALS}, got {material!r}; "
+            "pass allow_unsupported_material=True to export anyway"
+        )
+
+
+def export_optics(out, first_bin, chain, n=5, n_nodes=64, lam_um=RAMSES_LAMBDA_UM,
+                  allow_unsupported_material=False):
     """The chain's pseudo-bin optical tables (module doc). Returns the file names."""
     from .optics import pseudo_states
+
+    _check_ramses_material(chain.material, allow_unsupported_material)
 
     tab = pseudo_bin_optics(chain, n, n_nodes, lam_um)
     s = pseudo_states(n)
@@ -207,10 +224,12 @@ def export_optics(out, first_bin, chain, n=5, n_nodes=64, lam_um=RAMSES_LAMBDA_U
     return names
 
 
-def export_tdust(out, ichain, chain, groups, n=5, n_nodes=64):
+def export_tdust(out, ichain, chain, groups, n=5, n_nodes=64, allow_unsupported_material=False):
     """The chain's per-gram dust-temperature table (module doc): per bin and pseudo-bin, the Planck-mean absorption on
     ``PseudoBinOptics.planck_t``, the background's absorbed power and 6.8-13.6 eV photons at G0 = 1."""
     from .optics import PseudoBinOptics
+
+    _check_ramses_material(chain.material, allow_unsupported_material)
 
     f = mie_per_gram(chain.material, chain.rho)
     po = PseudoBinOptics(chain.grid(), lambda a, lam: f(a, lam)[..., 0], groups, n=n, n_nodes=n_nodes)
