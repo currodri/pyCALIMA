@@ -91,7 +91,7 @@ class GrowthData:
 
     @property
     def nu(self) -> dict:
-        return {e: float(n) for e, n in self.formula}
+        return {e: int(n) if isinstance(n, (int, np.integer)) else float(n) for e, n in self.formula}
 
     @property
     def unit_mass_amu(self) -> float:
@@ -152,10 +152,11 @@ _IRON_OXIDE_GROWTH = GrowthData(
                  vapour="iron (sublimation_models.toml 'fiducial')"))
 _AC_O_MANTLE_GROWTH = GrowthData(
     (("C", 4), ("O", 1)), 1000.0, 2250.0,
+    units_per_formula=4.0,
     sources=dict(formula="O-bearing organic refractory carbon C4O (a-C:H:O O/C=0.25 proxy, Jones & Ysard 2019)",
                  T_lo="as a-C (1000 K)",
                  T_hi="as graphite (2250 K)",
-                 vapour="graphite (sublimation_models.toml 'fiducial')"))
+                 vapour="graphite (4 C vapour units per C4O formula unit; sublimation_models.toml 'fiducial')"))
 
 
 @dataclass(frozen=True)
