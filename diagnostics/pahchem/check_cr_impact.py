@@ -107,7 +107,7 @@ def lifetimes(states_dir, out_dir):
         sp = PAHSpecies.from_states_file(Path(states_dir) / f"{formula}_0.dat")
         ip = IONISATION[parent][0]
         yf = lambda E, ip=ip: photo.yield_jochims1996(E, ip)  # noqa: E731
-        chains = {k: impact.FragmentationChain(sp, channels(nh, c)) for k, c in C_LOSS.items()}
+        chains = {k: impact.FragmentationChain(sp, channels(nh, c), nh=nh) for k, c in C_LOSS.items()}
         for model in ("L", "H"):
             for n in COLUMNS:
                 spec = impact.passage_spectrum(nc, nh, 0, ip, cr.projectile_spectra(model, n), yf, uv_model=UV)
@@ -158,7 +158,7 @@ def ir_spectra(states_dir, out_dir, spectra):
     for z in (0, 1):
         sp = PAHSpecies.from_states_file(Path(states_dir) / f"C54H18_{z}.dat")
         cm = energy_me.CascadeModel(sp.freqs_cm, sp.einstein_a, e_max_cm=40.0 * dos.CM_PER_EV, de_cm=50.0)
-        chain = impact.FragmentationChain(sp, channels(nh, C_LOSS["Micelotta+10b C2"]))
+        chain = impact.FragmentationChain(sp, channels(nh, C_LOSS["Micelotta+10b C2"]), nh=nh)
         cms[z] = (cm, emission.cascade_photons(cm), chain)
     field = fields.draine1978(g0=1.0)
     h_uv = {}

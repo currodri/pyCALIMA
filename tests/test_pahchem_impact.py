@@ -458,6 +458,23 @@ def test_fragmentation_chain_is_monotone_and_starts_above_the_barriers():
     assert np.all(total <= fc.e / 4.41 + 1e-9)
 
 
+def test_fragmentation_chain_h_loss_at_most_nh():
+    """H4 (clean-up topic 7): with N_H given, the H channels close once the H are spent: H(E) <= N_H at every E, the
+    same chain as without below the first loss that runs out, and more carbon above (the energy no longer goes to phantom
+    H). Without N_H the chain is the one before."""
+    from types import SimpleNamespace
+    freqs = np.linspace(150.0, 3100.0, 90)
+    sp = SimpleNamespace(freqs_cm=freqs, einstein_a=np.full(freqs.size, 5.0))
+    ch = [im.Channel("H", 4.41, 12.0, 12.0, 3050.0, 0, 1), im.Channel("H2", 4.58, 40.0, 2.0, 3050.0, 0, 2),
+          im.Channel("C2", 4.6, 41.84, 1.0, 1600.0, 2, 0)]
+    kw = dict(e_max_ev=200.0, de_ev=0.1, e_cascade_ev=30.0, de_cm=100.0)
+    free, capped = im.FragmentationChain(sp, ch, **kw), im.FragmentationChain(sp, ch, nh=12, **kw)
+    assert np.all(capped.hydrogen <= 12.0 + 1e-9) and free.hydrogen.max() > 12.0
+    low = capped.e < 20.0
+    np.testing.assert_allclose(capped.carbon[low], free.carbon[low], rtol=1e-9, atol=0.0)
+    assert capped.lost(150.0)[0] > free.lost(150.0)[0]
+
+
 def test_radiated_energy_is_the_deposit_below_onset_and_bounded_above():
     from types import SimpleNamespace
     freqs = np.linspace(150.0, 3100.0, 90)

@@ -5679,6 +5679,12 @@ class Population:
         "carbon"       the C atoms lost per second, the events times their counts [C s^-1]
         ============== ================================================================================== ===============
 
+        An event is the molecule leaving the library, so its lifetime is 1 / "events"; "carbon" is in C s^-1 (clean-up
+        topic 7, H1, closing U43 on this definition). Micelotta's criteria are conversions for comparisons only: the
+        time to lose a share f of the carbon, tau = f N_C / "carbon", with f = 1/3 for MJT11 (``impact.lifetime_yr``)
+        and 2/3 for MJT10b; MJT10b's tau_0 = N_C / (dN_C/dt) at the start, while a loss rate proportional to the carbon
+        left takes ln 3 tau_0 to lose 2/3 of it.
+
         ``_destruction_parts`` gives the keys up to "Cp_atoms", ``_destruction_books`` "events" and "carbon" (clean-up
         topic 6, H1; shared with the joint chain). With ``Params.hydrogen_chain = "joint"``: the sums of
         ``joint_state_observables``' weights over the joint steady state (the bare skeleton's own charge shares

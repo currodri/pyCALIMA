@@ -874,25 +874,43 @@ class FragmentationChain:
     before each loss, are neglected: k_diss >> k_IR there. A mixture of
     outcomes at one E is represented by its mean residual energy. The daughters
     keep the parent's modes and rates, an assumption that matters once many H
-    are gone.
+    are gone; with ``nh`` (or ``species.nh``) the H channels close once the H are
+    spent (clean-up topic 7, H4), so the H loss is at most N_H. Without it they
+    stay open, as before. The carbon loss is not capped.
     """
 
     def __init__(self, species, channels, e_max_ev: float = 512.0, de_ev: float = 0.05,
-                 e_cascade_ev: float = 40.0, de_cm: float = 100.0):
+                 e_cascade_ev: float = 40.0, de_cm: float = 100.0, nh: int | None = None):
         from pycalima.pahchem import dos, energy_me
 
         self.channels = tuple(channels)
+        self.nh = getattr(species, "nh", None) if nh is None else int(nh)
         self.e = np.arange(0.0, e_max_ev + 0.5 * de_ev, de_ev)
         freqs = species.freqs_cm
-        k = np.array([rrkm_whitten_rabinovitch(freqs, c, self.e) for c in self.channels])
+        self._k = np.array([rrkm_whitten_rabinovitch(freqs, c, self.e) for c in self.channels])
+        hc = np.array([c.hydrogen for c in self.channels])
+        # enabled[c, h]: channel c open to the daughter that has lost h H (all open without a known N_H)
+        self._enabled = (np.ones((hc.size, 1), dtype=bool) if self.nh is None
+                         else (np.arange(self.nh + 1)[None, :] + hc[:, None]) <= self.nh)
+        cm = energy_me.CascadeModel(freqs, species.einstein_a, e_max_cm=e_cascade_ev * dos.CM_PER_EV, de_cm=de_cm)
+        ec = cm.energy_cm / dos.CM_PER_EV
+        sets = {}
+        for h in range(self._enabled.shape[1]):
+            key = tuple(self._enabled[:, h])
+            if key not in sets:
+                if not any(key):
+                    sets[key] = np.zeros_like(self.e)
+                    continue
+                y = cm.photon_yields({c.name: np.interp(ec, self.e, kc)
+                                      for c, kc, on in zip(self.channels, self._k, key) if on})
+                p_diss = np.clip(sum(y.values()), 0.0, 1.0)
+                sets[key] = np.where(self.e <= ec[-1], np.interp(self.e, ec, p_diss), 1.0)
+        self._p_diss_h = np.array([sets[tuple(self._enabled[:, h])] for h in range(self._enabled.shape[1])])
+        self.p_diss = self._p_diss_h[0]
+        k = self._k
         k_tot = k.sum(axis=0)
         with np.errstate(divide="ignore", invalid="ignore"):
             self.branching = np.where(k_tot > 0, k / k_tot, 0.0)
-        cm = energy_me.CascadeModel(freqs, species.einstein_a, e_max_cm=e_cascade_ev * dos.CM_PER_EV, de_cm=de_cm)
-        ec = cm.energy_cm / dos.CM_PER_EV
-        y = cm.photon_yields({c.name: np.interp(ec, self.e, kc) for c, kc in zip(self.channels, k)})
-        p_diss = np.clip(sum(y.values()), 0.0, 1.0)
-        self.p_diss = np.where(self.e <= ec[-1], np.interp(self.e, ec, p_diss), 1.0)
         _, log_rho = dos.whitten_rabinovitch(freqs, np.maximum(self.e, 1e-3) * dos.CM_PER_EV)
         with np.errstate(divide="ignore", invalid="ignore"):
             kt_ev = 1.0 / (np.gradient(log_rho, self.e * dos.CM_PER_EV) * dos.CM_PER_EV)
@@ -900,23 +918,37 @@ class FragmentationChain:
         self.carbon, self.hydrogen, self.radiated = self._solve()
 
     def _solve(self):
+        """X(h, E) for every daughter h (H lost so far, 0 ... N_H) at once, upward in E; the parent's is h = 0. A channel
+        that would take more H than are left is closed, and the others share its branching (clean-up topic 7, H4: until
+        then the H channels stayed open after the last H, and C(E) paid for phantom H at >= 100 eV)."""
         n = self.e.size
         de = self.e[1] - self.e[0]
-        out = np.zeros((3, n))
+        en = self._enabled
+        m = en.shape[1]
+        hc = np.array([c.hydrogen for c in self.channels]) if self.nh is not None else np.zeros(len(self.channels), int)
+        hi = np.minimum(np.arange(m)[None, :] + hc[:, None], m - 1)            # [c, h]: the daughter's state
+        kk = self._k[:, None, :] * en[:, :, None]                                 # [c, h, E]
+        ks = kk.sum(axis=0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            b = np.where(ks > 0, kk / np.where(ks > 0, ks, 1.0), 0.0)
+        out = np.zeros((3, m, n))
         x = np.array([[c.carbon for c in self.channels], [c.hydrogen for c in self.channels],
                       [0.0 for _ in self.channels]], dtype=float)
         e0 = np.array([c.e0_ev for c in self.channels])
         for i in range(n):
-            out[2, i] = (1.0 - self.p_diss[i]) * self.e[i]
-            if self.p_diss[i] <= 0.0:
+            p = self._p_diss_h[:, i]
+            out[2, :, i] = (1.0 - p) * self.e[i]
+            if not np.any(p > 0.0):
                 continue
             rest = self.e[i] - e0 - self.kt_ev[i]
             j = np.clip(np.floor(rest / de).astype(int), 0, i - 1 if i > 0 else 0)
+            j1 = np.minimum(j + 1, i - 1 if i > 0 else 0)
             frac = np.clip(rest / de - j, 0.0, 1.0)
-            later = out[:, j] * (1.0 - frac) + out[:, np.minimum(j + 1, i - 1 if i > 0 else 0)] * frac
-            later = np.where(rest >= 0.0, later, 0.0)
-            out[:, i] += self.p_diss[i] * ((x + later) * self.branching[:, i]).sum(axis=1)
-        return out[0], out[1], out[2]
+            later = (out[:, hi, j[:, None]] * (1.0 - frac)[None, :, None]
+                     + out[:, hi, j1[:, None]] * frac[None, :, None])                    # [q, c, h]
+            later = np.where((rest >= 0.0)[None, :, None], later, 0.0)
+            out[:, :, i] += p[None, :] * ((x[:, :, None] + later) * b[None, :, :, i]).sum(axis=1)
+        return out[0, 0], out[1, 0], out[2, 0]
 
     def lost(self, energy_ev):
         """(carbon, hydrogen) expected loss after a deposit E* [eV]."""
@@ -1326,6 +1358,8 @@ def destruction_rates(spectrum: dict, nc: int, nh: int, charge: int, chain: Frag
                       coulomb: str = "cold_and_hot", law=None) -> dict:
     """Per projectile: the rates [s^-1 per molecule] of what passages do to C_{nc}H_{nh}^Z. A comparison path with its
     own definition of destruction (``FragmentationChain``; not ``Population.destruction_rates``'s).
+    Its criterion is Micelotta+11's: a molecule is destroyed when it explodes, goes beyond the grid or loses N_C / 3 of
+    its carbon; ``Population`` counts every loss event (clean-up topic 7, H1).
 
     ``spectrum`` is a ``passage_spectrum`` result. The keys are:
 
