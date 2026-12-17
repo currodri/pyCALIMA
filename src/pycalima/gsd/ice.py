@@ -241,3 +241,71 @@ class EffectiveIceModel:
                              G0_bg=G0_bg, c_red=c_red, dark=dark, G0_cr=G0_cr, zeta_cr=zeta_cr,
                              spikes=self.spikes, params=self.params, close_o_budget=self.close_o_budget)
         return st.f_bare
+
+
+def equilibrium_ice_multi(chains, n_O: float, T_gas: float, G0: float, photons=None, G0_bg: float = 0.0,
+                          c_red: float = C_L, dark: bool = False, G0_cr: float | None = None,
+                          zeta_cr: float | None = None) -> list[IceState]:
+    """Close the oxygen budget simultaneously across multiple icy compositions sharing one cell's gas O.
+
+    ``chains`` is a sequence of ``(a_bins, area_bins, T_d, ice_model)`` tuples. Guarantees
+    ``n_O_gas + sum_c sum_i A_{c,i} * N_s * n_h2o_{c,i} <= n_O`` across all chains combined.
+    """
+    if not chains:
+        return []
+    n_O_tot = max(float(n_O), 0.0)
+    per_chain = []
+    for a_bins, area_bins, T_d, model in chains:
+        st0 = equilibrium_ice(
+            a_bins, T_d, 1.0, T_gas, G0, area_bins=None, photons=photons, G0_bg=G0_bg, c_red=c_red,
+            dark=dark, G0_cr=G0_cr, zeta_cr=zeta_cr, spikes=model.spikes, params=model.params,
+            close_o_budget=False,
+        )
+        A = np.broadcast_to(np.asarray(area_bins, float), st0.F_acc.shape).copy()
+        F_des = st0.F_des_phot + st0.F_des_th + st0.F_des_spike
+        per_chain.append((A, st0.F_acc, F_des, st0, model.params))
+
+    # Concatenate across all chains for a single global oxygen closure
+    A_all = np.concatenate([p[0] for p in per_chain])
+    k_all = np.concatenate([p[1] for p in per_chain])
+    F_all = np.concatenate([p[2] for p in per_chain])
+    Ns_all = np.concatenate([np.full(p[0].shape, p[4].N_s) for p in per_chain])
+
+    denom_o = float(np.sum(A_all * k_all))
+    n_O_eff = n_O_tot
+    n_h2o_all = None
+    if denom_o > 0.0 and n_O_tot > 0.0:
+        n_O_pin = float(np.sum(A_all * F_all)) / denom_o
+        if np.any((F_all <= 0.0) & (A_all * k_all > 0.0)):
+            n_O_lin = 0.0
+        else:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ratio_lin = np.where(F_all > 0.0, Ns_all * A_all * k_all / np.where(F_all > 0.0, F_all, 1.0), 0.0)
+            n_O_lin = n_O_tot / (1.0 + float(np.sum(ratio_lin)))
+        if n_O_lin <= n_O_pin:
+            n_O_eff = n_O_lin
+        else:
+            n_O_eff = max(n_O_pin, 0.0)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                n_base = np.where(F_all > 0.0, n_O_eff * k_all / np.where(F_all > 0.0, F_all, 1.0), np.inf)
+            thick = (A_all > 0.0) & (k_all * n_O_tot > F_all)
+            ice_thin = float(np.sum(np.where(thick, 0.0, Ns_all * A_all * n_base)))
+            o_thick = max(n_O_tot - n_O_eff - ice_thin, 0.0)
+            denom_thick = float(np.sum(Ns_all[thick] * A_all[thick]))
+            if denom_thick > 0.0 and o_thick > 0.0:
+                n_h2o_all = np.where(thick, o_thick / denom_thick, n_base)
+
+    if n_h2o_all is None:
+        F_acc_all = n_O_eff * k_all
+        with np.errstate(divide="ignore", invalid="ignore"):
+            n_h2o_all = np.where(F_acc_all <= 0.0, 0.0, np.where(F_all > 0.0, F_acc_all / F_all, np.inf))
+
+    states = []
+    offset = 0
+    for A, k_acc, F_des, st0, params in per_chain:
+        nb = A.size
+        nh = n_h2o_all[offset:offset + nb]
+        offset += nb
+        fb = np.exp(-np.minimum(params.layers_per_h2o * nh, 700.0))
+        states.append(IceState(fb, nh, n_O_eff, n_O_eff * k_acc, st0.F_des_phot, st0.F_des_th, st0.F_des_spike))
+    return states

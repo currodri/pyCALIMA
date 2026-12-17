@@ -55,6 +55,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
+import itertools
 import math
 import warnings
 
@@ -62,6 +63,22 @@ import numpy as np
 
 from .exchange import GrowthOptions, StepRejected
 from .grid import MassGrid
+
+_STATE_SEQ = itertools.count(1)
+
+
+def _state_token(st) -> int:
+    """Monotonic process-unique cache token for a charge state (immune to CPython id() reuse)."""
+    if st is None:
+        return 0
+    tok = getattr(st, "_gsd_cache_token", None)
+    if tok is None:
+        tok = next(_STATE_SEQ)
+        try:
+            setattr(st, "_gsd_cache_token", tok)
+        except AttributeError:
+            return id(st)
+    return tok
 
 C_CGS = 2.99792458e10                # [cm/s], the photon rates' default speed of light (``CellInputs.c_red``)
 SMALL_NP = 1e-50                     # [cm^-3]: a photon group at or below this is empty (RAMSES's dinfo%smallNp; F22)
@@ -224,11 +241,18 @@ class Composition:
         He, C, O gas of ``sputtering.SOLAR_IONS`` at n_H (labelled). A callable ``sputtering`` takes (T, n_H) only."""
         from .sputtering import SOLAR_IONS, cell_ions, erosion_rate
 
+        from pycalima.models.dust_gas_collisions import dust_sputtering as _ds
+
         if callable(self.sputtering):
             return self._cached_erosion((float(T), float(n_H)), lambda: self.sputtering(T, n_H))
         ions = SOLAR_IONS if elements is None else cell_ions(elements, n_H)
-        return self._cached_erosion((float(T), float(n_H), ions),
-                                    lambda: erosion_rate(self.sputtering, T, n_H, rho=self.grid.rho, ions=ions))
+        return self._cached_erosion(
+            (float(T), float(n_H), ions),
+            lambda: erosion_rate(
+                self.sputtering, T, n_H, rho=self.grid.rho, ions=ions,
+                size_correction=_ds._get_composition_sputtering_setup(self.sputtering, 1.0)["bocchio_fitparams"] is not None,
+            ),
+        )
 
     def _cached_erosion(self, key, make):
         """The erosion of ``key`` from the cache, else ``make()``: at most ``EROSION_CACHE`` conditions, the oldest
@@ -496,6 +520,7 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
 
     inputs = _with_photo_mask(compositions, inputs)
     out = Precool([], [], [], [], [], [])
+    staged = []
     for c in compositions:
         if c.charging is not None and hasattr(c.charging, "method") \
                 and resolve(c.method) != resolve(c.charging.method):
@@ -560,7 +585,29 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
         area_grain = 4.0 * np.pi * w * a_star ** 2
         if c.molecular_bins > 0:
             area_grain[:int(c.molecular_bins)] = 0.0
-        f_bare = bare_fraction(c, inputs, t_bins, a_bins=a_star, area_bins=area_grain)
+        staged.append((c, a_star, w, st, expl, focus, rec, pah_st, t_d, kap, gap, heat, cool, t_bins, area_grain))
+
+    # Shared multi-chain oxygen-budget closure when >= 2 compositions use EffectiveIceModel(close_o_budget=True)
+    icy_idx = [i for i, row in enumerate(staged)
+               if row[0].ice_model is not None and getattr(row[0].ice_model, "close_o_budget", False)]
+    f_bare_map = {}
+    if len(icy_idx) >= 2:
+        from .ice import equilibrium_ice_multi
+
+        if not inputs.o_sticking:
+            raise ValueError("Composition.ice_model requires inputs.o_sticking=True (HM79 sticking)")
+        n_O = max(float(inputs.gas.get("O", 0.0)) - float(inputs.n_CO or 0.0), 0.0)
+        G0 = inputs.G0_bg if inputs.G0 is None else inputs.G0
+        ice_states = equilibrium_ice_multi(
+            [(staged[i][1], staged[i][14], staged[i][13], staged[i][0].ice_model) for i in icy_idx],
+            n_O, float(inputs.T), float(G0), photons=inputs.photons, G0_bg=float(inputs.G0_bg),
+            c_red=float(inputs.c_photons), dark=inputs.photon_free, G0_cr=inputs.G0_cr, zeta_cr=inputs.zeta_cr,
+        )
+        for i, ist in zip(icy_idx, ice_states):
+            f_bare_map[i] = ist.f_bare
+
+    for i, (c, a_star, w, st, expl, focus, rec, pah_st, t_d, kap, gap, heat, cool, t_bins, area_grain) in enumerate(staged):
+        f_bare = f_bare_map[i] if i in f_bare_map else bare_fraction(c, inputs, t_bins, a_bins=a_star, area_bins=area_grain)
         law_key = None
         law_pre = None
         if recombination and growth is not None and growth.law != "gd89" \
@@ -1070,7 +1117,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                             continue
                         st_p = work[j][10]
                         ch_p = _charge_provider(st_p, opt.exact_charges)
-                        ckey = (ct._collision_key, id(cp.material), id(st_p), cp.molecular_bins, opt.exact_charges)
+                        ckey = (ct._collision_key, id(cp.material), _state_token(st_p), cp.molecular_bins, opt.exact_charges)
                         cached = ct._cross_models.get(j)
                         if cached is None or cached[0] != ckey:
                             cm = CrossShattering(
@@ -1130,9 +1177,11 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             emitting = law_on and "emission" in opt.processes and expl.has(_EMISSION)
             if emitting:
                 adots.append(_emission_speed(expl))
+            pah_runs = (c.pah_operator is not None and mb > 0 and dt > 0.0 and pre is not None
+                        and k < len(pre.pah_states) and pre.pah_states[k] is not None)
             if adots:                                       # one remap for both erosions
                 adot_raw = adots[0] if len(adots) == 1 else (lambda a, f=adots[0], h=adots[1]: f(a) + h(a))
-                if c.pah_operator is not None and mb > 0:
+                if pah_runs:
                     # PAH sputtering & field emission are handled inside pah_operator.advance (avoid double counting)
                     a_mol_edge = float(g.a_edges[mb])
                     adot = lambda a, f=adot_raw, am=a_mol_edge: np.where(np.asarray(a, float) > am, f(a), 0.0)
@@ -1145,8 +1194,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                     N, M, dM, jp = sputter(g, N, M, adot, dt, method=c.method, with_jump=True, jump_skip=mb)
                 jump += jp
                 _to_gas(gas, d_st, c, dM, inputs)
-            if c.pah_operator is not None and mb > 0 and dt > 0.0 and pre is not None and k < len(pre.pah_states) \
-                    and pre.pah_states[k] is not None:
+            if pah_runs:
                 # CODE D17: extract net Pass 1a/1b fragment source without double counting
                 dN_src = N[:mb] - N_mol0
                 dM_src = M[:mb] - M_mol0
@@ -1364,7 +1412,7 @@ def _collisions(c, inputs, opt, state):
 
     rel = None if c.pair_rule is None else c.pair_rule.release
     key = (inputs.T, inputs.n_H, inputs.v_turb, inputs.L, inputs.rho_gas, inputs.mu_gas, inputs.x_ion,
-           inputs.B, inputs.V_AD, inputs.mhd_gyro, id(state), opt.processes, opt.n_speed, opt.table_ppd,
+           inputs.B, inputs.V_AD, inputs.mhd_gyro, _state_token(state), opt.processes, opt.n_speed, opt.table_ppd,
            opt.alpha_frag, opt.exact_charges, c.collector, rel)
     if c._collision_key != key:
         rv = RelativeVelocity(T=inputs.T, n_H=inputs.n_H, mu=1.4, v_turb=inputs.v_turb, L=inputs.L,
