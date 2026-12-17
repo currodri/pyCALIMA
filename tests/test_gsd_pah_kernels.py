@@ -228,3 +228,146 @@ def test_collision_columns_follow_a_power_law_in_t_between_nodes(anchor):
     p_e = next(p for p, (kind, block, i) in enumerate(k.coll_cols) if kind == "e" and block == "obs"
                and k.observables[i] == "e_source")
     assert np.allclose(kk._interp_t(p_e, j, u), (1 - u) * k.coll[p_e, j] + u * k.coll[p_e, j + 1], rtol=1e-14)
+
+
+def _synthetic_v3_anchor():
+    """Minimal self-contained FORMAT_VERSION = 3 AnchorKernels (runs without PAHdb XML)."""
+    L0 = np.array([0.1, 1.0, 5.6])
+    L1 = np.array([1.0, 5.6, 11.2])
+    valid = np.array([False, True, True])
+    why = ("below 1 eV", "", "")
+    alphas = np.array([1.0, 5.0])
+    e_mean = np.array([[0.5, 0.5], [2.5, 2.0], [8.5, 7.0]])
+    f_unit = np.array([[0.0, 0.0], [5.0e8, 6.0e8], [1.0e8, 1.2e8]])
+    charges, nh_values = (-1, 0, 1), (0, 1, 2)
+    jumps = ((-1, 0), (0, -1), (0, 1), (1, 0))
+    G, A, J, O, Z, N = 3, 2, len(jumps), len(PK.OBSERVABLES), 3, 3
+    pk = np.zeros((G, A, J, Z, N))
+    pw = np.zeros((G, A, O, Z, N))
+    obs_abs = PK.OBSERVABLES.index("absorbed")
+    obs_heat = PK.OBSERVABLES.index("heating")
+    # Linear photoionisation (jump 3: dZ=+1, zero on top Z row) and absorbed power
+    pk[1:, :, 3, :-1, :] = 1e-18
+    pk[2, :, 1, :, 1:] = 1e-19  # H loss (dN_H=-1, zero on N_H=0) at G0=1
+    pw[1, :, obs_abs] = 1e-12 * 1e-18
+    pw[2, :, obs_abs] = 1e-11 * 1e-18
+    pw[2, :, obs_heat] = 2e-12 * 1e-18
+    # Multiphoton column: jump 1 (H loss) superlinear ~ G0^0.5 in kappa (R ~ G0^1.5)
+    mp_g0 = np.array([1.0, 10.0, 100.0, 1e4])
+    mp_cols = (("jump", 1),)
+    mp_k = np.zeros((1, G, A, mp_g0.size, Z, N))
+    for ig, g0 in enumerate(mp_g0):
+        mp_k[0, 2, :, ig, :, 1:] = 1e-19 * (g0 ** 0.5)
+    # Cosmic-ray 2-basis columns: ionisation (jump 3: dZ=+1, zero on top Z row) and heating
+    cr_cols = (("jump", 3), ("obs", obs_heat))
+    cr_L = np.zeros((2, Z, N))
+    cr_H = np.zeros((2, Z, N))
+    cr_L[0, :-1, :], cr_L[1] = 1e-16, 1e-28
+    cr_H[0, :-1, :], cr_H[1] = 2e-15, 2e-27
+    lt = np.array([1.0, 2.0, 3.0])
+    coll_kinds = ("e", "H", "H+")
+    coll_cols = (("e", "jump", 0), ("H", "jump", 2), ("H+", "jump", 3))
+    coll = np.zeros((3, 3, Z, N))
+    coll[0, :, 1:, :] = 1e-7   # e- capture (dZ=-1, zero on Z=-1)
+    coll[1, :, :, :-1] = 1e-9  # H addition (dN_H=+1, zero on N_H=2)
+    coll[2, :, :-1, :] = 1e-8  # H+ recombination (dZ=+1, zero on Z=+1)
+    return PK.AnchorKernels(
+        "C22H12_synth", 22, 2, {"quartet": 0}, charges, nh_values, jumps, L0, L1, valid, why,
+        alphas, e_mean, f_unit, pk, pw, lt, coll_kinds, coll_cols, coll, {}, {}, PK.OBSERVABLES,
+        mp_g0, mp_cols, mp_k, cr_cols, cr_L, cr_H,
+    )
+
+
+def test_v3_roundtrip_and_v2_backwards_compat(tmp_path):
+    k3 = _synthetic_v3_anchor()
+    p3 = tmp_path / "v3.npz"
+    k3.save(p3)
+    r3 = PK.AnchorKernels.load(p3)
+    assert r3.has_v3 and r3.mp_cols == k3.mp_cols and r3.cr_cols == k3.cr_cols
+    assert np.allclose(r3.mp_k, k3.mp_k) and np.allclose(r3.cr_L, k3.cr_L) and np.allclose(r3.cr_H, k3.cr_H)
+
+    # Strip v3 fields -> writes version 2 (no mp_cols/cr_cols keys in header) and loads cleanly
+    k2 = replace(k3, mp_g0=None, mp_cols=(), mp_k=None, cr_cols=(), cr_L=None, cr_H=None)
+    p2 = tmp_path / "v2.npz"
+    k2.save(p2)
+    with np.load(p2) as d:
+        import json
+        h2 = json.loads(str(d["header"]))
+        assert h2["version"] == 2 and "mp_cols" not in h2 and "cr_cols" not in h2
+    r2 = PK.AnchorKernels.load(p2)
+    assert not r2.has_v3 and r2.mp_k is None and r2.cr_L is None
+    with pytest.warns(RuntimeWarning, match="v2 kernel without cosmic-ray columns"):
+        r2.cr_rates(1e-16)
+    with pytest.raises(ValueError, match="finite and >= 0"):
+        k3.rates(np.zeros(3), 100.0, 0.1, 10.0, zeta_cr=-1e-17)
+    with pytest.raises(ValueError, match="finite and >= 0"):
+        k3.rates(np.zeros(3), 100.0, 0.1, 10.0, zeta_cr=float("nan"))
+
+
+def test_v3_multiphoton_and_cross_group_absorbed_power():
+    k = _synthetic_v3_anchor()
+    # Single group 2 at G0 = 100 -> kappa_mp = 1e-19 * 10 = 1e-18 -> R = 100 * f_unit * 1e-18
+    F = np.array([0.0, 0.0, 100.0 * k.f_unit[2, 0]])
+    egy = np.array([0.5, 2.5, k.e_mean[2, 0]])
+    K100, _ = k.photon_rates(F, egy)
+    assert np.allclose(K100[1, :, 1:], F[2] * 1e-18, rtol=1e-12)
+    # Single group at G0 = 0.5 (below mp_g0[0]=1) clamps to G0=1 (matches linear v2)
+    F_lo = np.array([0.0, 0.0, 0.5 * k.f_unit[2, 0]])
+    K_lo, _ = k.photon_rates(F_lo, egy)
+    assert np.allclose(K_lo[1, :, 1:], F_lo[2] * 1e-19, rtol=1e-12)
+    # Adding strong optical group 1 (50x f_unit[1], low absorption) raises P_tot by 26x (not 51x!)
+    F_mix = np.array([0.0, 50.0 * k.f_unit[1, 0], 1.0 * k.f_unit[2, 0]])
+    K_mix, _ = k.photon_rates(F_mix, egy)
+    # P_1 = 50 * 5e8 * 1e-30 = 2.5e-20; P_2 = 1e8 * 1e-29 = 1e-21 -> P_tot / P_unit_2 = 26 -> kappa ~ sqrt(26)
+    assert np.allclose(K_mix[1, :, 1:], F_mix[2] * 1e-19 * np.sqrt(26.0), rtol=1e-12)
+
+
+def test_v3_cosmic_rays_two_basis_and_pah_cell():
+    from pycalima.gsd.grid import MassGrid
+    from pycalima.gsd.pah_cell import PAHCellModel
+    from pycalima.pahchem import cosmic_rays
+
+    k = _synthetic_v3_anchor()
+    zl = cosmic_rays.shape_zeta("L", cosmic_rays.STANDARD_COLUMN) / cosmic_rays.H2_PER_H
+    zh = cosmic_rays.shape_zeta("H", cosmic_rays.STANDARD_COLUMN) / cosmic_rays.H2_PER_H
+    Kl, Wl = k.cr_rates(zl)
+    Kh, Wh = k.cr_rates(zh)
+    assert np.allclose(Kl[3], k.cr_L[0]) and np.allclose(Kh[3], k.cr_H[0])
+    # Midpoint blend is exact linear combination
+    zm = 0.5 * (zl + zh)
+    Km, _ = k.cr_rates(zm)
+    assert np.allclose(Km[3], 0.5 * (k.cr_L[0] + k.cr_H[0]), rtol=1e-12)
+    # Dark core (photon_free=True, n_HI > 0) still receives CR ionisation and heating
+    grid = MassGrid(np.array([1e-22, 1e-20]), 1.6)
+    model = PAHCellModel([k], grid, n_pah_bins=1)
+    st0 = model.solve(np.array([1e-6]), np.array([1e-27]), None, 15.0, 1e-4, n_HI=2.0, photon_free=True, zeta_cr=0.0)
+    st_cr = model.solve(np.array([1e-6]), np.array([1e-27]), None, 15.0, 1e-4, n_HI=2.0, photon_free=True, zeta_cr=zh)
+    assert st_cr.heating[0] > st0.heating[0] and st_cr.Zmean[0] > st0.Zmean[0]
+
+
+def test_v3_live_pahchem_multiphoton_and_cr(anchor):
+    """Verify v3 multiphoton at G0 = 1e3 and CR at midpoint + 2*ZETA_H directly against pahchem."""
+    from pycalima.pahchem import cosmic_rays
+
+    _, k, pop = anchor
+    assert k.has_v3 and k.mp_k is not None and k.cr_L is not None
+    # Single-group G0 = 1000 (on-node) and G0 = 300 (off-node log-log interpolation) match pahchem
+    for g0_test, atol in ((1000.0, 1e-7), (300.0, 1e-5)):
+        F, egy = _cell(k, g0=g0_test, g=1)
+        env = PK.photon_environment(g0_test, 1.0, k.L0[1], k.L1[1], **GAS)
+        st_k, _ = k.solve(F, GAS["T"], GAS["n_e"], GAS["n_h"], GAS["ions"], egy)
+        Ft = pop.joint_networks(env)[0].steady_state_closed()
+        assert np.allclose(st_k, Ft, rtol=0.0, atol=atol), g0_test
+    # CR midpoint & above ZETA_H match pahchem
+    zl = cosmic_rays.shape_zeta("L", cosmic_rays.STANDARD_COLUMN) / cosmic_rays.H2_PER_H
+    zh = cosmic_rays.shape_zeta("H", cosmic_rays.STANDARD_COLUMN) / cosmic_rays.H2_PER_H
+    for z in (0.5 * (zl + zh), 2.0 * zh):
+        env_cr = replace(PK.photon_environment(PK.G0_TINY, 1.0, k.L0[1], k.L1[1], **GAS), zeta_cr=z)
+        K_k, _ = k.rates(np.zeros(k.L0.size), GAS["T"], GAS["n_e"], GAS["n_h"], GAS["ions"], zeta_cr=z)
+        net = pop.joint_networks(env_cr)[0]
+        truth = {}
+        for p in net.processes:
+            truth[(p.dz, p.dnh)] = truth.get((p.dz, p.dnh), 0.0) + p.rate
+        for j, key in enumerate(k.jumps):
+            t = truth.get(key, np.zeros(k.shape))
+            assert np.allclose(K_k[j], t, rtol=1e-6, atol=1e-10 * float(np.max(t, initial=0.0))), (z, key)
