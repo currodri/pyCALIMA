@@ -451,10 +451,61 @@ class AnchorKernels:
 
     def solve(self, F, T, n_e, n_h, ions=(), egy=None):
         """(state F[Z, N], ``outputs``) of a cell: the steady state of the kernels' full network (pahchem's
-        ``steady_state_closed``; the per-node solver is P3's)."""
+        ``steady_state_closed``). When multiple closed classes exist (e.g. a photon-free molecular core with
+        ``n_HI = 0`` where hydrogenation is frozen and each N_H row forms its own closed class), selects the closed
+        class containing the intact hydrogenation row ``N_H = nh0``."""
         K, W = self.rates(F, T, n_e, n_h, ions, egy)
-        state = self.network(K).steady_state_closed()
+        net = self.network(K)
+        try:
+            state = net.steady_state_closed()
+        except ValueError as exc:
+            if "closed classes" not in str(exc):
+                raise
+            state = self._solve_frozen_h(net)
         return state, self.outputs(state, W, T, ions)
+
+    def _solve_frozen_h(self, net):
+        """Tie-break when hydrogenation is frozen (multiple closed classes): restrict to the closed class
+        reachable from the intact ground state ``(Z = 0, N_H = self.nh0)`` and solve via GTH."""
+        import scipy.sparse
+        import scipy.sparse.csgraph
+        from pycalima.pahchem.network import gth_banded
+
+        nz, nn = self.shape
+        order = np.arange(nz * nn).reshape(self.shape).T.ravel()
+        R = net.transition_matrix()[np.ix_(order, order)]
+        A = scipy.sparse.csr_matrix(R)
+        ncomp, lab = scipy.sparse.csgraph.connected_components(A, directed=True, connection="strong")
+        rows, cols = A.nonzero()
+        leaky = np.zeros(ncomp, dtype=bool)
+        if rows.size:
+            leaky[np.unique(lab[rows][lab[rows] != lab[cols]])] = True
+        closed = np.nonzero(~leaky)[0]
+        # Locate intact ground state (N_H == nh0, Z == 0); rate_matrix uses index nh_idx * nz + z_idx
+        nh_idx = int(np.argmin(np.abs(np.asarray(self.nh_values) - self.nh0)))
+        z_idx = int(np.argmin(np.abs(np.asarray(self.charges))))
+        start = nh_idx * nz + z_idx
+        c_start = int(lab[start])
+        if c_start in closed:
+            chosen = c_start
+        else:
+            # Follow reachability from intact ground state to a closed class
+            reach = set(scipy.sparse.csgraph.breadth_first_order(A, start, directed=True, return_predecessors=False))
+            hit = [c for c in closed if any(int(lab[s]) == c for s in reach)]
+            chosen = hit[0] if hit else int(closed[0])
+        sub = np.flatnonzero(lab == chosen)
+        p = np.zeros(R.shape[0], float)
+        if sub.size == 1:
+            p[sub[0]] = 1.0
+        else:
+            R_sub = R[np.ix_(sub, sub)]
+            i, j = np.nonzero(R_sub)
+            band = int(np.max(np.abs(i - j))) if i.size else 0
+            p_sub = gth_banded(R_sub, band)
+            if p_sub is None:
+                raise ValueError("selected closed class is not irreducible")
+            p[sub] = p_sub
+        return p.reshape(nn, nz).T
 
 
 #: round-off allowed below 0 in a basis difference (clipped to 0), relative to each state's larger term, and

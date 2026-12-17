@@ -118,11 +118,22 @@ class PairRule:
         M1, M2 = m[:, None], m[None, :]
         m_red = M1 * M2 / (M1 + M2)
         Z, wz = velocity.charges(a)
+        Z, wz = np.asarray(Z, float), np.asarray(wz, float)
+        W = np.broadcast_to(wz[None, :], Z.shape) if wz.ndim == 1 else wz
         f_stick = np.zeros(s.shape)
         f_destroy = np.zeros(s.shape)
-        for i, wi in enumerate(wz):
-            for j, wj in enumerate(wz):
-                vC2 = 2.0 * _E2 * Z[:, i][:, None] * Z[:, j][None, :] / ((A1 + A2) * m_red)
-                f_stick += wi * wj * coulomb_rate_factor(alpha, s, vC2, 0.0, self.v_stick)
-                f_destroy += wi * wj * coulomb_rate_factor(alpha, s, vC2, self.v_destroy)
+        n_q = Z.shape[1]
+        for i in range(n_q):
+            wi = W[:, i][:, None]
+            if not np.any(wi > 0.0):
+                continue
+            zi = Z[:, i][:, None]
+            for j in range(n_q):
+                wj = W[:, j][None, :]
+                ww = wi * wj
+                if not np.any(ww > 0.0):
+                    continue
+                vC2 = 2.0 * _E2 * zi * Z[:, j][None, :] / ((A1 + A2) * m_red)
+                f_stick += ww * coulomb_rate_factor(alpha, s, vC2, 0.0, self.v_stick)
+                f_destroy += ww * coulomb_rate_factor(alpha, s, vC2, self.v_destroy)
         return f_stick, f_destroy

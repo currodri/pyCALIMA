@@ -1,0 +1,330 @@
+"""Lean per-cell PAH equilibrium and evolution operator (PAH-P3, CODE D17, PAH-J1).
+
+Consumes ``pah_kernels.AnchorKernels`` (arbitrary number of PAH bins / anchors) and couples the molecular bins
+(``0 .. molecular_bins - 1``) of a carbon ``cell.Composition`` into ``cell.precool`` and ``cell.update``:
+
+- ``PAHCellModel.solve``: solves each PAH bin's joint ``(Z, N_H)`` steady state via ``AnchorKernels.solve``
+  (Tarjan SCC + banded GTH, with the frozen-H intact-row tie-break when ``n_HI == 0`` in photon-free cores),
+  masking invalid photon groups (e.g. 0.1-1 eV IR), mapping ``CellInputs.ions`` to ``('H+', n_eff)``, and returning
+  per-bin ``heating``, ``cooling``, ``alpha`` (on ``rt_group_charging.RECOMB_IONS``), ``carbon_erode``,
+  ``carbon_cat``, ``Zmean``, ``Zsigma``, and discrete ``P(Z)``.
+- ``PAHCellModel.advance``: advances PAH bin ``(N, M)`` over ``dt`` with (1) **CODE D17** analytic stiff
+  fragment-source integration (``M_new = M0 exp(-k dt) + (S_M / k)(1 - exp(-k dt))`` for catastrophic
+  destruction ``k = carbon_cat / N_C``, using the net fragment source deposited in Pass 1a/1b without double
+  counting) and (2) sequential C erosion (``carbon_erode``) converted to ``da/dt`` and remapped via
+  ``sputtering.sputter`` (exact RAMSES remap).
+- ``SeamChargeState``: thin wrapper combining ``PAHCellState`` below ``a_mol`` with the grain ``ChargeState``
+  above ``a_mol`` for ``charge_points`` and ``collision_charges`` in ``PairRule`` collisions.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Sequence
+
+import numpy as np
+
+from pycalima.models.dust_charge import rt_group_charging as rg
+
+from .carbon import M_C
+from .charging import C_CGS, effective_ions
+from .grid import MassGrid
+from .pah_kernels import AnchorKernels
+
+H_CGS = 6.62607015e-27
+EV_ERG = 1.602176634e-12
+
+
+@dataclass
+class PAHCellState:
+    """Per-cell equilibrium state of the molecular (PAH) bins."""
+
+    a: np.ndarray                     # [n_pah] representative radii [cm]
+    nc: np.ndarray                    # [n_pah] representative N_C
+    Zmean: np.ndarray                 # [n_pah] mean charge <Z>
+    Zsigma: np.ndarray                # [n_pah] charge width sigma
+    P_Z: list                         # list of (Z_arr, P_arr) discrete marginal P(Z) per PAH bin
+    heating: np.ndarray               # [n_pah] photoelectric heating [erg s^-1 per molecule]
+    cooling: np.ndarray               # [n_pah] recombination cooling [erg s^-1 per molecule]
+    alpha: np.ndarray                 # [n_pah, len(RECOMB_IONS)] recombination [cm^3 s^-1 per molecule]
+    carbon_erode: np.ndarray          # [n_pah] sequential C loss [C atoms s^-1 per molecule]
+    carbon_cat: np.ndarray            # [n_pah] catastrophic C loss [C atoms s^-1 per molecule]
+    outputs: list                     # full AnchorKernels.outputs dicts per PAH bin
+
+    @property
+    def k_cat(self) -> np.ndarray:
+        """Catastrophic destruction rate [s^-1 per molecule] = carbon_cat / N_C."""
+        return np.maximum(self.carbon_cat / np.maximum(self.nc, 1.0), 0.0)
+
+
+def _mathis_group_fluxes(L0, L1, valid, G0_bg):
+    """Per-group Mathis (1983) ISRF photon fluxes [cm^-2 s^-1] and mean energies [eV] on valid groups,
+    normalised to ``G0_bg`` Habing (5.29e-14 erg cm^-3 in 6-13.6 eV)."""
+    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+
+    L0, L1 = np.asarray(L0, float), np.asarray(L1, float)
+    F = np.zeros(L0.size)
+    egy = np.sqrt(L0 * L1)
+    if G0_bg <= 0.0:
+        return F, egy
+    # Normalise Mathis83 to 1 Habing (5.29e-14 erg cm^-3 in 6-13.6 eV)
+    e_hab = np.geomspace(6.0, 13.6, 128)
+    u_hab = float(np.trapezoid([Mathis83_radiation_field(float(x)) for x in e_hab], e_hab))
+    scale = float(G0_bg) * 5.29e-14 / max(u_hab, 1e-300)
+    for g in np.flatnonzero(valid):
+        e_lo, e_hi = float(L0[g]), float(L1[g])
+        if e_hi <= 0.0 or e_lo >= 13.6:
+            continue
+        e_hi_eff = min(e_hi, 13.6)
+        if e_hi_eff <= e_lo:
+            continue
+        E = np.geomspace(e_lo, e_hi_eff, 64)
+        u_E = np.array([Mathis83_radiation_field(float(x)) for x in E], float) * scale
+        n_E = u_E / (E * EV_ERG)
+        n_g = float(np.trapezoid(n_E, E))
+        if n_g > 0.0:
+            F[g] = C_CGS * n_g
+            egy[g] = float(np.trapezoid(n_E * E, E) / n_g)
+    return F, egy
+
+
+def _map_ions_for_anchor(anchor: AnchorKernels, n_e, ions):
+    """Map ``CellInputs.ions`` (3-tuples, 4-tuples, or None) to ``[(ion_name, n)]`` supported by ``anchor``."""
+    avail = set(anchor.coll_kinds)
+    if not ions:
+        return [("H+", float(n_e))] if "H+" in avail else []
+    # Support already-named (name, n) pairs as well as CellInputs (n, z, m[, tag]) tuples
+    if len(ions) > 0 and isinstance(ions[0][0], str):
+        return [(name, float(n)) for name, n in ions if name in avail]
+    eff = effective_ions(ions)
+    n_eff = float(eff[0][0]) if eff else 0.0
+    if n_eff > 0.0 and "H+" in avail:
+        return [("H+", n_eff)]
+    return []
+
+
+class PAHCellModel:
+    """Lean per-cell PAH operator over an arbitrary number of PAH bins and ``AnchorKernels``."""
+
+    def __init__(self, anchors: Sequence[AnchorKernels], grid: MassGrid, n_pah_bins: int | None = None):
+        if not anchors:
+            raise ValueError("PAHCellModel requires at least one AnchorKernels")
+        self.anchors = list(anchors)
+        self.grid = grid
+        self.n_pah_bins = len(self.anchors) if n_pah_bins is None else int(n_pah_bins)
+        if not 1 <= self.n_pah_bins <= grid.n_bins:
+            raise ValueError(f"n_pah_bins ({self.n_pah_bins}) must be in [1, {grid.n_bins}]")
+        # Map each PAH bin to its nearest anchor in ln N_C
+        anc_nc = np.array([float(a.nc) for a in self.anchors], float)
+        bin_nc = np.sqrt(grid.m_edges[:self.n_pah_bins] * grid.m_edges[1:self.n_pah_bins + 1]) / M_C
+        self.bin_nc = bin_nc
+        self.bin_anchor_idx = [int(np.argmin(np.abs(np.log(anc_nc / nc)))) for nc in bin_nc]
+        self._bg_cache = {}
+
+    def _bg_fluxes(self, anchor: AnchorKernels, G0_bg: float):
+        key = (tuple(anchor.L0.tolist()), tuple(anchor.L1.tolist()), tuple(anchor.valid.tolist()))
+        if key not in self._bg_cache:
+            self._bg_cache[key] = _mathis_group_fluxes(anchor.L0, anchor.L1, anchor.valid, 1.0)
+        F1, egy1 = self._bg_cache[key]
+        return F1 * float(G0_bg), egy1
+
+    def solve(self, N, M, photons, T, n_e, n_HI=None, ions=None, G0_bg=0.0, c_red=C_CGS,
+              photon_free=False) -> PAHCellState:
+        """Solve equilibrium ``(Z, N_H)`` for every PAH bin in one cell."""
+        mb = self.n_pah_bins
+        N_pah = np.asarray(N, float)[:mb]
+        M_pah = np.asarray(M, float)[:mb]
+        m_bar = np.where(N_pah > 0.0, np.clip(M_pah / np.where(N_pah > 0.0, N_pah, 1.0),
+                                              self.grid.m_edges[:mb], self.grid.m_edges[1:mb + 1]),
+                         np.sqrt(self.grid.m_edges[:mb] * self.grid.m_edges[1:mb + 1]))
+        a_pah = self.grid.radius(m_bar)
+        nc_pah = m_bar / M_C
+        n_h = 0.0 if n_HI is None else float(n_HI)
+
+        # Solve each distinct anchor at most once per cell
+        solved = {}
+        recomb_names = [f"{name}+" for name, _, _ in rg.RECOMB_IONS]
+        for idx in set(self.bin_anchor_idx):
+            anc = self.anchors[idx]
+            nG = anc.L0.size
+            F_tot = np.zeros(nG)
+            egy_tot = np.sqrt(anc.L0 * anc.L1)
+            if not photon_free:
+                if photons is not None:
+                    Np = np.asarray(photons.N, float)
+                    ep = np.asarray(photons.egy, float)
+                    if Np.size != nG:
+                        raise ValueError(f"photon groups ({Np.size}) do not match anchor {anc.name!r} ({nG})")
+                    F_rt = np.where(anc.valid, float(c_red) * np.maximum(Np, 0.0), 0.0)
+                    F_tot += F_rt
+                    egy_tot = np.where(F_rt > 0.0, ep, egy_tot)
+                if G0_bg > 0.0:
+                    F_bg, e_bg = self._bg_fluxes(anc, G0_bg)
+                    F_new = F_tot + F_bg
+                    egy_tot = np.where(F_new > 0.0, (F_tot * egy_tot + F_bg * e_bg) / np.where(F_new > 0.0, F_new, 1.0),
+                                       egy_tot)
+                    F_tot = F_new
+            ion_list = _map_ions_for_anchor(anc, n_e, ions)
+            F_state, out = anc.solve(F_tot, float(T), float(n_e), n_h, ion_list, egy=egy_tot)
+            fz = F_state.sum(axis=1)
+            fz = np.maximum(fz, 0.0)
+            s_fz = float(fz.sum())
+            if s_fz > 0.0:
+                fz /= s_fz
+            # Map anchor recombination rates onto rt_group_charging.RECOMB_IONS order;
+            # ions without an explicit kernel column inherit thermal-speed scaling from H+ (matching effective_ions)
+            Ki = anc.ion_rates(float(T))
+            al = np.zeros(len(rg.RECOMB_IONS))
+            al_h = float((Ki["H+"] * F_state[None]).sum()) if "H+" in Ki else 0.0
+            m_h = rg.RECOMB_IONS[0][2]
+            for r_idx, (rname, (_nm, _z, m_i)) in enumerate(zip(recomb_names, rg.RECOMB_IONS)):
+                if rname in Ki:
+                    al[r_idx] = float((Ki[rname] * F_state[None]).sum())
+                elif al_h > 0.0:
+                    al[r_idx] = al_h * math.sqrt(m_h / m_i)
+            solved[idx] = (out, (np.asarray(anc.charges, float), fz), al, float(anc.nc))
+
+        Zmean = np.empty(mb)
+        Zsigma = np.empty(mb)
+        P_Z = []
+        heating = np.empty(mb)
+        cooling = np.empty(mb)
+        alpha = np.zeros((mb, len(rg.RECOMB_IONS)))
+        c_erode = np.empty(mb)
+        c_cat = np.empty(mb)
+        outs = []
+        for k in range(mb):
+            out, pz, al, anc_nc = solved[self.bin_anchor_idx[k]]
+            scale = float(nc_pah[k] / anc_nc)
+            Zmean[k] = out["z_mean"]
+            Zsigma[k] = out["z_width"]
+            P_Z.append(pz)
+            # Absorption/destruction rates scale linearly with N_C; collisional capture rates scale with area ~ N_C^(2/3)
+            area_scale = scale ** (2.0 / 3.0)
+            heating[k] = out["heating"] * scale
+            cooling[k] = out["cooling"] * area_scale
+            alpha[k] = al * area_scale
+            c_erode[k] = out["carbon_erode"] * scale
+            c_cat[k] = out["carbon_cat"] * scale
+            outs.append(out)
+        return PAHCellState(a_pah, nc_pah, Zmean, Zsigma, P_Z, heating, cooling, alpha, c_erode, c_cat, outs)
+
+    def advance(self, N, M, state: PAHCellState, dt: float, source_N=None, source_M=None, method=None):
+        """Advance PAH bins ``(N, M)`` over ``dt`` [s] with CODE D17 analytic stiff fragment source + erosion remap.
+
+        ``(N, M)`` are the starting PAH-bin moments *before* adding the substep's fragment source ``(source_N, source_M)``
+        (rate per second, [cm^-3 s^-1, g cm^-3 s^-1]), avoiding double counting with Pass 1a/1b deposits.
+        Returns ``(N_new, M_new, destroyed_M, jump_M)`` with exact carbon conservation
+        ``M_new.sum() + destroyed_M == M.sum() + source_M.sum() * dt``."""
+        from .sputtering import sputter
+
+        mb = self.n_pah_bins
+        N0 = np.asarray(N, float).copy()
+        M0 = np.asarray(M, float).copy()
+        sN = np.zeros(mb) if source_N is None else np.asarray(source_N, float)
+        sM = np.zeros(mb) if source_M is None else np.asarray(source_M, float)
+        k_cat = state.k_cat
+        # 1. CODE D17: exact analytic integration of dX/dt = S - k_cat X (handles arbitrarily stiff k_cat * dt >> 1)
+        dt_f = float(dt)
+        pos_k = k_cat > 0.0
+        x = np.where(pos_k, k_cat * dt_f, 0.0)
+        surv = np.exp(-np.minimum(x, 745.0))
+        # (1 - exp(-x)) / k_cat = dt * (1 - exp(-x)) / x, exact at x -> 0 via -expm1(-x)/x
+        with np.errstate(divide="ignore", invalid="ignore"):
+            fac_pos = np.where(x > 1e-8, -np.expm1(-np.minimum(x, 745.0)) / np.where(pos_k, k_cat, 1.0),
+                               dt_f * (1.0 - 0.5 * x + x * x / 6.0))
+        fac = np.where(pos_k, fac_pos, dt_f)
+        N1 = N0 * surv + sN * fac
+        M1 = M0 * surv + sM * fac
+        # Enforce bin mean-mass realizability after analytic source/sink
+        m_lo, m_hi = self.grid.m_edges[:mb], self.grid.m_edges[1:mb + 1]
+        N1 = np.where(M1 > 0.0, np.clip(N1, M1 / m_hi, M1 / m_lo), 0.0)
+        destroyed_cat = float(M0.sum() + sM.sum() * dt_f - M1.sum())
+
+        # 2. Sequential C erosion (carbon_erode [C/s]) via RAMSES sputtering remap on PAH sub-grid
+        destroyed_erode = 0.0
+        if np.any(state.carbon_erode > 0.0) and np.any(M1 > 0.0):
+            pah_grid = MassGrid(self.grid.m_edges[:mb + 1], self.grid.rho)
+            a_nodes = state.a
+            adot_nodes = -M_C * state.carbon_erode / (4.0 * math.pi * a_nodes ** 2 * float(self.grid.rho))
+            la_n = np.log(a_nodes)
+
+            def adot(a_arr):
+                a_arr = np.asarray(a_arr, float)
+                return np.interp(np.log(np.maximum(a_arr, 1e-30)), la_n, adot_nodes)
+
+            N1, M1, destroyed_erode = sputter(pah_grid, N1, M1, adot, dt_f,
+                                              method=method, with_jump=False)
+        return N1, M1, destroyed_cat + float(destroyed_erode), 0.0
+
+
+class SeamChargeState:
+    """Thin wrapper combining ``PAHCellState`` below ``a_mol`` with the grain ``ChargeState`` above ``a_mol``
+    for ``charge_points`` and ``collision_charges`` in ``PairRule`` collisions."""
+
+    def __init__(self, grain_state, pah_state: PAHCellState, a_mol: float):
+        self._grain = grain_state
+        self._pah = pah_state
+        self._a_mol = float(a_mol)
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._grain, name)
+
+    def charge_points(self, a):
+        a_arr = np.asarray(a, float)
+        Z_g, w_g = self._grain.charge_points(a_arr)
+        mol = a_arr <= self._a_mol * (1.0 + 1e-9)
+        if not np.any(mol):
+            return Z_g, w_g
+        w_gh3 = np.array([1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0])
+        k_g = Z_g.shape[-1]
+        k_out = max(k_g, 3)
+        Z = np.zeros(Z_g.shape[:-1] + (k_out,), float)
+        Z[..., :k_g] = Z_g
+        la_p = np.log(self._pah.a)
+        mu_p = np.interp(np.log(np.maximum(a_arr[mol], 1e-30)), la_p, self._pah.Zmean)
+        sg_p = np.interp(np.log(np.maximum(a_arr[mol], 1e-30)), la_p, self._pah.Zsigma)
+        off = np.sqrt(3.0) * np.array([-1.0, 0.0, 1.0])
+        Z[mol] = 0.0
+        Z[mol, :3] = mu_p[..., None] + sg_p[..., None] * off
+        if np.ndim(w_g) == 1 and k_g == 3 and np.allclose(w_g, w_gh3):
+            return Z, w_g
+        W = np.zeros_like(Z)
+        W[..., :k_g] = np.broadcast_to(w_g, Z_g.shape)
+        W[mol] = 0.0
+        W[mol, :3] = w_gh3
+        return Z, W
+
+    def collision_charges(self, a, min_weight=1e-10):
+        a_1d = np.atleast_1d(np.asarray(a, float))
+        mol = a_1d <= self._a_mol * (1.0 + 1e-9)
+        if not np.any(mol):
+            return self._grain.collision_charges(a, min_weight=min_weight)
+        Z_g, W_g = self._grain.collision_charges(a_1d, min_weight=min_weight)
+        la_p = np.log(self._pah.a)
+        rows = []
+        max_k = Z_g.shape[1]
+        for idx, ai in enumerate(a_1d):
+            if not mol[idx]:
+                rows.append((Z_g[idx], W_g[idx]))
+            else:
+                k = int(np.argmin(np.abs(la_p - math.log(max(float(ai), 1e-30)))))
+                zk, pk = self._pah.P_Z[k]
+                keep = pk >= min_weight
+                if np.any(keep):
+                    zs, ps = zk[keep], pk[keep] / pk[keep].sum()
+                else:
+                    im = int(np.argmax(pk))
+                    zs, ps = np.array([zk[im]]), np.array([1.0])
+                rows.append((zs, ps))
+                max_k = max(max_k, zs.size)
+        Z_out = np.zeros((a_1d.size, max_k), float)
+        W_out = np.zeros((a_1d.size, max_k), float)
+        for idx, (zs, ps) in enumerate(rows):
+            Z_out[idx, :zs.size] = zs
+            W_out[idx, :ps.size] = ps
+        if np.asarray(a).ndim == 0:
+            return Z_out[0], W_out[0]
+        return Z_out, W_out
