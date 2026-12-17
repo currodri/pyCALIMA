@@ -2488,8 +2488,9 @@ BARE_IR_LAW_CATION, BARE_IR_LAW_CATION_NC = (0.0505, 0.921), (24, 96)
 #: fragment without forming a cage while C66 and C78 fold, after losing C2 first; Berné+15 fold first, "by many orders of
 #: magnitude". The order here is Berné's: fold competes with C loss from N_H = 0 (UNRESOLVED U39). The change took the
 #: fold sink from the 213 library molecules with N_C 60-65 (120 at C60, 72 at C64): their bare skeletons lose carbon
-#: instead, so the pericondensed ones live x1e6-1e9 longer at G0 1e2-1e5 (C60H20 (10207) at G0 1e5: 0.27 -> 7.4e4 yr)
-#: and lose x600-3000 more carbon
+#: instead. With the pericondensed C2H2 (E2) the fold mattered only at G0 1e5 (Kurucz 40 kK cut at 13.6 eV, n_H 1e4):
+#: events x0.0054 (median; x8.6e-6 to 1), carbon x1 (up to x202); at G0 <= 1e4 its share of the events was <= 8e-13
+#: (all 213; without E2, an 8-molecule sample lived x1e6-1e9 longer at G0 1e2-1e5)
 BARE_FOLD, BARE_FOLD_MIN_NC = (1.0e15, 4.0), 66
 #: bump when ``bare_loss_table`` changes, so stored tables are rebuilt. 2 (2026-11-29): band-cut fields counted once at
 #: their edges (``fields.RadiationField.flux_on``), as the bases (BASIS_VERSION 11); 3 (2026-11-30): the portable keys of
