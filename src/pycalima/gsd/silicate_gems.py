@@ -140,14 +140,18 @@ def solve_gems_stoichiometry(J_Si: float, J_Mg: float, J_Fe: float, J_O: float,
         else:
             y_met = 0.0
 
+    if x <= 1e-12:
+        x = 0.0
+    if y_ox + y_met <= 1e-12:
+        y_ox, y_met = 0.0, 0.0
     z_O = 2.0 + x + y_ox
     rho_eff, f_vol = gems_effective_density(x, y_ox, y_met)
     area_bias = (float(rho_grid) / rho_eff) ** (2.0 / 3.0)
     y_fe_tot = y_ox + y_met
     formula = [("O", z_O), ("Si", 1.0)]
-    if x > 1e-12:
+    if x > 0.0:
         formula.append(("Mg", x))
-    if y_fe_tot > 1e-12:
+    if y_fe_tot > 0.0:
         formula.append(("Fe", y_fe_tot))
     gd = materials.GrowthData(
         tuple(formula), 1000.0, 1160.0, vapour="fiducial",
@@ -241,23 +245,25 @@ def gems_growth_step(grid, N, M, inv: GEMSInventory, gas: dict[str, float], T_ga
     J = ref_law.element_fluxes()
     stoich = solve_gems_stoichiometry(J["Si"], J["Mg"], J["Fe"], J["O"],
                                       f_ox=f_ox, f_vol_fe_max=f_vol_fe_max, rho_grid=float(grid.rho))
-    if stoich.regime == "no_growth" or float(np.sum(area)) <= 0.0 or dt <= 0.0:
+    if float(np.sum(area)) <= 0.0 or dt <= 0.0:
         return np.asarray(N, float).copy(), np.asarray(M, float).copy(), dict(gas), stoich
 
-    # Pass 2: charge-balanced CellLaw with key='Si' pinned
+    # Pass 2: charge-balanced CellLaw; pin key='O' when O limits SiO2 formation, else 'Si'
+    key_el = "O" if stoich.regime == "si_oxygen_limited" else "Si"
     gems_mat = replace(base_mat, growth=stoich.growth_data)
     law = exchange.CellLaw(gems_mat, grid, opt, T_gas, T_d, avail, st_map, area, a_nodes,
-                           D=D, f_bare=f_bare, key="Si")
+                           D=D, f_bare=f_bare, key=key_el)
     pop = exchange.Population(law.vapour, grid, np.asarray(N, float).copy(), np.asarray(M, float).copy(),
                               T_d, nucleation=False, method=method, law=law)
     apg = stoich.growth_data.atoms_per_gram()
     shares = {e: law.shares(e) for e in apg}
     M_old = float(np.sum(M))
-    res = exchange.chain_exchange(pop, "Si", apg, shares, {e: avail[e] for e in apg},
+    res = exchange.chain_exchange(pop, key_el, apg, shares, {e: avail[e] for e in apg},
                                   {e: st_map[e] for e in apg}, T_gas, dt)
     overflow = float(getattr(pop, "overflow_M", 0.0))
     if overflow > 0.0:
         pop.M[-1] += overflow
+        pop.N[-1] += float(getattr(pop, "overflow_N", 0.0))
         pop.N[-1] = float(np.clip(pop.N[-1], pop.M[-1] / float(grid.m_edges[-1]), pop.M[-1] / float(grid.m_edges[-2])))
     dM = float(res.dM)
     new_gas = dict(gas)

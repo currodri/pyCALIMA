@@ -9,7 +9,7 @@ exact mass conservation and strict bin ``(N, M)`` realizability.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -24,7 +24,7 @@ class StellarDustYield:
     mg_silicate: float
     iron: float
     channel: str             # 'CCSN' or 'AGB'
-    a_char_cm: dict          # characteristic post-RS / AGB grain radius per chain [cm]
+    a_char_cm: dict = field(hash=False, compare=False)  # characteristic post-RS / AGB grain radius per chain [cm]
 
 
 def ccsn_dust_yield(M_star: float, Z: float = 0.014, f_surv: float = 0.15) -> StellarDustYield:
@@ -41,9 +41,9 @@ def ccsn_dust_yield(M_star: float, Z: float = 0.014, f_surv: float = 0.15) -> St
     # Pre-reverse-shock dust mass scales roughly linearly from ~0.15 M_sun (8 M_sun) to ~0.9 M_sun (30 M_sun)
     m_pre = 0.15 + 0.75 * min((m - 8.0) / 22.0, 1.0)
     # Weak metallicity modulation (Pop III vs solar C/silicate ratio; Bianchi & Schneider 2007)
-    z_fac = min(max(float(Z) / 0.014, 0.0), 2.0)
-    f_sil = 0.55 + 0.05 * min(z_fac, 1.0)
-    f_carb = 0.30 - 0.05 * min(z_fac, 1.0)
+    z_fac = min(max(float(Z) / 0.014, 0.0), 1.0)
+    f_sil = 0.55 + 0.05 * z_fac
+    f_carb = 0.30 - 0.05 * z_fac
     f_fe = 1.0 - f_sil - f_carb
     return StellarDustYield(
         carbon=m_pre * f_carb * fs,
@@ -110,9 +110,10 @@ def seed_chain_moments(grid: MassGrid, rho_dust: float, a_0_cm: float, sigma: fl
                        n_sub: int = 32) -> tuple[np.ndarray, np.ndarray]:
     """Project a log-normal nucleation/post-RS size distribution onto an arbitrary ``MassGrid``.
 
-    ``dn/dln a ~ exp(-(ln(a / a_0))^2 / (2 sigma^2))``. Mass outside ``[a_edges[0], a_edges[-1]]`` is
-    clamped into the boundary bins so total mass equals ``rho_dust`` to machine precision and every bin
-    satisfies strict realizability ``m_lo <= M_i / N_i <= m_hi``.
+    ``dn/dln a ~ exp(-(ln(a / a_0))^2 / (2 sigma^2))``. The in-grid profile is renormalised over the grid so
+    total mass equals ``rho_dust`` to machine precision (if the distribution lies entirely outside the grid,
+    mass is deposited into the nearest edge bin) and every bin satisfies strict realizability
+    ``m_lo <= M_i / N_i <= m_hi``.
     """
     rho_d = max(float(rho_dust), 0.0)
     nb = grid.n_bins
@@ -120,12 +121,13 @@ def seed_chain_moments(grid: MassGrid, rho_dust: float, a_0_cm: float, sigma: fl
         return np.zeros(nb, float), np.zeros(nb, float)
     a0 = max(float(a_0_cm), 1e-12)
     sig = max(float(sigma), 1e-3)
+    n_pts = max(int(n_sub), 2)
     N = np.zeros(nb, float)
     M = np.zeros(nb, float)
     c_vol = 4.0 / 3.0 * math.pi * float(grid.rho)
     for i in range(nb):
         a_lo, a_hi = float(grid.a_edges[i]), float(grid.a_edges[i + 1])
-        la = np.linspace(math.log(a_lo), math.log(a_hi), int(n_sub))
+        la = np.linspace(math.log(a_lo), math.log(a_hi), n_pts)
         a = np.exp(la)
         w = np.exp(-0.5 * ((la - math.log(a0)) / sig) ** 2)
         _trapz = getattr(np, "trapezoid", None) or getattr(np, "trapz")
