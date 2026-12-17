@@ -1411,8 +1411,9 @@ def test_carbon_loss_cache_follows_the_bare_skeleton(pah_states):
 
 def test_export_header_records_the_pahdb_bare_uids(pah_states, tmp_path):
     """F-3 (clean-up topic 6): ``export_pah_tables.main`` takes each bin's bare skeletons by charge from PAHdb v4.00 and
-    records their UIDs in the table header (one G0 node, one n_H, T and x_e; the C96 bin, if the config has one: 708,
-    709, 710)."""
+    records their UIDs in the table header (one G0 node, one n_H, T and x_e). The default config's one PAH bin with a
+    PAHdb parent takes C54H18 (UIDs +0: 704, +1: 705), checked here; C96's (708, 709, 710) are checked in
+    test_pahdb_bare_skeletons_by_charge."""
     import v400_records
 
     from pycalima.pahchem import export_pah_tables as X
@@ -1424,8 +1425,12 @@ def test_export_header_records_the_pahdb_bare_uids(pah_states, tmp_path):
     for f in files:
         head = "".join(line for line in f.read_text().splitlines(True) if line.startswith("#"))
         assert "bare skeleton PAHdb v4.00 UIDs" in head
-        if "C96H24" in head:
-            assert "+0: 708, +1: 709, +2: 710" in head
+    c54 = [f for f in files if "molecule C54H18;" in f.read_text()]
+    assert c54
+    uids = X.pahdb_bare_skeletons(X.PARENT_UIDS[54], v400_records.records())
+    want = "bare skeleton PAHdb v4.00 UIDs " + ", ".join(f"{z:+d}: {u}" for z, (u, _) in sorted(uids.items()))
+    for f in c54:
+        assert want in f.read_text(), want
 
 
 def test_conditions_card_has_sources_and_brackets():

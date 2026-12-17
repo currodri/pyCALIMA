@@ -215,8 +215,8 @@ class Params:
     # RRKM (E0 [eV], dS(1000 K) [J/K/mol]) of Ling & Lifshitz 1998 Table 2 (anthracene+: 4.50 eV, +12.8 eu, a loose
     # transition state, path degeneracy 1 for its two end rings; phenanthrene+ 3.99 eV, +12.3 eu, x19-52 faster at a
     # fixed E: a 4.0-4.5 eV band); None: no C2H2 loss. Above C16 untested (anthracene+'s barrier carried to any end ring).
-    # Pericondensed parents get none, a first-order choice: their cations lose C2H2 at high E or long times (West+18 CID,
-    # Wolf+16, Hrodmarsson+23), ~1e-5 to 1e-4 of their H loss (an estimate; clean-up topic 6, E1)
+    # End rings only: pericondensed cations take ``c2h2_peri`` (below; on by default since clean-up topic 6, E2), whose
+    # evidence is West+18 CID, Wolf+16 and Hrodmarsson+23 (~1e-5 to 1e-4 of their H loss; topic 6, E1)
     c2h2_loss: tuple | None = (4.50, 53.6)
     # population only: C2H2 loss of pericondensed cations (no quartet H, z >= 1; the user's D3 of 2026-12-16, clean-up topic
     # 6 E2): (E0 at z = +1 [eV], E0 at z >= +2 [eV], dS(1000 K) [J/K/mol]). E0: Trinquier+17b Table 9, coronene+ and ++,

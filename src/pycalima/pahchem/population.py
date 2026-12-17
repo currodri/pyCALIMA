@@ -2693,7 +2693,9 @@ def deep_c2h2_table(nc, z, yield_, shape, sigma_scale, threshold_ev, members, h_
 
 def _deep_key(inp):
     inp = _key_inputs(inp)
-    h = hashlib.sha1(f"deep-c2h2{DEEP_C2H2_VERSION}".encode() + _shape_salt(inp["shape"]))
+    # BASIS_VERSION too: the deep tables run on the bases' machinery (_loss_tables, _extra_rates, _loss_ceiling), so a
+    # change that bumps it must rebuild them (review R6; the deep cache then rebuilds lazily)
+    h = hashlib.sha1(f"deep-c2h2{DEEP_C2H2_VERSION}-basis{BASIS_VERSION}".encode() + _shape_salt(inp["shape"]))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
         _feed(h, v)
@@ -5393,7 +5395,8 @@ class Population:
     def _deep_c2h2(self, env):
         """[k[slot, N_H]] [s^-1 per molecule in the state], N_H = 0 ... N_H0, of every molecule at ``env``'s G0: the deep
         members' C2H2 loss (``deep_c2h2_table``, interpolated in G0), 0 elsewhere (N_H = 0, 1, the ladder's N_H0 ...
-        N_H0 - 3, pericondensed skeletons, z <= 0)."""
+        N_H0 - 3, z <= 0, and skeletons without a C2H2 channel: pericondensed ones only with ``Params.c2h2_peri=None``,
+        since clean-up topic 6, E2)."""
         shape = field_shape(env)
         key = ("deep_c2h2", shape)
         if key not in self._arrays:
