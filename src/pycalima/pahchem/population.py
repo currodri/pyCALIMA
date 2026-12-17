@@ -659,8 +659,8 @@ def loss_extras(mol, z, n_h, params):
       ``impact``'s West+18 channel). The parameters are Ling & Lifshitz 1998 Table 2's anthracene+ (4.50 eV, +12.8 eu,
       sigma 1); their phenanthrene+ has 3.99 eV (+12.3 eu), x19-52 faster at a fixed E: the end-ring barrier is known to a
       4.0-4.5 eV band. For N_C >~ 30 it is anthracene+'s barrier carried to any end ring (a local reaction), untested:
-      no data above C16 (West+18 Table 1, L&L C14). Pericondensed parents get none, a first-order choice: their cations
-      do lose C2H2 at high E or long times (West+18 p. 12 CID, Wolf+16 D 6.3 eV, Hrodmarsson+23), at ~1e-5 to 1e-4 of
+      no data above C16 (West+18 Table 1, L&L C14). Pericondensed parents take their own channel (below; until clean-up topic 6, E2, none): their
+      cations do lose C2H2 at high E or long times (West+18 p. 12 CID, Wolf+16 D 6.3 eV, Hrodmarsson+23), at ~1e-5 to 1e-4 of
       their H loss (an estimate; clean-up topic 6, E1). Only for cations and above (pahchem audit m9, the user's choice
       of 2026-11-06): West+18's cations (Table 1, E0 2.6-5.2 eV) bracket the parameters; no barrier is measured or
       computed for a neutral or an anion, whose hot relatives (benzene, 1-naphthol, azulene at 193 nm) lose H instead.

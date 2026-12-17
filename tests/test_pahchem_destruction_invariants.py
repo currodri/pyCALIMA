@@ -212,10 +212,10 @@ def test_cp_and_explosions_on_the_fractions_of_the_states_that_take_them():
     f, fd = pop.charge_matrix(env), pop._charge_deh(env)
     past = pop._past_top(env, pop._single_up(env))[0]
     p0, p = pop._bare_share(env), pop.intact_fractions(env)
-    assert d["Cp"][1] == pytest.approx(p0[1] * (fd[1] * past[1]).sum(), rel=1e-12)
+    assert d["Cp"][1] == pytest.approx(p0[1] * (fd[1] * past[1]).sum(), rel=1e-12, abs=0.0)
     assert d["Cp_atoms"][1] >= d["Cp"][1] > 0.0
     mix = p[0] * f[0] + (1.0 - p[0]) * fd[0]
-    assert d["explosions"][0] == pytest.approx((mix * past[0]).sum(), rel=1e-12)
+    assert d["explosions"][0] == pytest.approx((mix * past[0]).sum(), rel=1e-12, abs=0.0)
     assert d["Cp"][0] == 0.0 and d["explosions"][1] == 0.0
 
 
@@ -446,7 +446,11 @@ def test_pahdb_bare_skeletons_name_the_missing_xml(monkeypatch):
 @pytest.mark.parametrize("name, key", [("C24H12 (18)", "C24"), ("C54H18 (37)", "C54"), ("C96H24 (108)", "C96")])
 def test_baseline_carbon_loss_matches_the_population(name, key):
     """G-BM (i) (F-2, the user's D6): BaselineModel.carbon_loss_rates on PAHdb's bare skeletons by charge, fold included
-    (C96), within 35 % of the population's bare tables at z 0 and +1 (G0 1e3, Kurucz 40 kK cut at 13.6 eV)."""
+    (C96), against the population's bare tables at z 0 and +1 (G0 1e3, Kurucz 40 kK cut at 13.6 eV). With the
+    population's thresholds (``state_threshold``) the two cascades agree within 2 % (measured 0.994-0.998). With
+    BaselineModel's own IPs (C96 6.46 / 9.56 eV against the ladder's 6.01 / 7.86) the neutral differs by the heating
+    those photons give: x1.21 (C24), x1.34 (C54), x1.47 (C96) at z 0, x1.00-1.29 at z +1; within a factor 1.6.
+    (Compared as ratios: ``pytest.approx``'s default abs tolerance, 1e-12, would pass any rate of 1e-24.)"""
     from pycalima.pahchem.baseline import BaselineModel
     from pycalima.pahchem.export_pah_tables import PARENT_UIDS, pahdb_bare_skeletons
 
@@ -456,9 +460,14 @@ def test_baseline_carbon_loss_matches_the_population(name, key):
     shape = P.field_shape(env)
     stack = {c: pop._interp_g0(t, env.g0, shape) for c, t in pop._bare_stack(shape).items()}
     bare = {z: sp for z, (_, sp) in pahdb_bare_skeletons(PARENT_UIDS[mol.nc], _v400()).items()}
-    r = BaselineModel(key, mol.species[0], Params()).carbon_loss_rates(env, bare)
+    own = BaselineModel(key, mol.species[0], Params()).carbon_loss_rates(env, bare)
+    bm = BaselineModel(key, mol.species[0], Params())
+    bm.ionisation_energy = lambda z, nh: float(P.state_threshold(pop.library[0], z))
+    r = bm.carbon_loss_rates(env, bare)
     channels = P.bare_channels(mol, pop.p)
     assert any(c[0] == "fold" for c in channels) == (mol.nc >= 66)
     for z in (0, 1):
         want = sum(n * stack[c][0, z - pop.zmin] for c, n, *_ in channels)
-        assert r[z] == pytest.approx(want, rel=0.35), (z, r[z], want)
+        assert want > 0.0
+        assert abs(r[z] / want - 1.0) < 0.02, (z, r[z], want)
+        assert 1.0 / 1.6 < own[z] / want < 1.6, (z, own[z], want)
