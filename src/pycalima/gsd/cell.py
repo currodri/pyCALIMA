@@ -154,6 +154,7 @@ class Composition:
     isrf_table: object = None
     collector: str = "remove"
     pah_operator: object = None
+    ice_model: object = None
     _erosion: dict = field(default_factory=dict, repr=False)
     _collision_model: object = field(default=None, repr=False)
     _collision_key: tuple = field(default=None, repr=False)
@@ -556,7 +557,10 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
         if grain_energy and parts is not None:
             t_d = _balanced_temperature(c, inputs, parts, w, a_star, heat, cool)
         t_bins = np.full(c.grid.n_bins, float(inputs.T_d)) if t_d is None else np.asarray(t_d, float)
-        f_bare = bare_fraction(c, inputs, t_bins)
+        area_grain = 4.0 * np.pi * w * a_star ** 2
+        if c.molecular_bins > 0:
+            area_grain[:int(c.molecular_bins)] = 0.0
+        f_bare = bare_fraction(c, inputs, t_bins, a_bins=a_star, area_bins=area_grain)
         law_key = None
         law_pre = None
         if recombination and growth is not None and growth.law != "gd89" \
@@ -657,16 +661,25 @@ def _coulomb_factors(c, st, inputs):
     return np.asarray(st.a, float), D
 
 
-def bare_fraction(c, inputs, t_d):
-    """The ice-free fraction of each bin's grain surface [0-1], for the exchange's ice factor. Until the effective ice
-    model (Phase 2b, I2) replaces this hook it is the Hollenbach+09 coverage of RAMSES's routine
-    (``exchange.bare_fraction_h09``) at each bin's T_d, from the gas O not in CO, the gas temperature and the local
-    field (``CellInputs.G0``, else ``G0_bg``). Without O in ``gas`` there is no ice (f_bare = 1). A cell without
-    photons (``CellInputs.photon_free``, F22) has no photodesorption: no ice-free surface below 100 K."""
+def bare_fraction(c, inputs, t_d, a_bins=None, area_bins=None):
+    """The ice-free fraction of each bin's grain surface [0-1], for the exchange's ice factor.
+
+    When ``Composition.ice_model`` is set (``ice.EffectiveIceModel``), evaluates the per-bin equilibrium
+    ice model (ICE-I2) with optional single-photon thermal-spike desorption (CODE D9) and closed-form O
+    budget closure. Otherwise falls back to RAMSES's ``exchange.bare_fraction_h09`` (bit-identical legacy)."""
     from .exchange import bare_fraction_h09
 
     n_O = max(float(inputs.gas.get("O", 0.0)) - float(inputs.n_CO or 0.0), 0.0)
     G0 = inputs.G0_bg if inputs.G0 is None else inputs.G0
+    if c.ice_model is not None:
+        if not inputs.o_sticking:
+            raise ValueError("Composition.ice_model requires inputs.o_sticking=True (HM79 sticking)")
+        a = c.grid.a_centres if a_bins is None else np.asarray(a_bins, float)
+        return np.asarray(c.ice_model.bare_fraction(
+            a, np.asarray(t_d, float), n_O, float(inputs.T), float(G0), area_bins=area_bins,
+            photons=inputs.photons, G0_bg=float(inputs.G0_bg), c_red=float(inputs.c_photons),
+            dark=inputs.photon_free, G0_cr=inputs.G0_cr, zeta_cr=inputs.zeta_cr,
+        ), float)
     return np.asarray(bare_fraction_h09(n_O, float(inputs.T), float(G0), np.asarray(t_d, float),
                                         dark=inputs.photon_free, G0_cr=inputs.G0_cr,
                                         zeta_cr=inputs.zeta_cr, o_sticking=inputs.o_sticking), float)
@@ -1304,7 +1317,7 @@ def _prepare_exchange(c, g, N, M, inputs, pre, k, state, gopt, avail_all, use_pr
         if pre is not None and k < len(pre.f_bare) and pre.f_bare[k] is not None:
             f_bare = pre.f_bare[k][mb:nb]
         else:
-            f_bare = bare_fraction(c, inputs, T_d)
+            f_bare = bare_fraction(c, inputs, T_d, a_bins=a_nodes, area_bins=4.0 * np.pi * area)
         key_override = None
         if use_pre_key and pre is not None and k < len(pre.keys) and pre.keys[k] is not None:
             key_override = pre.keys[k]
