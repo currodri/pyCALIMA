@@ -717,12 +717,13 @@ class CellLaw:
         missing = [e for e in g.elements if e not in gas]
         if missing:
             raise ValueError(f"the gas lacks the elements {missing} of {material.name!r}")
-        if E_extra is not None and opt.law == "reactants" and opt.sticking == "effective" \
-                and "C" in g.nu and not allow_effective_with_extra_loss:
-            raise ValueError(
-                "E_extra loss cannot be combined with sticking='effective' on carbon grains without "
-                "allow_effective_with_extra_loss=True (risk of double-counting carbon suppression)."
-            )
+        if E_extra is not None and "C" in g.nu and not allow_effective_with_extra_loss:
+            if (opt.law == "reactants" and opt.sticking == "effective") or opt.law == "lebourlot12":
+                raise ValueError(
+                    f"E_extra loss cannot be combined with effective carbon sticking (law={opt.law!r}, "
+                    f"sticking={opt.sticking!r}) without allow_effective_with_extra_loss=True "
+                    "(risk of double-counting carbon suppression)."
+                )
         from .materials import ELEMENT_AMU
 
         nb = grid.n_bins
