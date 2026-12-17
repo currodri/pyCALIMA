@@ -209,6 +209,11 @@ class Params:
     # with dz = 0). Every charge state is then live, so it costs bases the photons alone would not need; False: an
     # Environment with zeta_cr > 0 raises
     cosmic_rays: bool = False
+    # population only: every charge state of the ladder live in every cell, whatever the field and the passages
+    # (Population._live). gsd.pah_kernels needs one state set across all its bases; it adds no process and changes no
+    # rate (a state the cell does not reach keeps f = 0). Until clean-up topic 7 (F-2) Params.cosmic_rays did this in
+    # every cell, which the kernels relied on (the user's choice of 2026-12-18, option (b))
+    all_charges_live: bool = False
     # population only: thermal electrons of the gas at Environment.temperature_k and n_e pass through the PAHs
     # (impact.passage_spectrum of impact.maxwellian_flux, Coulomb-focused), as cosmic rays do: charge steps, heat, the
     # passages beyond. Opt-in (hot, shocked gas; 2026-11-04): it makes every charge live

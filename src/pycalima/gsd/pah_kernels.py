@@ -59,9 +59,10 @@ photon bases' temperature (no photon rate depends on T).
 
 **Params (R7).** ``KERNEL_PARAMS`` over pahchem's defaults:
 - the joint chain (opt-in in pahchem);
-- ``cosmic_rays`` at zeta_cr = 0, so that every charge is live in every basis. It adds no process and changes no rate.
-  Without it pahchem's live set depends on the field shape, and a group's basis would hold no rates out of the charges
-  only other groups reach.
+- ``all_charges_live``, so that every charge is live in every basis. It adds no process and changes no rate. Without it
+  pahchem's live set depends on the field shape, and a group's basis would hold no rates out of the charges only other
+  groups reach. (Until pahchem's clean-up topic 7, F-2, ``cosmic_rays`` did this; it is kept, and at zeta_cr = 0 it adds
+  no process.)
 
 Everything else is pahchem's default: fission routing (R1), the C 1s live-state stack (R2), the charge ladder to the
 cold limit, the super-H chain to N_H0 + 4. No ad hoc factor enters (R5). The kernels store their Params
@@ -87,7 +88,7 @@ import numpy as np
 #: 2 (2026-11-29): the observable "pah_heating"
 FORMAT_VERSION = 2
 #: pahchem Params beyond its defaults (R7; module docstring)
-KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True}
+KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True, "all_charges_live": True}
 #: in-group slopes of the photon bases (F_nu ~ nu^-alpha, photon flux per eV ~ E^-(alpha + 1)): from a rising E^2 (a
 #: hot star's Rayleigh-Jeans side) to a Wien-like E^-13 (a 10 kK star across 5.6-11.2 eV). The PAHrt-Lean guidelines'
 #: four (the frozen kernels had seven)

@@ -104,7 +104,7 @@ def _cell(k, g0=PK.G0_LIN, slope=0, g=1):
 
 def test_kernels_state_their_params_and_hold_every_charge(anchor):
     mol, k, pop = anchor
-    assert k.params["hydrogen_chain"] == "joint" and k.params["cosmic_rays"] is True
+    assert k.params["hydrogen_chain"] == "joint" and k.params["cosmic_rays"] is True and k.params["all_charges_live"] is True
     assert k.edges["quartet"] == 0
     assert k.charges == tuple(pop.library[0].charges)            # the ladder to the cold limit, every charge live
     assert k.nh_values == tuple(range(mol.nh + k.params["superh_levels"] + 1))

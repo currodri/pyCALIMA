@@ -3901,9 +3901,12 @@ class Population:
         and C28H14 (2226) at +2 under Kurucz 20-40 kK stars, whose N_H0+2 states ionise from 13.51 and 13.60 eV.
 
         Passages (cosmic rays, hot gas) make every charge live in the cells that have them: their shape is a
-        ``_PassageShape`` (``_shape``). Until clean-up topic 7 (F-2) the flags alone did, whatever the cell."""
+        ``_PassageShape`` (``_shape``). Until clean-up topic 7 (F-2) the flags alone did, whatever the cell.
+        ``Params.all_charges_live`` makes every charge live in every cell (``gsd.pah_kernels``: one state set for all its
+        bases)."""
         key = ("live", shape)
-        if key not in self._arrays and (isinstance(shape, _PassageShape) or self._kshell_on(shape)):
+        if key not in self._arrays and (isinstance(shape, _PassageShape) or self._kshell_on(shape)
+                                        or self.p.all_charges_live):
             self._arrays[key] = self.present.copy()        # passages and C 1s Auger steps (+1 ... +3) reach every charge
         if key not in self._arrays:
             field1 = _unit_field(shape)

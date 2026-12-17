@@ -238,6 +238,21 @@ def test_cosmic_rays_at_zero_zeta_are_bitwise_the_population_without_them():
     assert isinstance(b._shape(lit), P._PassageShape) and np.array_equal(b._live(b._shape(lit)), b.present)
 
 
+def test_all_charges_live_adds_states_and_no_rate():
+    """``Params.all_charges_live`` (gsd.pah_kernels; clean-up topic 7, the user's option (b)): every charge is live in a
+    cell without passages, for either chain; the states it adds hold no molecules and the others' fractions are
+    unchanged to 1e-12."""
+    env = Environment("diffuse", 1.7, 50.0, 8e-3, 80.0, None)
+    for chain in ("charge_averaged", "joint"):
+        a = _pop1(Params(hydrogen_chain=chain))
+        b = _pop1(Params(hydrogen_chain=chain, all_charges_live=True))
+        assert np.array_equal(b._live(b._shape(env)), b.present)
+        added = b.present & ~a._live(a._shape(env))
+        assert added.any()
+        fa, fb = a.charge_matrix(env), b.charge_matrix(env)
+        assert np.all(fb[added] == 0.0) and np.abs(fa - fb).max() < 1e-12
+
+
 def test_cosmic_rays_bring_their_uv_field():
     """G-CRUV (ii) (J1, the user's D5a(b)): with cosmic rays on and zeta > 0 the cell's field gains the CR-UV part at
     ``cr_uv.scale(zeta)`` (a "sum" with the star at weight 1; at G0 = 0 the CR-UV field alone), unless it holds one;
