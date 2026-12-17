@@ -91,7 +91,7 @@ class GrowthData:
 
     @property
     def nu(self) -> dict:
-        return {e: int(n) for e, n in self.formula}
+        return {e: float(n) for e, n in self.formula}
 
     @property
     def unit_mass_amu(self) -> float:
@@ -144,6 +144,18 @@ _IRON_GROWTH = GrowthData(
                  T_lo="metallic Fe adatom incorporation ramp start (800 K)",
                  T_hi="metallic Fe evaporation ramp end (1000 K; condensation_alpha ~ 0.32)",
                  vapour="iron (sublimation_models.toml 'fiducial')"))
+_IRON_OXIDE_GROWTH = GrowthData(
+    (("Fe", 1), ("O", 1)), 800.0, 1000.0,
+    sources=dict(formula="iron oxide FeO (wustite/magnetite O-budget proxy)",
+                 T_lo="iron-bearing oxide incorporation ramp start (800 K)",
+                 T_hi="iron vapour proxy ramp end (1000 K)",
+                 vapour="iron (sublimation_models.toml 'fiducial')"))
+_AC_O_MANTLE_GROWTH = GrowthData(
+    (("C", 4), ("O", 1)), 1000.0, 2250.0,
+    sources=dict(formula="O-bearing organic refractory carbon C4O (a-C:H:O O/C=0.25 proxy, Jones & Ysard 2019)",
+                 T_lo="as a-C (1000 K)",
+                 T_hi="as graphite (2250 K)",
+                 vapour="graphite (sublimation_models.toml 'fiducial')"))
 
 
 @dataclass(frozen=True)
@@ -232,6 +244,16 @@ MATERIALS = {
                      charging="silicate fallback until dedicated metallic-Fe charging",
                      sublimation="iron (sublimation_models.toml 'fiducial')"),
         growth=_IRON_GROWTH),
+    "iron_oxide": _record(
+        "iron_oxide", "Fe", 5.74, "astrosilicate", IRON, "iron", "silicate", "iron",
+        proxies=("optics", "shatter", "sputtering", "charging", "sublimation"),
+        sources=dict(rho="wustite FeO (5.74 g/cm^3; O-budget diagnostic carrier)"),
+        growth=_IRON_OXIDE_GROWTH),
+    "ac_o_mantle": _record(
+        "ac_o_mantle", "C", 1.6, "themis_cm20", GRAPHITE, "a-c", "ac", "amorphous_carbon",
+        proxies=("optics", "shatter", "sputtering", "charging", "sublimation"),
+        sources=dict(rho="O-bearing a-C:H:O mantle proxy (O/C=0.25, Jones & Ysard 2019)"),
+        growth=_AC_O_MANTLE_GROWTH),
 }
 _MATERIAL_ALIASES = {"olivine": "silicate"}
 
