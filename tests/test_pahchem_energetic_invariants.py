@@ -310,3 +310,31 @@ def test_beb_hf_ionisation_moves_ionisations_to_excitations_and_is_keyed():
     assert b[0][1:].sum() < 0.95 * a[0][1:].sum()
     with pytest.raises(ValueError):
         P.beb_ion_share(mol, replace(p, electron_ionisation="x"))
+
+
+def test_passage_routing_moves_products_to_beyond_and_conserves_the_passages():
+    """H2 (the user's D2b): ``Params.passage_multifragmentation`` moves products inside the E* grid to "beyond" and loses
+    none (k + beyond the same to 1e-12 under every routing). "fragmentation_chain" moves only products with E* >= 30 eV,
+    with min(1, C_FC); "chabot20" none of a neutral C24H12's dz = 0, 1 products (Q / N_C below 3/60); both raise the
+    beyond rate over "grid_top" and lower the heat; the routing is in the passage keys; an unknown one raises."""
+    mol = _mol("C24H12 (18)")
+    out = {}
+    for r in P.PASSAGE_ROUTINGS:
+        p = Params(passage_multifragmentation=r)
+        out[r] = P.cr_passages(mol, 0, p, "L")
+        assert len({P._cr_key(mol, 0, Params(passage_multifragmentation=q), "L") for q in (r, "grid_top")}) == (1 if r == "grid_top" else 2)
+    k0, b0, h0 = out["grid_top"]
+    for r in ("fragmentation_chain", "chabot20"):
+        k, b, h = out[r]
+        assert abs((k.sum() + b) / (k0.sum() + b0) - 1.0) < 1e-12
+        assert b > b0 and h < h0 and np.all(k <= k0 * (1 + 1e-12))
+    kf = out["fragmentation_chain"][0]
+    nxt = np.append(P.HEAT_NODES_EV[1:], np.inf)
+    low = nxt < P.PASSAGE_FC_MIN_EV                    # nodes whose split cells end below 30 eV
+    np.testing.assert_allclose(kf[:, low], k0[:, low], rtol=1e-12, atol=0.0)
+    pc = P.passage_destruction(mol, 0, Params(passage_multifragmentation="chabot20"), np.arange(0.0, 320.0), 3)
+    assert not pc[:2].any() and pc[2].any()
+    pf = P.passage_destruction(mol, 0, Params(), np.arange(0.0, 320.0), 1)[0]
+    assert np.all((pf >= 0.0) & (pf <= 1.0)) and not pf[:30].any() and np.all(np.diff(pf[30:]) >= -1e-12)
+    with pytest.raises(ValueError, match="passage_multifragmentation"):
+        P.cr_passages(mol, 0, Params(passage_multifragmentation="x"), "L")

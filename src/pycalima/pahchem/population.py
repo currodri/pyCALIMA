@@ -177,6 +177,7 @@ import os
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -1171,8 +1172,9 @@ CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 320.0
 #: bump when ``cr_passages`` changes, so stored passages are rebuilt (4: an anion's collisions leave its photodetachment
 #: hole, pahchem audit m7; 5, 2026-11-30: the portable keys of ``_feed``, the passages unchanged; 6, clean-up topic 7
 #: C1-C2: Params.photoelectron_partition and the module constants read, ``_collision_constants``, in the key; 7, G-1:
-#: a close ionisation keeps the distant hole; 8, M2: the nuclei at 0.51 of the protons' ionisation)
-CR_VERSION = 8
+#: a close ionisation keeps the distant hole; 8, M2: the nuclei at 0.51 of the protons' ionisation; 9, H2: the products
+#: destroyed by Params.passage_multifragmentation go to beyond)
+CR_VERSION = 9
 
 
 def cr_passages(mol, z, params, protons="L", n_h2=None):
@@ -1194,20 +1196,90 @@ def cr_passages(mol, z, params, protons="L", n_h2=None):
                                  ladder=impact_ladder(mol, z, params, CR_DZ_MAX), uv_model=params.uv_cross_section,
                                  reference_ev=photoelectron_reference(mol, params),
                                  ion_share=None if share is None else (lambda p, t: share(t) if p.is_electron else None))
-    return _passage_nodes(ps)
+    return _passage_nodes(ps, lambda e, n: passage_destruction(mol, z, params, e, n))
 
 
-def _passage_nodes(ps):
+#: the routings of ``Params.passage_multifragmentation`` (``passage_destruction``)
+PASSAGE_ROUTINGS = ("fragmentation_chain", "chabot20", "grid_top")
+#: the lowest E* [eV] a passage's product is destroyed at under "fragmentation_chain" (the user's D2b(iv))
+PASSAGE_FC_MIN_EV = 30.0
+#: FragmentationChain's E* step [eV] for ``passage_destruction``
+PASSAGE_FC_DE_EV = 0.5
+
+
+def passage_fc_channels(nh):
+    """The loss channels of ``passage_destruction``'s FragmentationChain (those of ``check_cr_impact`` and of topic 7's
+    A3(ii), which decided D2b): H (4.41 eV, 12 J/K/mol, N_H paths), H2 (4.58 eV, 40 J/K/mol) and Micelotta+10b's C2
+    (4.6 eV, 41.84 J/K/mol)."""
+    return (impact.Channel("H", 4.41, 12.0, float(nh), 3050.0, 0, 1), impact.Channel("H2", 4.58, 40.0, 2.0, 3050.0, 0, 2),
+            impact.Channel("C2", 4.6, 41.84, 1.0, 1600.0, 2, 0))
+
+
+def passage_fc_carbon(mol, z, params, e):
+    """C_FC(E*) on ``e`` [eV]: ``impact.FragmentationChain``'s expected carbon loss of charge z (its modes and scaled
+    Einstein A; the daughters keep them, FragmentationChain's assumption), its H loss at most N_H (H4). Not capped at
+    N_C: the carbon channel is not depleted (a known limit, clean-up topic 7, A3(ii))."""
+    key = ("passage_fc", z, params)
+    if key not in mol._cache:
+        sp = mol.species[z]
+        spec = SimpleNamespace(freqs_cm=sp.freqs_cm, einstein_a=_einstein_a(sp, params), nh=mol.nh)
+        fc = impact.FragmentationChain(spec, passage_fc_channels(mol.nh), e_max_ev=CR_E_MAX_EV,
+                                       de_ev=PASSAGE_FC_DE_EV, nh=mol.nh)
+        mol._cache[key] = (fc.e, fc.lost(fc.e)[0])
+    ef, c = mol._cache[key]
+    return np.interp(e, ef, c)
+
+
+def passage_destruction(mol, z, params, e, n_dz):
+    """P[dz, k]: the probability that a passage's product of charge z + dz with E* = e[k] (<= CR_E_MAX_EV) is destroyed
+    (``Params.passage_multifragmentation``; it then counts in "cr_beyond" / "hot_beyond" with N_C carbon, an upper bound
+    by D3: C_FC >= N_C / 2 over the beyond passages, A3(ii)); None for "grid_top". Clean-up topic 7, H2-H3."""
+    route = params.passage_multifragmentation
+    if route not in PASSAGE_ROUTINGS:
+        raise ValueError(f"passage_multifragmentation must be one of {PASSAGE_ROUTINGS}, not {route!r}")
+    if route == "grid_top":
+        return None
+    e = np.asarray(e, dtype=float)
+    if route == "chabot20":
+        q = z + np.arange(n_dz)[:, None]
+        return (e[None, :] >= impact.multifragmentation_energy(mol.nc, q)).astype(float)
+    p = np.where(e >= PASSAGE_FC_MIN_EV, np.minimum(1.0, passage_fc_carbon(mol, z, params, e)), 0.0)
+    return np.broadcast_to(p, (n_dz, e.size))
+
+
+def _routing_key(mol, z, params):
+    """What ``passage_destruction`` reads, for the passage keys."""
+    route = params.passage_multifragmentation
+    if route == "chabot20":
+        return (route, impact.MULTIFRAGMENTATION_C60)
+    if route == "fragmentation_chain":
+        sp = mol.species[z]
+        return (route, PASSAGE_FC_MIN_EV, PASSAGE_FC_DE_EV, tuple(passage_fc_channels(mol.nh)),
+                np.asarray(sp.freqs_cm, dtype=float), np.asarray(_einstein_a(sp, params), dtype=float))
+    return (route,)
+
+
+def _passage_nodes(ps, destroyed=None):
     """(k_node[dz, node], beyond, heat) of ``impact.passage_spectrum``'s {projectile: Passages}: the products' E* on
-    HEAT_NODES_EV (split keeping the mean), the passages beyond them, the heat deposited inside."""
+    HEAT_NODES_EV (split keeping the mean), the passages beyond them, the heat deposited inside. ``destroyed``: a
+    callable (e, n_dz) -> P[dz, k] (``passage_destruction``) whose share of the products inside goes to beyond, its
+    heat with it."""
     ps = [v for v in ps.values() if v is not None]
     if not ps:
         return np.zeros((CR_DZ_MAX + 1, HEAT_NODES_EV.size)), 0.0, 0.0
     e = ps[0].e
     R = sum(v.P for v in ps) * ps[0].de                                  # [dz, k] passages [s^-1]
     inside = e <= HEAT_NODES_EV[-1]
+    gone = 0.0
+    if destroyed is not None:
+        P = destroyed(e[inside], R.shape[0])
+        if P is not None:
+            moved = R[:, inside] * P
+            gone = float(moved.sum())
+            R = R.copy()
+            R[:, inside] -= moved
     k_node = R[:, inside] @ _node_split(e[inside])
-    beyond = float(sum(v.beyond for v in ps)) + float(R[:, ~inside].sum())
+    beyond = float(sum(v.beyond for v in ps)) + float(R[:, ~inside].sum()) + gone
     return k_node, beyond, float((R[:, inside] * e[inside]).sum())
 
 
@@ -1231,7 +1303,7 @@ def hot_passages(mol, z, params, temperature_k):
                                  ladder=impact_ladder(mol, z, params, CR_DZ_MAX), uv_model=params.uv_cross_section,
                                  reference_ev=photoelectron_reference(mol, params),
                                  ion_share=None if share is None else (lambda p, tt: share(tt)))
-    return _passage_nodes(ps)
+    return _passage_nodes(ps, lambda e, n: passage_destruction(mol, z, params, e, n))
 
 
 def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
@@ -1245,14 +1317,14 @@ def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
     ps, ko = impact.thermal_ion_passages(mol.nc, el, temperature_k, 1.0, z, len(ion) - len(el), nh=mol.nh,
                                          de=CR_DE_EV, e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX,
                                          t0_ev=impact.KNOCKOUT_T0_MODELS[params.knockout_t0])
-    return (*_passage_nodes({ion: ps}), ko)
+    return (*_passage_nodes({ion: ps}, lambda e, n: passage_destruction(mol, z, params, e, n)), ko)
 
 
 #: bump when ``hot_passages``, ``hot_ion_passages`` or the collisions of ``impact`` they take change, so stored passages
 #: are rebuilt (2, 2026-11-30: the portable keys of ``_feed``; the passages are unchanged; 3, clean-up topic 7 C1-C2:
 #: Params.photoelectron_partition and the module constants read in the key, ``_collision_constants``, ``_ion_constants``;
-#: 4, G-1: a close ionisation keeps the distant hole; 5, I1: DS87 focusing)
-HOT_VERSION = 5
+#: 4, G-1: a close ionisation keeps the distant hole; 5, I1: DS87 focusing; 6, H2: Params.passage_multifragmentation)
+HOT_VERSION = 6
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
@@ -1263,6 +1335,8 @@ def _hot_key(mol, z, params, temperature_k, ion):
     ``_cr_key``."""
     h = hashlib.sha1(f"hot{HOT_VERSION}".encode())
     for v in (mol.nc, mol.nh, z, float(temperature_k), ion, CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV, HEAT_NODES_EV):
+        _feed(h, v)
+    for v in _routing_key(mol, z, params):
         _feed(h, v)
     if ion is not None:
         _feed(h, _ion_constants())
@@ -1299,7 +1373,8 @@ def _cr_key(mol, z, params, protons):
     for v in (mol.nc, mol.nh, z, tuple(sorted(mol.ionisation_ev.items())), protons, cosmic_rays.STANDARD_COLUMN,
               photoelectron_reference(mol, params), CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV, HEAT_NODES_EV,
               photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section),
-              params.photoelectron_partition, _collision_constants(), _cr_constants(), *_ion_share_key(mol, params)):
+              params.photoelectron_partition, _collision_constants(), _cr_constants(), *_ion_share_key(mol, params),
+              *_routing_key(mol, z, params)):
         _feed(h, v)
     for ip, y, hole, esc in impact_ladder(mol, z, params, CR_DZ_MAX):   # every state the passages ionise through
         _feed(h, ip)
@@ -4439,8 +4514,10 @@ class Population:
 
     @_in_cell
     def cr_beyond(self, env):
-        """Cosmic-ray passages per molecule [s^-1] that leave more than HEAT_NODES_EV's top or more than CR_DZ_MAX charges
-        (``cr_passages``): not followed (their charge steps and heat are not in the chain), a destruction rate for most."""
+        """Cosmic-ray passages per molecule [s^-1] that destroy it (``cr_passages``): those that leave more than
+        HEAT_NODES_EV's top or more than CR_DZ_MAX charges, and the products ``Params.passage_multifragmentation`` routes
+        there (FragmentationChain's min(1, C_FC(E*)) from 30 eV by default, clean-up topic 7, H2). Not followed (their
+        charge steps and heat are not in the chain)."""
         cr = self._cr_rates(env)
         if cr is None:
             return np.zeros(len(self.library))
@@ -5705,6 +5782,12 @@ class Population:
         time to lose a share f of the carbon, tau = f N_C / "carbon", with f = 1/3 for MJT11 (``impact.lifetime_yr``)
         and 2/3 for MJT10b; MJT10b's tau_0 = N_C / (dN_C/dt) at the start, while a loss rate proportional to the carbon
         left takes ln 3 tau_0 to lose 2/3 of it.
+
+        "cr_beyond" and "hot_beyond" hold the passages ``Params.passage_multifragmentation`` destroys (H2) and carry N_C
+        carbon each, an upper bound (clean-up topic 7, H3, the user's D3: FragmentationChain's C_FC is >= N_C / 2 over
+        the beyond passages, 106-138 C for C24-C96 at 320 eV-5 keV, A3(ii)). Known limits: FragmentationChain's carbon
+        channel is not depleted (C_FC passes N_C), it and Chabot's line differ by 1e2-1e6 for N_C >= 54 in hot gas, and
+        on C216H36 74 % of the cosmic rays' beyond passages leave by charge (dz > 15), not by E*.
 
         ``_destruction_parts`` gives the keys up to "Cp_atoms", ``_destruction_books`` "events" and "carbon" (clean-up
         topic 6, H1; shared with the joint chain). With ``Params.hydrogen_chain = "joint"``: the sums of
