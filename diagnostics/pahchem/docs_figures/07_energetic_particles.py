@@ -291,7 +291,11 @@ def data_cr_vs_zeta(pop):
     for z in ZETAS:
         ev.append(pop.destruction_rates(dark(z))["events"])
         if hacked:
-            ev0.append(pop.destruction_rates(without_cr_uv(dark(z)))["events"])
+            try:
+                ev0.append(pop.destruction_rates(without_cr_uv(dark(z)))["events"])
+            except ValueError as ex:          # C54H18 at zeta 1e-16 without CR-UV (topic 7 open point): a gap
+                print(f"zeta {z:g} without CR-UV: {ex}", flush=True)
+                ev0.append(np.full(len(pop.library), np.nan))
     out["events"] = np.array(ev)
     if hacked:
         out["events_no_cr_uv"] = np.array(ev0)
