@@ -216,8 +216,10 @@ class Params:
     # every cell, which the kernels relied on (the user's choice of 2026-12-18, option (b))
     all_charges_live: bool = False
     # population only: thermal electrons of the gas at Environment.temperature_k and n_e pass through the PAHs
-    # (impact.passage_spectrum of impact.maxwellian_flux, Coulomb-focused), as cosmic rays do: charge steps, heat, the
-    # passages beyond. Opt-in (hot, shocked gas; 2026-11-04): it makes every charge live
+    # (impact.passage_spectrum of impact.maxwellian_flux, focused by Draine & Sutin 1987's image potential,
+    # impact.ds87_cross_section, clean-up topic 7 I1), as cosmic rays do: charge steps, heat, the passages beyond; with
+    # Environment.ions, the thermal ions too. Opt-in (hot, shocked gas; 2026-11-04): every charge is live in the cells
+    # with T > 0 and particles (clean-up topic 7, F-2; before, in every cell)
     hot_gas: bool = False
     # population with hot_gas: the energy an elastic collision of a thermal ion must give a C or H atom to knock it out
     # (impact.thermal_ion_passages' t0_ev): "stockett15" (the default, impact.KNOCKOUT_T0_EV: C 23.3 eV, Stockett+15's

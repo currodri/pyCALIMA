@@ -148,3 +148,25 @@ def test_kshell_electrons_collide_on_the_charge_they_leave(monkeypatch):
         asked.clear()
         P.kshell_rates(mol, z, p, field1)
         assert sorted(set(asked)) == sorted({min(z + 1, top), min(z + 2, top)})
+    # which electron takes which table (review finding 5): marked tables, "A" no collision, "B" one charge more at
+    # E* = 0 for every electron on the grid. Above the edge (every vacancy free, the photoelectrons above the grid's
+    # first node) B on z + 1 adds one charge per event (the photoelectron), whatever the Augers do on A; below the
+    # ionisation edge (every vacancy stays) B on z + 2 adds none, since the stay branch's Auger electrons leave z + 1
+    shape = real(mol, 1, p).shape
+    A, B = np.zeros(shape), np.zeros(shape)
+    A[:, 0, 0] = B[:, 1, 0] = 1.0
+
+    def dq(field, t1, t2, z=0):
+        monkeypatch.setattr(P, "escape_table", lambda m, zz, params: t1 if zz == z + 1 else t2)
+        k = P.kshell_rates(mol, z, p, field)[0]
+        return float((np.arange(1, k.size + 1) * k).sum()), float(k.sum())
+
+    _, _, e_k, depth = P._photoelectron(mol, 0, p, np.array([300.0]))
+    above = fields.powerlaw(1.0, 1.0, e_min=e_k + 20.0, e_max=1e4)
+    (q0, k0), (q1, _) = dq(above, A, A), dq(above, B, A)
+    assert q1 - q0 == pytest.approx(k0, rel=1e-9) and k0 > 0.0
+    w = np.linspace(282.2, e_k - depth - 0.05, 50)
+    assert np.all(P._photoelectron(mol, 0, p, w)[0] == 0.0)
+    below = fields.powerlaw(1.0, 1.0, e_min=282.2, e_max=e_k - depth - 0.05)
+    (q0, k0), (q2, _), (q3, _) = dq(below, A, A), dq(below, A, B), dq(below, B, A)
+    assert k0 > 0.0 and q2 == pytest.approx(q0, rel=1e-12) and q3 > q0 * (1.0 + 1e-3)

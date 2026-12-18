@@ -244,7 +244,7 @@ def _run_jobs(build, jobs, workers, keep):
 #: (``_yield``); no yield above +1 -> +2 has been measured.
 Y_UNITY_EV = 20.0
 #: the RAMSES-RTZ group edges above 13.6 eV, the PARTITION_NODES energies, the C K absorption edge (Henke's 284.2 eV,
-#: ``impact.K_EDGE_EV``) and the neutral's C 1s ionisation energy (K_IONISATION_EV) [eV]
+#: ``impact.K_RESONANCE_EV``) and the neutral's C 1s ionisation energy (K_IONISATION_EV) [eV]
 EUV_NODES_EV = (15.2, 18.0, 20.0, 21.9, 24.59, 54.42, 284.2, 291.0)
 
 
@@ -766,8 +766,9 @@ def _chain_fractions(ups, down, live):
 # -- C 1s (K-shell) absorption (stage 3, 2026-11-03) ------------------------------------------------------------------
 #: the neutral's C 1s ionisation energy [eV], where the photoelectron is free (Verner+96's atomic 291.0 eV; benzene's gas
 #: value is 290.42 eV): E_K(0) of ``kshell_branching``. The 1s vacancies start below it, at sigma_K's first point
-#: (282.1 eV, the 1s -> pi* resonances: the "stay" branch). Not ``impact.K_EDGE_EV`` (284.2 eV, Henke's absorption edge,
-#: where the collisions' K vacancies start); until clean-up topic 3 (A6) this was population.K_EDGE_EV too
+#: (282.1 eV, the 1s -> pi* resonances: the "stay" branch). Not ``impact.K_RESONANCE_EV`` (284.2 eV, Henke's absorption
+#: edge, where the collisions' K vacancies start: collisions at 282.1-284.2 eV take the valence outcome while photons
+#: there take the K branching, a mismatch from Henke's df/dW); until clean-up topic 3 (A6) this was population.K_EDGE_EV too
 K_IONISATION_EV = 291.0
 #: per K vacancy (docs/physics/pah-photophysics/open-questions.md): the fluorescence yield of C (Krause 1979, JPCRD 8, 307,
 #: Table 3: 2.8e-3), and the share of the Auger decays that eject two electrons, 9 % (range 7-12 %): the C 1s hydrocarbons of
@@ -1167,7 +1168,8 @@ def kshell_rates(mol, z, params, field1):
 # -- cosmic rays (Params.cosmic_rays, Environment.zeta_cr; 2026-11-04) -----------------------------------------------
 #: the charges a passage may add that are followed, and the E* grid of ``impact.passage_outcomes`` [eV]: to the top of
 #: HEAT_NODES_EV, beyond which a product is "beyond" whatever the grid (clean-up topic 7, F-1: 512 eV before, the same
-#: k_node, beyond and heat to 1e-12 and ~30 % slower)
+#: k_node, beyond and heat to 1e-12 and ~30 % slower; for the thermal ions since review finding 4, whose deposits in the
+#: top cell went wholly beyond, +2-6 % of their beyond at 1e7 K)
 CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 320.0
 #: bump when ``cr_passages`` changes, so stored passages are rebuilt (4: an anion's collisions leave its photodetachment
 #: hole, pahchem audit m7; 5, 2026-11-30: the portable keys of ``_feed``, the passages unchanged; 6, clean-up topic 7
@@ -1330,8 +1332,8 @@ def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
 #: are rebuilt (2, 2026-11-30: the portable keys of ``_feed``; the passages are unchanged; 3, clean-up topic 7 C1-C2:
 #: Params.photoelectron_partition and the module constants read in the key, ``_collision_constants``, ``_ion_constants``;
 #: 4, G-1: a close ionisation keeps the distant hole; 5, I1: DS87 focusing; 6, H2: Params.passage_multifragmentation; 7, the
-#: beyond passages' carbon)
-HOT_VERSION = 7
+#: beyond passages' carbon; 8, the ions' deposits in [CR_E_MAX_EV, + de) keep their top-node share, review finding 4)
+HOT_VERSION = 8
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
@@ -2138,6 +2140,19 @@ def _unit_field(shape):
     return fields.draine1978(g0=1.0, e_min=e_min, old_stars=shape[1])
 
 
+def _current_cr_uv(shape):
+    """``shape`` with every "cr_uv" part's signature (``cr_uv.signature``) the current one: a "sum" may be given a part
+    built before the field changed, and ``_unit_field`` builds today's field whatever the tuple says, so the tuple, the
+    caches' key, must say the same (clean-up topic 7, review finding 2)."""
+    if shape[0] == "cr_uv":
+        from pycalima.pahchem import cr_uv
+
+        return (*shape[:3], cr_uv.signature(shape[1]))
+    if shape[0] == "sum":
+        return ("sum", tuple((_current_cr_uv(tuple(sh)), float(w)) for sh, w in shape[1]))
+    return shape
+
+
 _DARK_OLD_STARS_WARNED = []
 
 
@@ -2168,7 +2183,7 @@ def field_shape(env):
 
         return ("cr_uv", str(env.field_cr_uv), float(getattr(env, "cr_uv_x_h2", 0.5)), cr_uv.signature(env.field_cr_uv))
     if getattr(env, "field_sum", ()):
-        return ("sum", tuple((tuple(sh), float(w)) for sh, w in env.field_sum))
+        return ("sum", tuple((_current_cr_uv(tuple(sh)), float(w)) for sh, w in env.field_sum))
     e_min = float(getattr(env, "field_e_min_ev", E_PH_MIN_EV))
     if getattr(env, "field_powerlaw", None) is not None:
         return ("powerlaw", float(env.field_powerlaw), float(env.field_e_max_ev), e_min)
@@ -2261,9 +2276,18 @@ def g0_nodes(shape):
     circle. The shape holds only r, so its cells are every (G0, optical_isrf) with optical_isrf = r G0; they lie on the
     grid for optical_isrf 0.1 ... OLD_STARS_NODE_MAX, those with optical_isrf 10^(m/2) / 10 exactly on node m (1: the
     third). (pahchem audit 2026-11-25, bug 2.) Every other shape, the cells at G0 >= optical_isrf included, keeps
-    K_H_G0_GRID, its results and its stored tables."""
-    if shape[0] == "draine" and len(shape) > 1 and float(shape[1]) > 1.0:
-        return K_H_G0_GRID * (OLD_STARS_NODE_MAX / float(shape[1]) / K_H_G0_GRID[-1])
+    K_H_G0_GRID, its results and its stored tables.
+
+    A "sum" takes the old-star light of its Draine parts, sum w r over its ("draine", r[, e_min]) parts of weight w: the
+    other parts (the CR-UV ``Population._cell_env`` adds) bring none, so a cell with cosmic rays keeps the nodes of its
+    own Draine shape (clean-up topic 7, review finding 1: until then a "sum" took K_H_G0_GRID, undoing the audit's
+    nodes in every zeta > 0 cell below G0 = optical_isrf)."""
+    if shape[0] == "sum":
+        r = sum(float(w) * float(sh[1]) for sh, w in shape[1] if sh[0] == "draine" and len(sh) > 1)
+    else:
+        r = float(shape[1]) if shape[0] == "draine" and len(shape) > 1 else 0.0
+    if r > 1.0:
+        return K_H_G0_GRID * (OLD_STARS_NODE_MAX / r / K_H_G0_GRID[-1])
     return K_H_G0_GRID
 
 
@@ -4429,7 +4453,9 @@ class Population:
         of each of ``ions`` (names of ``chemistry.IONS``; per unit ion density) and the captures' ``capture_stopping``:
         from memory, the disk cache (``cache_dir``/hot) or computed in parallel."""
         t = round(float(temperature_k), 6)
-        key = lambda z, ion: ("hot", z, t, self.p) if ion is None else ("hot_ion", z, t, ion)       # noqa: E731
+        # both keyed on Params: the ions' passages read knockout_t0 and the routing (clean-up topic 7, review finding 3:
+        # the ions' key lacked it, so populations sharing molecules took each other's knock-outs)
+        key = lambda z, ion: ("hot", z, t, self.p) if ion is None else ("hot_ion", z, t, ion, self.p)  # noqa: E731
         todo = []
         for mol in self.library:
             for z in mol.charges:
@@ -4491,7 +4517,7 @@ class Population:
                     k_node, b, pw, bc = (env.n_e * x for x in mol._cache[("hot", z, t, self.p)])
                     i = z - self.zmin
                     for name, dens in ions:
-                        kn, bi, pi, ci, ko = mol._cache[("hot_ion", z, t, name)]
+                        kn, bi, pi, ci, ko = mol._cache[("hot_ion", z, t, name, self.p)]
                         k_node, b, pw, bc = k_node + dens * kn, b + dens * bi, pw + dens * pi, bc + dens * ci
                         ko_c[s, i] += dens * ko.get("C", 0.0)
                         ko_h[s, i] += (dens * ko.get("H", 0.0) / mol.nh) if mol.nh else 0.0

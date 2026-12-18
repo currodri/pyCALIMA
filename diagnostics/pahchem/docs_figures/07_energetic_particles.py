@@ -10,8 +10,9 @@ into results/plots/pahchem/cleanup_2026-12/07-energetic-particles/ (clean-up top
 3. estar.png: the E* distribution per passage of cosmic-ray protons, electrons, C-O and Fe-Ni nuclei (Padovani's L
    spectrum) on C24H12 and C54H18, with the destruction thresholds: Chabot's multifragmentation line at q = 1, 2,
    FragmentationChain's C_FC = 1 and the population's 320 eV grid top.
-4. cr_vs_zeta.png: per neutral molecule against zeta_H, the direct passages' ionisation and heat, the CR-UV field's,
-   and the starlight's in the dark (G0 1e-3) and diffuse (G0 1.7) cells; destruction events in the dark cell with and
+4. cr_vs_zeta.png: per neutral molecule against zeta_H, the direct passages' ionisation and deposited E*, the CR-UV
+   field's and the starlight's ionisation and absorbed photon power (which includes what photoelectrons carry away, so
+   it is an upper bound on their internal energy, not like for like with the passages' E*; review finding 8) in the dark (G0 1e-3) and diffuse (G0 1.7) cells; destruction events in the dark cell with and
    without the CR-UV field.
 5. cr_uv.png: the CR-UV spectrum of the sources (heays17, crispy), the ionisation of C24H12 / C54H18 in it against zeta,
    and the photon flux Phi against the literature.
@@ -293,7 +294,7 @@ def data_cr_vs_zeta(pop):
         if hacked:
             try:
                 ev0.append(pop.destruction_rates(without_cr_uv(dark(z)))["events"])
-            except ValueError as ex:          # C54H18 at zeta 1e-16 without CR-UV (topic 7 open point): a gap
+            except ValueError as ex:          # a cell that does not converge leaves a gap (C54H18 at 1e-16 did until 3ed681b)
                 print(f"zeta {z:g} without CR-UV: {ex}", flush=True)
                 ev0.append(np.full(len(pop.library), np.nan))
     out["events"] = np.array(ev)
@@ -327,7 +328,7 @@ def fig_cr_vs_zeta(d, before, blabel, outdir):
         ax.axhline(d["events_no_cr"][s], color=COL[4], ls=ls, lw=0.9, label=rf"$\zeta = 0$, {lab}")
         if before is not None and "events" in before:
             ax.plot(ZETAS, before["events"][:, s], ls, color=COL[3], lw=1.0, label=f"{blabel}, {lab}")
-    for ax, yl in zip(axes, (r"ionisations per neutral [s$^{-1}$]", r"heat per neutral [eV s$^{-1}$]",
+    for ax, yl in zip(axes, (r"ionisations per neutral [s$^{-1}$]", r"E$^*$ (passages) / absorbed power (photons) [eV s$^{-1}$]",
                              r"destruction events, dark cell [s$^{-1}$]")):
         ax.set_xscale("log")
         ax.set_yscale("log")

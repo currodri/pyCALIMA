@@ -17,7 +17,6 @@ from pycalima.pahchem import photo
 from pycalima.pahchem import population as P
 from pycalima.pahchem.baseline import Environment, Params
 
-KB_EV = 8.617333262e-5
 _CACHE = {}
 
 
@@ -219,7 +218,7 @@ def test_cache_keys_hash_every_constant_they_read(monkeypatch, module, name, val
 # -- F-1, F-2, J1 ----------------------------------------------------------------------------------------------------
 def test_cr_grid_to_the_top_heat_node_changes_nothing(monkeypatch):
     """G-emax (F-1): ``cr_passages`` with the E* grid to 320 eV (the top of HEAT_NODES_EV) against 512 eV: k_node, beyond
-    and heat agree to 1e-12 (relative)."""
+    and heat agree to 1e-12 (relative); so do the thermal ions' (``impact.thermal_ion_passages``)."""
     mol, p = _mol("C24H12 (18)"), Params(cosmic_rays=True)
     out = {}
     for e_max in (320.0, 512.0):
@@ -228,6 +227,12 @@ def test_cr_grid_to_the_top_heat_node_changes_nothing(monkeypatch):
     (k3, b3, h3, _), (k5, b5, h5, _) = out[320.0], out[512.0]
     np.testing.assert_allclose(k3, k5, rtol=1e-12, atol=1e-12 * k5.max())
     assert b3 / b5 == pytest.approx(1.0, abs=1e-12) and h3 / h5 == pytest.approx(1.0, abs=1e-12)
+    for el in ("He", "Fe"):            # the thermal ions at 1e7 K, whose deposits reach the top cell (review finding 4)
+        (k3, b3, h3, _), (k5, b5, h5, _) = (
+            P._passage_nodes({el: im.thermal_ion_passages(54, el, 1e7, nh=18, e_max=e, de=1.0, dz_max=15)[0]}, 54)
+            for e in (320.0, 512.0))
+        np.testing.assert_allclose(k3, k5, rtol=1e-12, atol=1e-12 * k5.max())
+        assert b5 > 0.0 and abs(b3 / b5 - 1.0) < 1e-12 and abs(h3 / h5 - 1.0) < 1e-12
 
 
 def _pop1(params, name="C24H12 (18)"):
@@ -305,6 +310,57 @@ def test_knockout_threshold_variant_is_keyed_and_raises_the_knock_outs():
     assert ko[1] > 100.0 * ko[0] > 0.0
     with pytest.raises(ValueError):
         P.hot_ion_passages(mol, 0, 3e4, "H+", replace(p, knockout_t0="x"))
+
+
+def test_population_hot_ion_cache_keys_on_params():
+    """Review finding 3: two Populations sharing one molecule (charge_ladder "library", no calibration), one per
+    ``Params.knockout_t0``, each get their own knock-outs through the Population cache (``prepare_hot``,
+    ``_hot_rates``), equal to ``hot_ion_passages``' to 1e-12."""
+    import v400_records
+
+    mol = {m.name: m for m in P.library_v400(v400_records.records())}["C24H12 (18)"]
+    pa = Params(hot_gas=True, charge_ladder="library", threshold_calibration="none")
+    pb = replace(pa, knockout_t0="micelotta10")
+    pops = [P.Population([mol], {"all": (1.0, 1e4)}, params=x) for x in (pa, pb)]
+    assert pops[0].library[0] is pops[1].library[0]
+    env = Environment("warm", 1.0, 0.1, 0.1, 3e4, None, ions=(("H+", 1.0),))
+    ko = []
+    for pop, x in zip(pops, (pa, pb)):
+        got = pop._hot_rates(env)["knockout_c"][0, -pop.zmin]
+        want = P.hot_ion_passages(pop.library[0], 0, 3e4, "H+", x)[-1]["C"]
+        assert abs(got / want - 1.0) < 1e-12
+        ko.append(got)
+    assert ko[1] > 100.0 * ko[0]
+
+
+def test_cr_uv_signature_follows_its_field_version(monkeypatch):
+    """Review finding 2: ``cr_uv.signature`` changes with FIELD_VERSION, and a "sum" given a part with a stale signature
+    is keyed on the current one (``field_shape``), since its field is built anew."""
+    from pycalima.pahchem import cr_uv
+
+    now = cr_uv.signature("heays17")
+    stale = (("cr_uv", "heays17", 0.5, "0000000000000000"), 1.0)
+    env = Environment("dark", 1e-3, 1.0, 1e-4, 10.0, None, field_sum=((("draine",), 1.0), stale))
+    assert P.field_shape(env)[1][1][0] == ("cr_uv", "heays17", 0.5, now)
+    monkeypatch.setattr(cr_uv, "FIELD_VERSION", cr_uv.FIELD_VERSION + 1)
+    cr_uv.signature.cache_clear()
+    try:
+        assert cr_uv.signature("heays17") != now
+    finally:
+        monkeypatch.undo()
+        cr_uv.signature.cache_clear()
+    assert cr_uv.signature("heays17") == now
+
+
+def test_cosmic_rays_keep_the_old_star_nodes():
+    """Review finding 1: a G0 0.01 cell with optical_isrf 1 has the same multiphoton nodes (``g0_nodes``) with cosmic
+    rays (its shape a "sum" with the CR-UV) as without, and they bracket its G0."""
+    pop = _pop1(Params())
+    env = Environment("dense", 0.01, 1e3, 1e-3, 20.0, None, optical_isrf=1.0)
+    plain, lit = pop.cell_shape(env), pop.cell_shape(replace(env, zeta_cr=1e-16))
+    assert plain[0] == "draine" and lit[0] == "sum"
+    nodes = P.g0_nodes(lit)
+    assert np.array_equal(nodes, P.g0_nodes(plain)) and nodes[0] < env.g0 < nodes[-1]
 
 
 # -- K2 ---------------------------------------------------------------------------------------------------------------

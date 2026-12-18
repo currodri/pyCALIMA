@@ -475,7 +475,11 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
       without Kim's ionisation scaling). Every close collision ionised until 2026-11-05 (pahchem audit C1). Inner shells
       (W above the K onset) keep their own outcome, below.
     - ``coll.ion_share`` f (``Params.electron_ionisation = "beb_hf"``): f of the valence ionisations above stay, the
-      rest excite at E* = W (dz = 0); the K shell is unchanged.
+      rest excite at E* = W (dz = 0); the K shell is unchanged. Two known approximations of this scaling rule (clean-up
+      topic 7, review finding 7, kept): f is sigma_BEB / (valence + K) (``population.beb_ion_share``) but applied to the
+      valence ionisations only, so at keV the ionisation is sigma_BEB + (1 - f) sigma_K (a few % high at 5 keV); and
+      the moved close collisions are booked at E* = W, not at their recoil Q (> W), so they lose Q - W from the
+      energy book.
     - **W above the carbon K onset** (K_RESONANCE_EV), either kind: Auger decay gives dz = +2 with
       E* = K_AUGER_EXCITATION_EV when the 1s electron leaves, or dz = +1 (the 1s -> pi* "stay" branch) when it stays:
       ``k_escape``, a callable of W, is the probability that it leaves, as the photoabsorptions take it
@@ -524,8 +528,8 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
         if hole is not None:
             xe = np.asarray(hole(w), dtype=float)
         elif partition not in ("all", "none"):           # "measured", a share, or "hrodmarsson25"
-            share = photo.PHOTOELECTRON_PARTITION if partition == "measured" else partition
-            xe = photo.photoelectron_energy(w, ip_ev, share, reference_ev=reference_ev)[1]
+            pe_share = photo.PHOTOELECTRON_PARTITION if partition == "measured" else partition
+            xe = photo.photoelectron_energy(w, ip_ev, pe_share, reference_ev=reference_ev)[1]
         else:
             xe = x if partition == "all" else np.zeros_like(x)
         rr, oo = hist(xe, q)
@@ -1337,7 +1341,12 @@ def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: f
         passages += float(r.sum())
         k = np.floor(dep / de).astype(int)
         inside = k < n_bins
-        beyond += float(r[~inside].sum())
+        # a deposit in the top bin's cell [e_max, e_max + de) keeps its share on the top node, as on a longer grid
+        # (clean-up topic 7, review finding 4: until then all of it went beyond, +2-6 % of beyond at 1e7 K)
+        edge = k == n_bins
+        f_edge = dep[edge] / de - n_bins
+        P[0, n_bins] += float((r[edge] * (1.0 - f_edge)).sum())
+        beyond += float(r[~inside & ~edge].sum()) + float((r[edge] * f_edge).sum())
         frac = dep[inside] / de - k[inside]
         P[0] += np.bincount(k[inside], r[inside] * (1.0 - frac), n_bins + 1)
         P[0] += np.bincount(k[inside] + 1, r[inside] * frac, n_bins + 1)

@@ -49,8 +49,10 @@ HC_EV_NM = 1239.841984
 ZETA_REF = 1.0e-16
 #: x(H2) = n(H2) / n_H of Heays+17's dark cloud (x(H) = 1e-4), the default
 X_H2_REF = 0.5
-#: bump when this module's construction of the field changes (``signature`` also hashes the data it reads)
-FIELD_VERSION = 1
+#: bump when this module's construction of the field changes (``signature`` also hashes the data it reads); 2: J3's outer
+#: half-cells and ``fields.RadiationField.lines`` (+9.4 % of the photons on the population's E_PH; clean-up topic 7,
+#: review finding 2: the bump was missed then)
+FIELD_VERSION = 2
 
 
 @lru_cache(maxsize=None)
