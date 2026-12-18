@@ -234,12 +234,17 @@ class Params:
     # model is below BEB (near the threshold). Opt-in (the user's D6(b); K2)
     electron_ionisation: str = "model"
     # population with cosmic_rays or hot_gas: which deposits of a passage destroy the molecule (into "cr_beyond" /
-    # "hot_beyond", N_C carbon each, an upper bound). "fragmentation_chain" (the default since clean-up topic 7, H2, the
-    # user's D2b(iv)): a product with E* >= population.PASSAGE_FC_MIN_EV (30 eV) with probability min(1, C_FC(E*)),
-    # C_FC impact.FragmentationChain's expected carbon loss (population.passage_destruction); "chabot20" (opt-in, D2b(ii)):
-    # every product with E* >= impact.multifragmentation_energy(N_C, its charge); "grid_top" (until H2): only the
-    # products beyond the E* grid (320 eV) or CR_DZ_MAX charges, an underestimate above ~50 eV
-    passage_multifragmentation: str = "fragmentation_chain"
+    # "hot_beyond"). "grid_top" (the default, the routing before clean-up topic 7; the holding position D2b(i)): only the
+    # products beyond the E* grid (320 eV) or CR_DZ_MAX charges, N_C carbon each. It underestimates destruction above
+    # ~50 eV: a product inside the grid is one cascade with one loss (a 300 eV coronene loses one H2). The routing of
+    # large deposits is under study (UNRESOLVED U49, the user's decision of 2026-12-18: a literature study before a
+    # default). Opt-ins: "fragmentation_chain" (H2, D2b(iv)): a product with E* >= population.PASSAGE_FC_MIN_EV (30 eV)
+    # with probability min(1, C_FC(E*)) and min(N_C, C_FC) carbon, C_FC impact.FragmentationChain's expected carbon loss
+    # on population.passage_fc_channels, Micelotta+10b's comparison set (C2 at 4.6 eV), not topic 6's barriers
+    # (c2h2_peri 7.86 / 7.05 eV, the bare skeleton's Leger+89 channels; with those, C24++ gives 0.28x (CR) and 0.10x
+    # (hot electrons) Chabot's events, topic 7 A3(ii)-bis); "chabot20" (D2b(ii)): every product with
+    # E* >= impact.multifragmentation_energy(N_C, its charge), N_C carbon
+    passage_multifragmentation: str = "grid_top"
     # population only: C2H2 loss of PAHs with catacondensed end rings (a quartet of edge H), the loss of their first carbon:
     # RRKM (E0 [eV], dS(1000 K) [J/K/mol]) of Ling & Lifshitz 1998 Table 2 (anthracene+: 4.50 eV, +12.8 eu, a loose
     # transition state, path degeneracy 1 for its two end rings; phenanthrene+ 3.99 eV, +12.3 eu, x19-52 faster at a

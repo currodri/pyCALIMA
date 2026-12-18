@@ -410,12 +410,33 @@ def test_passage_routing_moves_products_to_beyond_and_conserves_the_passages():
     pc = P.passage_destruction(mol, 0, Params(passage_multifragmentation="chabot20"), np.arange(0.0, 320.0), 3)
     assert not pc[0][:2].any() and pc[0][2].any() and np.array_equal(pc[1], mol.nc * pc[0])
     e = np.arange(0.0, 320.0)
-    pf, cf = (x[0] for x in P.passage_destruction(mol, 0, Params(), e, 1))
+    fc = Params(passage_multifragmentation="fragmentation_chain")
+    pf, cf = (x[0] for x in P.passage_destruction(mol, 0, fc, e, 1))
     assert np.all((pf >= 0.0) & (pf <= 1.0)) and not pf[:30].any() and np.all(np.diff(pf[30:]) >= -1e-12)
-    c_fc = P.passage_fc_carbon(mol, 0, Params(), e[30:])
+    c_fc = P.passage_fc_carbon(mol, 0, fc, e[30:])
     assert np.array_equal(cf[30:], np.minimum(mol.nc, c_fc)) and np.array_equal(pf[30:], np.minimum(1.0, c_fc))
     with pytest.raises(ValueError, match="passage_multifragmentation"):
         P.cr_passages(mol, 0, Params(passage_multifragmentation="x"), "L")
+
+
+def test_default_routing_is_grid_top_and_the_routing_before_h2(monkeypatch):
+    """The user's decision of 2026-12-18 (holding position D2b(i), UNRESOLVED U49): the default routing is "grid_top",
+    bitwise the passages before H2 (no product inside the grid destroyed: ``passage_destruction`` returning None
+    everywhere) for C24H12 at z 0 and +2: ``cr_passages`` (L, H), ``hot_passages`` (1e5 K) and ``hot_ion_passages`` (H+,
+    3e4 K), the beyond carbon N_C per beyond passage."""
+    mol, p = _mol("C24H12 (18)"), Params(hot_gas=True)
+    assert Params().passage_multifragmentation == "grid_top"
+    calls = [lambda q, z: P.cr_passages(mol, z, q, "L"), lambda q, z: P.cr_passages(mol, z, q, "H"),
+             lambda q, z: P.hot_passages(mol, z, q, 1e5), lambda q, z: P.hot_ion_passages(mol, z, 3e4, "H+", q)]
+    now = [[f(p, z) for f in calls] for z in (0, 2)]
+    monkeypatch.setattr(P, "passage_destruction", lambda *a: None)
+    old = [[f(replace(p, passage_multifragmentation="fragmentation_chain"), z) for f in calls] for z in (0, 2)]
+    for rows_n, rows_o in zip(now, old):
+        for a, b in zip(rows_n, rows_o):
+            assert np.array_equal(a[0], b[0]) and a[1:4] == b[1:4]
+            assert a[3] == mol.nc * a[1]
+            if len(a) > 4:
+                assert a[4] == b[4]
 
 
 @pytest.mark.slow

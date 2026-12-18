@@ -1203,7 +1203,8 @@ def cr_passages(mol, z, params, protons="L", n_h2=None):
 
 #: the routings of ``Params.passage_multifragmentation`` (``passage_destruction``)
 PASSAGE_ROUTINGS = ("fragmentation_chain", "chabot20", "grid_top")
-#: the lowest E* [eV] a passage's product is destroyed at under "fragmentation_chain" (the user's D2b(iv))
+#: the lowest E* [eV] a passage's product is destroyed at under "fragmentation_chain" (opt-in, D2b(iv); the default
+#: "grid_top" routes nothing inside the grid, an underestimate above ~50 eV; the routing is under study, U49)
 PASSAGE_FC_MIN_EV = 30.0
 #: FragmentationChain's E* step [eV] for ``passage_destruction``
 PASSAGE_FC_DE_EV = 0.5
@@ -1211,8 +1212,10 @@ PASSAGE_FC_DE_EV = 0.5
 
 def passage_fc_channels(nh):
     """The loss channels of ``passage_destruction``'s FragmentationChain (those of ``check_cr_impact`` and of topic 7's
-    A3(ii), which decided D2b): H (4.41 eV, 12 J/K/mol, N_H paths), H2 (4.58 eV, 40 J/K/mol) and Micelotta+10b's C2
-    (4.6 eV, 41.84 J/K/mol)."""
+    A3(ii)): H (4.41 eV, 12 J/K/mol, N_H paths), H2 (4.58 eV, 40 J/K/mol) and Micelotta+10b's C2 (4.6 eV, 41.84
+    J/K/mol). Micelotta's comparison set, not topic 6's barriers (the population's own C2H2 and bare-skeleton channels,
+    which move C_FC = 1 from ~17 to ~49 eV on C24H12, A3(ii)-bis); which set, and whether this routing, is under study
+    (UNRESOLVED U49). "fragmentation_chain" is opt-in."""
     return (impact.Channel("H", 4.41, 12.0, float(nh), 3050.0, 0, 1), impact.Channel("H2", 4.58, 40.0, 2.0, 3050.0, 0, 2),
             impact.Channel("C2", 4.6, 41.84, 1.0, 1600.0, 2, 0))
 
@@ -1235,7 +1238,8 @@ def passage_fc_carbon(mol, z, params, e):
 def passage_destruction(mol, z, params, e, n_dz):
     """(P[dz, k], C[dz, k]) for a passage's product of charge z + dz with E* = e[k] (<= CR_E_MAX_EV): the probability
     that it is destroyed (``Params.passage_multifragmentation``; it then counts in "cr_beyond" / "hot_beyond") and the
-    carbon it loses per product, the unconditional mean; None for "grid_top". Clean-up topic 7, H2-H3: under
+    carbon it loses per product, the unconditional mean; None for "grid_top" (the default: no product inside the grid is
+    destroyed, an underestimate above ~50 eV; the routing is under study, UNRESOLVED U49). Clean-up topic 7, H2-H3: under
     "fragmentation_chain" P = min(1, C_FC) and C = min(N_C, C_FC(E*)) (D3's "else <C_FC>": A3(ii) measured
     <C_FC> >= N_C / 2 only beyond the grid, which keeps N_C, ``_passage_nodes``); under "chabot20" C = N_C P (the
     molecule multifragments)."""
@@ -4556,7 +4560,8 @@ class Population:
     def cr_beyond(self, env):
         """Cosmic-ray passages per molecule [s^-1] that destroy it (``cr_passages``): those that leave more than
         HEAT_NODES_EV's top or more than CR_DZ_MAX charges, and the products ``Params.passage_multifragmentation`` routes
-        there (FragmentationChain's min(1, C_FC(E*)) from 30 eV by default, clean-up topic 7, H2). Not followed (their
+        there under an opt-in routing (none under the default "grid_top", an underestimate above ~50 eV; under study,
+        U49; clean-up topic 7, H2). Not followed (their
         charge steps and heat are not in the chain)."""
         cr = self._cr_rates(env)
         if cr is None:
@@ -5835,7 +5840,10 @@ class Population:
         charges), N_C carbon each, an upper bound (clean-up topic 7, H3, the user's D3: FragmentationChain's C_FC is
         >= N_C / 2 over them, 106-138 C for C24-C96 at 320 eV-5 keV, A3(ii)), and the products inside it that
         ``Params.passage_multifragmentation`` destroys (H2), min(N_C, C_FC(E*)) carbon per product under
-        "fragmentation_chain" (N_C under "chabot20"; ``_beyond_carbon``). Known limits: FragmentationChain's carbon
+        "fragmentation_chain" (N_C under "chabot20"; ``_beyond_carbon``). The default "grid_top" routes none, so a
+        product inside the grid (E* <= 320 eV) is one cascade with one loss, an underestimate above ~50 eV; the routing
+        is under study (UNRESOLVED U49), and FragmentationChain's channels are Micelotta's comparison set, not topic 6's
+        barriers. Known limits: FragmentationChain's carbon
         channel is not depleted (C_FC passes N_C), it and Chabot's line differ by 1e2-1e6 for N_C >= 54 in hot gas, and
         on C216H36 74 % of the cosmic rays' beyond passages leave by charge (dz > 15), not by E*.
 
