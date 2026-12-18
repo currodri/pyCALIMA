@@ -360,3 +360,19 @@ def test_passage_routing_moves_products_to_beyond_and_conserves_the_passages():
     assert np.array_equal(cf[30:], np.minimum(mol.nc, c_fc)) and np.array_equal(pf[30:], np.minimum(1.0, c_fc))
     with pytest.raises(ValueError, match="passage_multifragmentation"):
         P.cr_passages(mol, 0, Params(passage_multifragmentation="x"), "L")
+
+
+@pytest.mark.slow
+def test_proton_fixed_point_converges_where_the_extrapolation_overshot():
+    """``_anderson``'s safeguard (ANDERSON_LN_MAX): C54H18 in the dark cell (G0 1e-3 Draine, zeta 1e-16) with a
+    negligible CR-UV part did not converge in 400 iterations (the mixed rows put the molecules on a top charge holding
+    ~1e-15); it converges, each row summing to 1 and within 1e-6 of the cell with the CR-UV part at 1e-29."""
+    from pycalima.pahchem import cr_uv
+
+    pop = _pop1(Params(), "C54H18 (37)")
+    sig = cr_uv.signature("heays17")
+    env = Environment("dark", 1e-3, 1.0, 1e-4, 10.0, None, zeta_cr=1e-16)
+    f = [pop.charge_matrix(replace(env, field_sum=((("draine",), 1.0), (("cr_uv", "heays17", 0.5, sig), w))))
+         for w in (1e-30, 1e-29)]
+    assert abs(f[0].sum() - 1.0) < 1e-12
+    np.testing.assert_allclose(f[0], f[1], rtol=0.0, atol=1e-6)

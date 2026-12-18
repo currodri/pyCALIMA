@@ -2546,6 +2546,11 @@ FLOW_MEMO = 2
 #: the charge fractions and the protons hot ions emit are iterated until no fraction moves by more than FISSION_TOL
 #: (absolute, relative to itself): the small fractions to 1e-12 of themselves
 FISSION_TOL, FISSION_ITER_MAX = (1e-18, 1e-12), 400
+#: ``_anderson`` rejects a mixed row that moves any state more than a factor e^ANDERSON_LN_MAX (10) from g's row and takes
+#: g's step instead (clean-up topic 7: once the leading states have converged the least squares is ill-conditioned, its
+#: weights sqrt(x) leave the states holding ~1e-15 unconstrained, and the extrapolation put a whole row on a top charge
+#: holding 1e-15; C54H18 in a dark cell at zeta 1e-16 without CR-UV never converged, while plain iteration does)
+ANDERSON_LN_MAX = np.log(10.0)
 
 
 @dataclass(frozen=True)
@@ -7204,7 +7209,8 @@ def _anderson(g, x0, tol, it_max, what, m=5):
     mixing of the last ``m`` iterates, molecule by molecule (the rows are coupled only within themselves), in ln x: the
     fractions span hundreds of decades, and there no mixed iterate turns negative or puts molecules in a state that holds
     none (x = 0). The least squares is weighted by the fractions, so the states that hold molecules lead it; each mixed row
-    is normalised to 1. Converged when g moves no entry by more than ``tol`` = (absolute, relative) of the entry; raises
+    is normalised to 1, and one that moves a state more than e^ANDERSON_LN_MAX from g's row is replaced by g's (the row's
+    history restarts). Converged when g moves no entry by more than ``tol`` = (absolute, relative) of the entry; raises
     past ``it_max`` iterations."""
     atol, rtol = tol
     x = x0
@@ -7232,6 +7238,10 @@ def _anderson(g, x0, tol, it_max, what, m=5):
             dF, dG = np.diff(F, axis=0).T, np.diff(G, axis=0).T
             gamma = np.linalg.lstsq(dF, F[-1], rcond=None)[0]
             ly = G[-1] - dG @ gamma
+            ly = ly - (ly.max() + np.log(np.exp(ly - ly.max()).sum()))         # normalised, as G[-1] is
+            if np.max(np.abs(ly - G[-1])) > ANDERSON_LN_MAX:
+                hist[r] = []                     # an ill-conditioned extrapolation: take g's step and start again
+                continue
             row = np.zeros_like(gx[r])
             row[on] = np.exp(ly - ly.max())
             new[r] = row / row.sum()
