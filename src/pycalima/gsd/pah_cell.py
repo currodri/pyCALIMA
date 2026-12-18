@@ -182,8 +182,8 @@ class PAHCellModel:
             Ki = anc.ion_rates(float(T))
             al = np.zeros(len(rg.RECOMB_IONS))
             al_h = float((Ki["H+"] * F_state[None]).sum()) if "H+" in Ki else 0.0
-            m_h = rg.RECOMB_IONS[0][2]
-            for r_idx, (rname, (_nm, _z, m_i)) in enumerate(zip(recomb_names, rg.RECOMB_IONS)):
+            m_h = rg.RECOMB_IONS[0][1]
+            for r_idx, (rname, (_nm, m_i, _ip)) in enumerate(zip(recomb_names, rg.RECOMB_IONS)):
                 if rname in Ki:
                     al[r_idx] = float((Ki[rname] * F_state[None]).sum())
                 elif al_h > 0.0:
