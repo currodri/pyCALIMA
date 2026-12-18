@@ -113,8 +113,8 @@ def test_hot_electron_rates_vanish_as_t_goes_to_zero():
     of those at 1e5 K (C24H12, z 0 and +1)."""
     mol, p = _mol("C24H12 (18)"), Params(hot_gas=True)
     for z in (0, 1):
-        k_hot, b_hot, h_hot = P.hot_passages(mol, z, p, 1e5)
-        k_cold, b_cold, h_cold = P.hot_passages(mol, z, p, 100.0)
+        k_hot, b_hot, h_hot, _ = P.hot_passages(mol, z, p, 1e5)
+        k_cold, b_cold, h_cold, _ = P.hot_passages(mol, z, p, 100.0)
         assert k_cold.sum() <= 1e-30 * k_hot.sum() and h_cold <= 1e-30 * h_hot
         assert b_cold <= 1e-30 * max(b_hot, 1e-300) or b_cold == 0.0
 
@@ -135,7 +135,11 @@ def test_hot_ion_knock_outs_and_beyond_vanish_as_t_goes_to_zero():
 @pytest.mark.slow
 def test_destruction_keys_frozen_with_cosmic_rays_and_hot_gas():
     """G-keys: with cosmic rays and hot gas on, ``destruction_rates`` keeps the frozen keys (``gsd.pah_kernels`` raises on
-    any other) and the bare skeleton's channels; the passages' leaves are non-negative and the books close."""
+    any other) and the bare skeleton's channels; the passages' leaves are non-negative and the books close.
+    ``gsd.pah_kernels.carbon_split`` books N_C per beyond passage, so it closes under "grid_top" only; under the default
+    routing the D3 book (H3) gives the routed products min(N_C, C_FC) carbon, so the joint carbon less the split's
+    erosion and explosions lies between 0 and N_C (cr_beyond + hot_beyond). The GSD kernels have no passages (zeta_cr
+    = 0, hot gas off; ``gsd.pah_kernels.KERNEL_PARAMS``)."""
     import v400_records
 
     from pycalima.gsd import pah_kernels
@@ -150,12 +154,21 @@ def test_destruction_keys_frozen_with_cosmic_rays_and_hot_gas():
     for k, v in d.items():
         assert np.all(np.asarray(v) >= 0.0), k
     assert d["cr_beyond"][0] > 0.0 and d["hot_beyond"][0] >= 0.0
-    jt = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)},
-                      params=replace(pop.p, hydrogen_chain="joint", superh_levels=0))
-    assert set(jt.destruction_rates(env)) == set(d)
-    for W, mol in zip(jt.joint_state_observables(env), jt.library):
-        assert set(W) - frozen - channels <= {"h2", "heating", "cooling", "absorbed", "Hp"}
-        pah_kernels.carbon_split(W, float(mol.nc), {name: n for name, n, *_ in P.bare_channels(mol, jt.p)})
+    for routing in ("fragmentation_chain", "grid_top"):
+        jt = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)},
+                          params=replace(pop.p, hydrogen_chain="joint", superh_levels=0, passage_multifragmentation=routing))
+        assert set(jt.destruction_rates(env)) == set(d)
+        for W, mol in zip(jt.joint_state_observables(env), jt.library):
+            assert set(W) - frozen - channels <= {"h2", "heating", "cooling", "absorbed", "Hp"}
+            ch = {name: n for name, n, *_ in P.bare_channels(mol, jt.p)}
+            if routing == "grid_top":
+                pah_kernels.carbon_split(W, float(mol.nc), ch)
+                continue
+            erode = sum(n * W[c] for c, n in ch.items()) + 2.0 * W["C2H2"] + W["knockout"] + W["Cp_atoms"]
+            c_b = W["carbon"] - erode - mol.nc * W["explosions"]
+            tol = 1e-12 * float(np.max(W["carbon"]))
+            assert np.all(c_b >= -tol) and np.all(c_b <= mol.nc * (W["cr_beyond"] + W["hot_beyond"]) + tol)
+            assert c_b.sum() < mol.nc * (W["cr_beyond"] + W["hot_beyond"]).sum()
 
 
 # -- C1, G-keys2 -----------------------------------------------------------------------------------------------------
@@ -212,7 +225,7 @@ def test_cr_grid_to_the_top_heat_node_changes_nothing(monkeypatch):
     for e_max in (320.0, 512.0):
         monkeypatch.setattr(P, "CR_E_MAX_EV", e_max)
         out[e_max] = P.cr_passages(mol, 0, p, "L")
-    (k3, b3, h3), (k5, b5, h5) = out[320.0], out[512.0]
+    (k3, b3, h3, _), (k5, b5, h5, _) = out[320.0], out[512.0]
     np.testing.assert_allclose(k3, k5, rtol=1e-12, atol=1e-12 * k5.max())
     assert b3 / b5 == pytest.approx(1.0, abs=1e-12) and h3 / h5 == pytest.approx(1.0, abs=1e-12)
 
@@ -316,25 +329,34 @@ def test_passage_routing_moves_products_to_beyond_and_conserves_the_passages():
     """H2 (the user's D2b): ``Params.passage_multifragmentation`` moves products inside the E* grid to "beyond" and loses
     none (k + beyond the same to 1e-12 under every routing). "fragmentation_chain" moves only products with E* >= 30 eV,
     with min(1, C_FC); "chabot20" none of a neutral C24H12's dz = 0, 1 products (Q / N_C below 3/60); both raise the
-    beyond rate over "grid_top" and lower the heat; the routing is in the passage keys; an unknown one raises."""
+    beyond rate over "grid_top" and lower the heat; the routing is in the passage keys; an unknown one raises. The
+    beyond carbon (D3 book): N_C per passage under "grid_top" and "chabot20", between the beyond passages past the
+    grid (N_C each) and N_C per passage under "fragmentation_chain"; its per-product carbon is min(N_C, C_FC)."""
     mol = _mol("C24H12 (18)")
     out = {}
     for r in P.PASSAGE_ROUTINGS:
         p = Params(passage_multifragmentation=r)
         out[r] = P.cr_passages(mol, 0, p, "L")
         assert len({P._cr_key(mol, 0, Params(passage_multifragmentation=q), "L") for q in (r, "grid_top")}) == (1 if r == "grid_top" else 2)
-    k0, b0, h0 = out["grid_top"]
+    k0, b0, h0, c0 = out["grid_top"]
+    assert abs(c0 / (mol.nc * b0) - 1.0) < 1e-12
     for r in ("fragmentation_chain", "chabot20"):
-        k, b, h = out[r]
+        k, b, h, c = out[r]
         assert abs((k.sum() + b) / (k0.sum() + b0) - 1.0) < 1e-12
         assert b > b0 and h < h0 and np.all(k <= k0 * (1 + 1e-12))
+    assert abs(out["chabot20"][3] / (mol.nc * out["chabot20"][1]) - 1.0) < 1e-12
+    cf, bf = out["fragmentation_chain"][3], out["fragmentation_chain"][1]
+    assert mol.nc * b0 < cf <= mol.nc * bf * (1 + 1e-12)
     kf = out["fragmentation_chain"][0]
     nxt = np.append(P.HEAT_NODES_EV[1:], np.inf)
     low = nxt < P.PASSAGE_FC_MIN_EV                    # nodes whose split cells end below 30 eV
     np.testing.assert_allclose(kf[:, low], k0[:, low], rtol=1e-12, atol=0.0)
     pc = P.passage_destruction(mol, 0, Params(passage_multifragmentation="chabot20"), np.arange(0.0, 320.0), 3)
-    assert not pc[:2].any() and pc[2].any()
-    pf = P.passage_destruction(mol, 0, Params(), np.arange(0.0, 320.0), 1)[0]
+    assert not pc[0][:2].any() and pc[0][2].any() and np.array_equal(pc[1], mol.nc * pc[0])
+    e = np.arange(0.0, 320.0)
+    pf, cf = (x[0] for x in P.passage_destruction(mol, 0, Params(), e, 1))
     assert np.all((pf >= 0.0) & (pf <= 1.0)) and not pf[:30].any() and np.all(np.diff(pf[30:]) >= -1e-12)
+    c_fc = P.passage_fc_carbon(mol, 0, Params(), e[30:])
+    assert np.array_equal(cf[30:], np.minimum(mol.nc, c_fc)) and np.array_equal(pf[30:], np.minimum(1.0, c_fc))
     with pytest.raises(ValueError, match="passage_multifragmentation"):
         P.cr_passages(mol, 0, Params(passage_multifragmentation="x"), "L")

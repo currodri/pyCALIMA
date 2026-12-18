@@ -1173,8 +1173,8 @@ CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 320.0
 #: hole, pahchem audit m7; 5, 2026-11-30: the portable keys of ``_feed``, the passages unchanged; 6, clean-up topic 7
 #: C1-C2: Params.photoelectron_partition and the module constants read, ``_collision_constants``, in the key; 7, G-1:
 #: a close ionisation keeps the distant hole; 8, M2: the nuclei at 0.51 of the protons' ionisation; 9, H2: the products
-#: destroyed by Params.passage_multifragmentation go to beyond)
-CR_VERSION = 9
+#: destroyed by Params.passage_multifragmentation go to beyond; 10, D3 fix: the beyond passages' carbon)
+CR_VERSION = 10
 
 
 def cr_passages(mol, z, params, protons="L", n_h2=None):
@@ -1196,7 +1196,7 @@ def cr_passages(mol, z, params, protons="L", n_h2=None):
                                  ladder=impact_ladder(mol, z, params, CR_DZ_MAX), uv_model=params.uv_cross_section,
                                  reference_ev=photoelectron_reference(mol, params),
                                  ion_share=None if share is None else (lambda p, t: share(t) if p.is_electron else None))
-    return _passage_nodes(ps, lambda e, n: passage_destruction(mol, z, params, e, n))
+    return _passage_nodes(ps, mol.nc, lambda e, n: passage_destruction(mol, z, params, e, n))
 
 
 #: the routings of ``Params.passage_multifragmentation`` (``passage_destruction``)
@@ -1231,9 +1231,12 @@ def passage_fc_carbon(mol, z, params, e):
 
 
 def passage_destruction(mol, z, params, e, n_dz):
-    """P[dz, k]: the probability that a passage's product of charge z + dz with E* = e[k] (<= CR_E_MAX_EV) is destroyed
-    (``Params.passage_multifragmentation``; it then counts in "cr_beyond" / "hot_beyond" with N_C carbon, an upper bound
-    by D3: C_FC >= N_C / 2 over the beyond passages, A3(ii)); None for "grid_top". Clean-up topic 7, H2-H3."""
+    """(P[dz, k], C[dz, k]) for a passage's product of charge z + dz with E* = e[k] (<= CR_E_MAX_EV): the probability
+    that it is destroyed (``Params.passage_multifragmentation``; it then counts in "cr_beyond" / "hot_beyond") and the
+    carbon it loses per product, the unconditional mean; None for "grid_top". Clean-up topic 7, H2-H3: under
+    "fragmentation_chain" P = min(1, C_FC) and C = min(N_C, C_FC(E*)) (D3's "else <C_FC>": A3(ii) measured
+    <C_FC> >= N_C / 2 only beyond the grid, which keeps N_C, ``_passage_nodes``); under "chabot20" C = N_C P (the
+    molecule multifragments)."""
     route = params.passage_multifragmentation
     if route not in PASSAGE_ROUTINGS:
         raise ValueError(f"passage_multifragmentation must be one of {PASSAGE_ROUTINGS}, not {route!r}")
@@ -1242,9 +1245,11 @@ def passage_destruction(mol, z, params, e, n_dz):
     e = np.asarray(e, dtype=float)
     if route == "chabot20":
         q = z + np.arange(n_dz)[:, None]
-        return (e[None, :] >= impact.multifragmentation_energy(mol.nc, q)).astype(float)
-    p = np.where(e >= PASSAGE_FC_MIN_EV, np.minimum(1.0, passage_fc_carbon(mol, z, params, e)), 0.0)
-    return np.broadcast_to(p, (n_dz, e.size))
+        p = (e[None, :] >= impact.multifragmentation_energy(mol.nc, q)).astype(float)
+        return p, mol.nc * p
+    c = np.where(e >= PASSAGE_FC_MIN_EV, passage_fc_carbon(mol, z, params, e), 0.0)
+    return (np.broadcast_to(np.minimum(1.0, c), (n_dz, e.size)),
+            np.broadcast_to(np.minimum(float(mol.nc), c), (n_dz, e.size)))
 
 
 def _routing_key(mol, z, params):
@@ -1259,28 +1264,29 @@ def _routing_key(mol, z, params):
     return (route,)
 
 
-def _passage_nodes(ps, destroyed=None):
-    """(k_node[dz, node], beyond, heat) of ``impact.passage_spectrum``'s {projectile: Passages}: the products' E* on
-    HEAT_NODES_EV (split keeping the mean), the passages beyond them, the heat deposited inside. ``destroyed``: a
-    callable (e, n_dz) -> P[dz, k] (``passage_destruction``) whose share of the products inside goes to beyond, its
-    heat with it."""
+def _passage_nodes(ps, nc, destroyed=None):
+    """(k_node[dz, node], beyond, heat, beyond_carbon) of ``impact.passage_spectrum``'s {projectile: Passages}: the
+    products' E* on HEAT_NODES_EV (split keeping the mean), the passages beyond them, the heat deposited inside, and
+    the carbon the beyond passages lose [C s^-1]. ``destroyed``: a callable (e, n_dz) -> (P, C) or None
+    (``passage_destruction``): P of the products inside goes to beyond, its heat with it, losing C carbon per product;
+    the passages beyond the grid (E* above its top, more than CR_DZ_MAX charges) lose N_C each, an upper bound (D3)."""
     ps = [v for v in ps.values() if v is not None]
     if not ps:
-        return np.zeros((CR_DZ_MAX + 1, HEAT_NODES_EV.size)), 0.0, 0.0
+        return np.zeros((CR_DZ_MAX + 1, HEAT_NODES_EV.size)), 0.0, 0.0, 0.0
     e = ps[0].e
     R = sum(v.P for v in ps) * ps[0].de                                  # [dz, k] passages [s^-1]
     inside = e <= HEAT_NODES_EV[-1]
-    gone = 0.0
+    gone = gone_c = 0.0
     if destroyed is not None:
-        P = destroyed(e[inside], R.shape[0])
-        if P is not None:
-            moved = R[:, inside] * P
-            gone = float(moved.sum())
+        PC = destroyed(e[inside], R.shape[0])
+        if PC is not None:
+            moved = R[:, inside] * PC[0]
+            gone, gone_c = float(moved.sum()), float((R[:, inside] * PC[1]).sum())
             R = R.copy()
             R[:, inside] -= moved
     k_node = R[:, inside] @ _node_split(e[inside])
-    beyond = float(sum(v.beyond for v in ps)) + float(R[:, ~inside].sum()) + gone
-    return k_node, beyond, float((R[:, inside] * e[inside]).sum())
+    out = float(sum(v.beyond for v in ps)) + float(R[:, ~inside].sum())
+    return k_node, out + gone, float((R[:, inside] * e[inside]).sum()), float(nc) * out + gone_c
 
 
 #: thermal electrons' kinetic energies [eV] from 1 eV (below which the model allows no collision: ESCAPE_T_GRID) to
@@ -1303,7 +1309,7 @@ def hot_passages(mol, z, params, temperature_k):
                                  ladder=impact_ladder(mol, z, params, CR_DZ_MAX), uv_model=params.uv_cross_section,
                                  reference_ev=photoelectron_reference(mol, params),
                                  ion_share=None if share is None else (lambda p, tt: share(tt)))
-    return _passage_nodes(ps, lambda e, n: passage_destruction(mol, z, params, e, n))
+    return _passage_nodes(ps, mol.nc, lambda e, n: passage_destruction(mol, z, params, e, n))
 
 
 def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
@@ -1317,14 +1323,15 @@ def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
     ps, ko = impact.thermal_ion_passages(mol.nc, el, temperature_k, 1.0, z, len(ion) - len(el), nh=mol.nh,
                                          de=CR_DE_EV, e_max=CR_E_MAX_EV, dz_max=CR_DZ_MAX,
                                          t0_ev=impact.KNOCKOUT_T0_MODELS[params.knockout_t0])
-    return (*_passage_nodes({ion: ps}, lambda e, n: passage_destruction(mol, z, params, e, n)), ko)
+    return (*_passage_nodes({ion: ps}, mol.nc, lambda e, n: passage_destruction(mol, z, params, e, n)), ko)
 
 
 #: bump when ``hot_passages``, ``hot_ion_passages`` or the collisions of ``impact`` they take change, so stored passages
 #: are rebuilt (2, 2026-11-30: the portable keys of ``_feed``; the passages are unchanged; 3, clean-up topic 7 C1-C2:
 #: Params.photoelectron_partition and the module constants read in the key, ``_collision_constants``, ``_ion_constants``;
-#: 4, G-1: a close ionisation keeps the distant hole; 5, I1: DS87 focusing; 6, H2: Params.passage_multifragmentation)
-HOT_VERSION = 6
+#: 4, G-1: a close ionisation keeps the distant hole; 5, I1: DS87 focusing; 6, H2: Params.passage_multifragmentation; 7, the
+#: beyond passages' carbon)
+HOT_VERSION = 7
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
@@ -4349,7 +4356,7 @@ class Population:
                     f = self._cr_file(key)
                     if f is not None and f.exists():
                         with np.load(f) as d:
-                            mol._cache[ck] = (d["k_node"], float(d["beyond"]), float(d["power"]))
+                            mol._cache[ck] = (d["k_node"], float(d["beyond"]), float(d["power"]), float(d["beyond_c"]))
                     else:
                         todo.append((mol, z, ck, f, shape))
         workers = default_workers(workers)
@@ -4360,7 +4367,7 @@ class Population:
             if f is not None:
                 f.parent.mkdir(parents=True, exist_ok=True)
                 tmp = f.with_suffix(f".{os.getpid()}.tmp.npz")
-                np.savez(tmp, k_node=r[0], beyond=r[1], power=r[2])
+                np.savez(tmp, k_node=r[0], beyond=r[1], power=r[2], beyond_c=r[3])
                 os.replace(tmp, f)
         if workers > 1 and len(todo) > 2:
             from concurrent.futures import ProcessPoolExecutor
@@ -4373,7 +4380,7 @@ class Population:
                 keep(t, cr_passages(t[0], t[1], self.p, t[4]))
 
     def _cr_stack(self, shape):
-        """{"k": [J, s, slot] (dz = 1 ... J), "k_node": {(s, slot): [dz, node]} (dz = 0 ... J), "beyond", "power": [s, slot]}:
+        """{"k": [J, s, slot] (dz = 1 ... J), "k_node": {(s, slot): [dz, node]} (dz = 0 ... J), "beyond", "beyond_c", "power": [s, slot]}:
         ``cr_passages`` of every state in the unscaled ``shape`` ("L" or "H"); None without ``Params.cosmic_rays``."""
         key = ("cr", shape)
         if key not in self._arrays:
@@ -4382,13 +4389,14 @@ class Population:
                 self.prepare_cr()
                 n, m = len(self.library), len(self.zs)
                 K = np.zeros((CR_DZ_MAX, n, m))
-                beyond, power, nodes = np.zeros((n, m)), np.zeros((n, m)), {}
+                beyond, power, beyond_c, nodes = np.zeros((n, m)), np.zeros((n, m)), np.zeros((n, m)), {}
                 for s, mol in enumerate(self.library):
                     for z in mol.charges:
-                        k_node, beyond[s, z - self.zmin], power[s, z - self.zmin] = mol._cache[("cr", z, shape, self.p)]
+                        (k_node, beyond[s, z - self.zmin], power[s, z - self.zmin],
+                         beyond_c[s, z - self.zmin]) = mol._cache[("cr", z, shape, self.p)]
                         nodes[(s, z - self.zmin)] = k_node
                         K[: k_node.shape[0] - 1, s, z - self.zmin] = k_node[1:].sum(axis=1)
-                out = {"k": K, "k_node": nodes, "beyond": beyond, "power": power}
+                out = {"k": K, "k_node": nodes, "beyond": beyond, "beyond_c": beyond_c, "power": power}
             self._arrays[key] = out
         return self._arrays[key]
 
@@ -4407,8 +4415,8 @@ class Population:
             a = dict(zip(CR_SHAPES, cosmic_rays.blend_weights(env.zeta_cr)))
             st = {sh: self._cr_stack(sh) for sh in CR_SHAPES}
             mix = lambda name: sum(a[sh] * st[sh][name] for sh in CR_SHAPES)          # noqa: E731
-            self._arrays[key] = {"k": mix("k"), "beyond": mix("beyond"), "power": mix("power"),
-                                 "k_node": {si: sum(a[sh] * st[sh]["k_node"][si] for sh in CR_SHAPES) for si in st["L"]["k_node"]}}
+            self._arrays[key] = {"k": mix("k"), "beyond": mix("beyond"), "beyond_c": mix("beyond_c"),
+                                 "power": mix("power"), "k_node": {si: sum(a[sh] * st[sh]["k_node"][si] for sh in CR_SHAPES) for si in st["L"]["k_node"]}}
         return self._arrays[key]
 
     def prepare_hot(self, temperature_k, workers=None, ions=()):
@@ -4427,7 +4435,7 @@ class Population:
                     path = None if self.cache_dir is None else self.cache_dir / "hot" / f"{hk}.npz"
                     if hk not in _HOT_MEMO and path is not None and path.exists():
                         with np.load(path) as d:
-                            r = (d["k_node"], float(d["beyond"]), float(d["power"]))
+                            r = (d["k_node"], float(d["beyond"]), float(d["power"]), float(d["beyond_c"]))
                             _HOT_MEMO[hk] = r if ion is None else (*r, {x[3:]: float(d[x]) for x in d.files if x[:3] == "ko_"})
                     if hk in _HOT_MEMO:
                         mol._cache[key(z, ion)] = _HOT_MEMO[hk]
@@ -4441,7 +4449,8 @@ class Population:
             if path is not None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = path.with_suffix(f".{os.getpid()}.tmp.npz")
-                np.savez(tmp, k_node=r[0], beyond=r[1], power=r[2], **({} if ion is None else {f"ko_{x}": v for x, v in r[3].items()}))
+                np.savez(tmp, k_node=r[0], beyond=r[1], power=r[2], beyond_c=r[3],
+                         **({} if ion is None else {f"ko_{x}": v for x, v in r[4].items()}))
                 os.replace(tmp, path)
         if workers > 1 and len(todo) > 2:
             from concurrent.futures import ProcessPoolExecutor
@@ -4470,21 +4479,21 @@ class Population:
             self.prepare_hot(t, ions=tuple(dict(ions)))
             n, m = len(self.library), len(self.zs)
             K = np.zeros((CR_DZ_MAX, n, m))
-            beyond, power, nodes = np.zeros((n, m)), np.zeros((n, m)), {}
+            beyond, power, beyond_c, nodes = np.zeros((n, m)), np.zeros((n, m)), np.zeros((n, m)), {}
             ko_c, ko_h = np.zeros((n, m)), np.zeros((n, m))
             for s, mol in enumerate(self.library):
                 for z in mol.charges:
-                    k_node, b, pw = (env.n_e * x for x in mol._cache[("hot", z, t, self.p)])
+                    k_node, b, pw, bc = (env.n_e * x for x in mol._cache[("hot", z, t, self.p)])
                     i = z - self.zmin
                     for name, dens in ions:
-                        kn, bi, pi, ko = mol._cache[("hot_ion", z, t, name)]
-                        k_node, b, pw = k_node + dens * kn, b + dens * bi, pw + dens * pi
+                        kn, bi, pi, ci, ko = mol._cache[("hot_ion", z, t, name)]
+                        k_node, b, pw, bc = k_node + dens * kn, b + dens * bi, pw + dens * pi, bc + dens * ci
                         ko_c[s, i] += dens * ko.get("C", 0.0)
                         ko_h[s, i] += (dens * ko.get("H", 0.0) / mol.nh) if mol.nh else 0.0
                     nodes[(s, i)] = k_node
-                    beyond[s, i], power[s, i] = b, pw
+                    beyond[s, i], power[s, i], beyond_c[s, i] = b, pw, bc
                     K[: k_node.shape[0] - 1, s, i] = k_node[1:].sum(axis=1)
-            self._arrays[key] = {"k": K, "k_node": nodes, "beyond": beyond, "power": power,
+            self._arrays[key] = {"k": K, "k_node": nodes, "beyond": beyond, "beyond_c": beyond_c, "power": power,
                                  "knockout_c": ko_c, "knockout_h": ko_h}
         return self._arrays[key]
 
@@ -4500,8 +4509,8 @@ class Population:
         if len(srcs) == 1:
             return srcs[0]
         a, b = srcs
-        return {"k": a["k"] + b["k"], "beyond": a["beyond"] + b["beyond"], "power": a["power"] + b["power"],
-                "k_node": {si: a["k_node"][si] + b["k_node"][si] for si in a["k_node"]}}
+        return {"k": a["k"] + b["k"], "beyond": a["beyond"] + b["beyond"], "beyond_c": a["beyond_c"] + b["beyond_c"],
+                "power": a["power"] + b["power"], "k_node": {si: a["k_node"][si] + b["k_node"][si] for si in a["k_node"]}}
 
     @_in_cell
     def hot_beyond(self, env):
@@ -4522,6 +4531,14 @@ class Population:
         if cr is None:
             return np.zeros(len(self.library))
         return (self.charge_matrix(env) * cr["beyond"]).sum(axis=1)
+
+    @_in_cell
+    def _beyond_carbon(self, env):
+        """Carbon per molecule [C s^-1] that the passages in ``cr_beyond`` + ``hot_beyond`` remove: N_C for those beyond
+        the grid (an upper bound, D3), min(N_C, C_FC(E*)) for the products ``Params.passage_multifragmentation`` routes
+        there from inside it (clean-up topic 7, the D3 book)."""
+        f = self.charge_matrix(env)
+        return sum((f * r["beyond_c"]).sum(axis=1) for r in (self._cr_rates(env), self._hot_rates(env)) if r is not None)
 
     # -- deposits the bases do not hold (captures, photoionisation products, the C 1s Auger excitation) ----------------
     def _response_file(self, key):
@@ -5769,8 +5786,8 @@ class Population:
         "explosions"   ``chain_overflow`` past a thermodynamic or fracture top                            N_C
         "Cp"           ``chain_overflow`` past an emission-limited top (``_routed``): the bare            (in Cp_atoms)
                        skeleton's C+ emissions
-        "cr_beyond"    ``cr_beyond``                                                                      N_C
-        "hot_beyond"   ``hot_beyond``                                                                     N_C
+        "cr_beyond"    ``cr_beyond``                                                                      see below
+        "hot_beyond"   ``hot_beyond``                                                                     see below
         "knockout"     thermal ions' C knock-outs (``_hot_rates``)                                        1
         "Cp_atoms"     the C+ ions "Cp" emits, one per charge past the top [C s^-1]; not an event         1 per ion
         "events"       the sum of the event keys above (not "Cp_atoms"): the rate of leaving the library
@@ -5783,9 +5800,11 @@ class Population:
         and 2/3 for MJT10b; MJT10b's tau_0 = N_C / (dN_C/dt) at the start, while a loss rate proportional to the carbon
         left takes ln 3 tau_0 to lose 2/3 of it.
 
-        "cr_beyond" and "hot_beyond" hold the passages ``Params.passage_multifragmentation`` destroys (H2) and carry N_C
-        carbon each, an upper bound (clean-up topic 7, H3, the user's D3: FragmentationChain's C_FC is >= N_C / 2 over
-        the beyond passages, 106-138 C for C24-C96 at 320 eV-5 keV, A3(ii)). Known limits: FragmentationChain's carbon
+        "cr_beyond" and "hot_beyond" hold the passages beyond the grid (E* past HEAT_NODES_EV's top, more than CR_DZ_MAX
+        charges), N_C carbon each, an upper bound (clean-up topic 7, H3, the user's D3: FragmentationChain's C_FC is
+        >= N_C / 2 over them, 106-138 C for C24-C96 at 320 eV-5 keV, A3(ii)), and the products inside it that
+        ``Params.passage_multifragmentation`` destroys (H2), min(N_C, C_FC(E*)) carbon per product under
+        "fragmentation_chain" (N_C under "chabot20"; ``_beyond_carbon``). Known limits: FragmentationChain's carbon
         channel is not depleted (C_FC passes N_C), it and Chabot's line differ by 1e2-1e6 for N_C >= 54 in hot gas, and
         on C216H36 74 % of the cosmic rays' beyond passages leave by charge (dz > 15), not by E*.
 
@@ -5798,7 +5817,8 @@ class Population:
             return self._joint_sums(W, env, [k for k in W[0] if k not in ("Hp", "h2")])
         out = self._destruction_parts(env)
         channels = [c for c in out if c not in DESTRUCTION_LEAVES + ("Cp_atoms",)]
-        out["events"], out["carbon"] = self._destruction_books(out, channels, self._nc_lost(channels), self.nc)
+        out["events"], out["carbon"] = self._destruction_books(out, channels, self._nc_lost(channels), self.nc,
+                                                               self._beyond_carbon(env))
         return out
 
     @_in_cell
@@ -5841,13 +5861,14 @@ class Population:
         return out
 
     @staticmethod
-    def _destruction_books(parts, channels, nc_lost, nc):
+    def _destruction_books(parts, channels, nc_lost, nc, beyond_carbon):
         """("events", "carbon") of ``destruction_rates`` from its ``parts`` (per molecule, or per joint state):
-        ``channels`` the bare skeleton's channel names, ``nc_lost`` {name: C atoms per event} and ``nc`` N_C (arrays over
-        the library, or one molecule's numbers). The carbon per event of the table in ``destruction_rates``."""
+        ``channels`` the bare skeleton's channel names, ``nc_lost`` {name: C atoms per event}, ``nc`` N_C (arrays over
+        the library, or one molecule's numbers) and ``beyond_carbon`` the carbon of "cr_beyond" + "hot_beyond"
+        [C s^-1] (``_beyond_carbon``). The carbon per event of the table in ``destruction_rates``."""
         events = sum((parts[c] for c in list(channels) + list(DESTRUCTION_LEAVES)), 0.0)
         carbon = sum((nc_lost.get(c, 0) * parts[c] for c in channels), 0.0) + 2.0 * parts["C2H2"] + parts["knockout"] \
-            + nc * (parts["explosions"] + parts["cr_beyond"] + parts["hot_beyond"]) + parts["Cp_atoms"]
+            + nc * parts["explosions"] + beyond_carbon + parts["Cp_atoms"]
         return events, carbon
 
     @_in_cell
@@ -6943,7 +6964,7 @@ class Population:
         sc = self._interp_g0(self._superh_stack(shape)[1], env.g0, shape) if K else None
         deep_m = [np.array(deep_c2h2_members(m, max(m.charges), self.p), dtype=int) for m in self.library]
         deep = self._deep_c2h2(env) if self.dehydrogenated_emission and any(m.size for m in deep_m) else None
-        out = []
+        out, beyond_c = [], []         # beyond_c: the beyond passages' carbon (the D3 book), outside the frozen keys
         for s, ((lo, net, dropped, deposits, cplus), mol) in enumerate(zip(self._joint_build(env), self.library)):
             nz, nn = net.shape
             nh0, sl = mol.nh, slice(lo, lo + nz)
@@ -6986,6 +7007,7 @@ class Population:
             W["Cp_atoms"] = zero if cplus is None else cplus
             W["cr_beyond"] = per_slot(cr["beyond"]) if cr is not None else zero
             W["hot_beyond"] = per_slot(hot["beyond"]) if hot is not None else zero
+            beyond_c.append(sum((per_slot(r["beyond_c"]) for r in (cr, hot) if r is not None), zero))
             W["knockout"] = per_slot(hot["knockout_c"]) if hot is not None else zero
             W["h2"] = sum((p.h2_released * p.rate for p in net.processes if p.h2_released), zero)
             if bare:                       # at N_H = 0: the tables, and the deposits landing on the bare skeleton
@@ -7017,7 +7039,7 @@ class Population:
                 zero = np.zeros_like(W["C2H2"])
                 for c in channels:
                     W.setdefault(c, zero.copy())
-                W["events"], W["carbon"] = self._destruction_books(W, channels, nc_lost, self.nc[s])
+                W["events"], W["carbon"] = self._destruction_books(W, channels, nc_lost, self.nc[s], beyond_c[s])
         if len(self._joint_wts) >= FLOW_MEMO:
             del self._joint_wts[next(iter(self._joint_wts))]
         self._joint_wts[key] = out
