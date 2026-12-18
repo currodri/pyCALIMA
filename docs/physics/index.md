@@ -77,6 +77,7 @@ them; {doc}`/cli/calima-export` lists every export stage and what it writes.
 ```{toctree}
 :maxdepth: 2
 
+gsd/index
 dust-growth-destruction
 grain-collisions
 charging-heating
