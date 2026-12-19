@@ -136,8 +136,8 @@ def test_hot_ion_knock_outs_and_beyond_vanish_as_t_goes_to_zero():
 def test_destruction_keys_frozen_with_cosmic_rays_and_hot_gas():
     """G-keys: with cosmic rays and hot gas on, ``destruction_rates`` keeps the frozen keys (``gsd.pah_kernels`` raises on
     any other) and the bare skeleton's channels; the passages' leaves are non-negative and the books close.
-    ``gsd.pah_kernels.carbon_split`` books N_C per beyond passage, so it closes under "grid_top" only; under the default
-    routing the D3 book (H3) gives the routed products min(N_C, C_FC) carbon, so the joint carbon less the split's
+    ``gsd.pah_kernels.carbon_split`` books N_C per beyond passage, so it closes under "grid_top" (the default) only;
+    under the opt-in "fragmentation_chain" the D3 book (H3) gives the routed products min(N_C, C_FC) carbon, so the joint carbon less the split's
     erosion and explosions lies between 0 and N_C (cr_beyond + hot_beyond). The GSD kernels have no passages (zeta_cr
     = 0, hot gas off; ``gsd.pah_kernels.KERNEL_PARAMS``)."""
     import v400_records
