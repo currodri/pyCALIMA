@@ -9,8 +9,8 @@ total rate, which counts the photons of the secondaries twice: 1.67x too many in
 user's choice of 2026-11-05: primary here; RTZ to be fixed in RAMSES). Padovani+24 (App. A) state the opposite of
 Heays' caption: Gredel+89's excitation weights, on which P(lambda) rests, are per *total* ionisation (primaries and
 their secondaries). Per total, every CR-UV rate here is low by zeta_tot / zeta_prim, 1.75-1.94 in CRISpy at
-1e20-1e22 cm^-2. The primary convention holds until Gredel+89 decides it (U46; the user's D5b; clean-up topic 7, J2:
-FIELD_VERSION moves only if it changes). The photons are absorbed close to
+1e20-1e22 cm^-2. The primary convention holds until Gredel+89 decides it (open, not yet in UNRESOLVED; the user's
+D5b; clean-up topic 7, J2: FIELD_VERSION moves only if it changes). The photons are absorbed close to
 where they are made, mostly by dust, so a molecule sees the 4 pi photon flux F = R / sigma_abs, sigma_abs being the
 absorption cross section per H nucleus (their eqs. 17-18 with the dust alone).
 

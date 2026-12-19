@@ -49,7 +49,7 @@ YR = 3.15576e7
 def _job(job):
     """Per unit zeta_H of the shape (model, N(H2)): its passages over its own zeta_H = zeta(H2) / H2_PER_H."""
     mol, z, (model, n_h2) = job
-    k_node, beyond, power, _ = P.cr_passages(mol, z, Params(), model, n_h2)
+    k_node, beyond, power = P.cr_passages(mol, z, Params(), model, n_h2)[:3]
     per = CR.H2_PER_H / CR.shape_zeta(model, n_h2)
     k_node, beyond, power = k_node * per, beyond * per, power * per
     ion = k_node[1:].sum()

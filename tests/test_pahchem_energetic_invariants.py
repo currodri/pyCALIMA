@@ -7,6 +7,7 @@ Ported from the topic's code-scan checks (results/pahchem/cleanup_2026-12/07-ene
 c10).
 """
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -112,8 +113,8 @@ def test_hot_electron_rates_vanish_as_t_goes_to_zero():
     of those at 1e5 K (C24H12, z 0 and +1)."""
     mol, p = _mol("C24H12 (18)"), Params(hot_gas=True)
     for z in (0, 1):
-        k_hot, b_hot, h_hot, _ = P.hot_passages(mol, z, p, 1e5)
-        k_cold, b_cold, h_cold, _ = P.hot_passages(mol, z, p, 100.0)
+        k_hot, b_hot, h_hot = P.hot_passages(mol, z, p, 1e5)[:3]
+        k_cold, b_cold, h_cold = P.hot_passages(mol, z, p, 100.0)[:3]
         assert k_cold.sum() <= 1e-30 * k_hot.sum() and h_cold <= 1e-30 * h_hot
         assert b_cold <= 1e-30 * max(b_hot, 1e-300) or b_cold == 0.0
 
@@ -224,12 +225,12 @@ def test_cr_grid_to_the_top_heat_node_changes_nothing(monkeypatch):
     for e_max in (320.0, 512.0):
         monkeypatch.setattr(P, "CR_E_MAX_EV", e_max)
         out[e_max] = P.cr_passages(mol, 0, p, "L")
-    (k3, b3, h3, _), (k5, b5, h5, _) = out[320.0], out[512.0]
+    (k3, b3, h3), (k5, b5, h5) = out[320.0][:3], out[512.0][:3]
     np.testing.assert_allclose(k3, k5, rtol=1e-12, atol=1e-12 * k5.max())
     assert b3 / b5 == pytest.approx(1.0, abs=1e-12) and h3 / h5 == pytest.approx(1.0, abs=1e-12)
     for el in ("He", "Fe"):            # the thermal ions at 1e7 K, whose deposits reach the top cell (review finding 4)
-        (k3, b3, h3, _), (k5, b5, h5, _) = (
-            P._passage_nodes({el: im.thermal_ion_passages(54, el, 1e7, nh=18, e_max=e, de=1.0, dz_max=15)[0]}, 54)
+        (k3, b3, h3), (k5, b5, h5) = (
+            P._passage_nodes({el: im.thermal_ion_passages(54, el, 1e7, nh=18, e_max=e, de=1.0, dz_max=15)[0]}, 54)[:3]
             for e in (320.0, 512.0))
         np.testing.assert_allclose(k3, k5, rtol=1e-12, atol=1e-12 * k5.max())
         assert b5 > 0.0 and abs(b3 / b5 - 1.0) < 1e-12 and abs(h3 / h5 - 1.0) < 1e-12
@@ -394,10 +395,10 @@ def test_passage_routing_moves_products_to_beyond_and_conserves_the_passages():
         p = Params(passage_multifragmentation=r)
         out[r] = P.cr_passages(mol, 0, p, "L")
         assert len({P._cr_key(mol, 0, Params(passage_multifragmentation=q), "L") for q in (r, "grid_top")}) == (1 if r == "grid_top" else 2)
-    k0, b0, h0, c0 = out["grid_top"]
+    k0, b0, h0, c0 = out["grid_top"][:4]
     assert abs(c0 / (mol.nc * b0) - 1.0) < 1e-12
     for r in ("fragmentation_chain", "chabot20"):
-        k, b, h, c = out[r]
+        k, b, h, c = out[r][:4]
         assert abs((k.sum() + b) / (k0.sum() + b0) - 1.0) < 1e-12
         assert b > b0 and h < h0 and np.all(k <= k0 * (1 + 1e-12))
     assert abs(out["chabot20"][3] / (mol.nc * out["chabot20"][1]) - 1.0) < 1e-12
@@ -419,37 +420,128 @@ def test_passage_routing_moves_products_to_beyond_and_conserves_the_passages():
         P.cr_passages(mol, 0, Params(passage_multifragmentation="x"), "L")
 
 
-def test_default_routing_is_grid_top_and_the_routing_before_h2(monkeypatch):
+def test_default_routing_is_grid_top_and_the_passages_of_d74443d():
     """The user's decision of 2026-12-18 (holding position D2b(i), UNRESOLVED U49): the default routing is "grid_top",
-    bitwise the passages before H2 (no product inside the grid destroyed: ``passage_destruction`` returning None
-    everywhere) for C24H12 at z 0 and +2: ``cr_passages`` (L, H), ``hot_passages`` (1e5 K) and ``hot_ion_passages`` (H+,
-    3e4 K), the beyond carbon N_C per beyond passage."""
+    bitwise the passages of d74443d, before H2 (review 7-H, finding 5: stored there by its tree, so the test can fail),
+    for C24H12 at z 0 and +2: ``cr_passages`` (L, H), ``hot_passages`` (1e5 K) and ``hot_ion_passages`` (H+, 3e4 K):
+    k_node, beyond and heat; the beyond carbon N_C per beyond passage, and no gas-side book (nothing routed, no
+    charge-beyond product: C24H12 is not emission-limited)."""
     mol, p = _mol("C24H12 (18)"), Params(hot_gas=True)
     assert Params().passage_multifragmentation == "grid_top"
-    calls = [lambda q, z: P.cr_passages(mol, z, q, "L"), lambda q, z: P.cr_passages(mol, z, q, "H"),
-             lambda q, z: P.hot_passages(mol, z, q, 1e5), lambda q, z: P.hot_ion_passages(mol, z, 3e4, "H+", q)]
-    now = [[f(p, z) for f in calls] for z in (0, 2)]
-    monkeypatch.setattr(P, "passage_destruction", lambda *a: None)
-    old = [[f(replace(p, passage_multifragmentation="fragmentation_chain"), z) for f in calls] for z in (0, 2)]
-    for rows_n, rows_o in zip(now, old):
-        for a, b in zip(rows_n, rows_o):
-            assert np.array_equal(a[0], b[0]) and a[1:4] == b[1:4]
-            assert a[3] == mol.nc * a[1]
-            if len(a) > 4:
-                assert a[4] == b[4]
+    ref = np.load(Path(__file__).parent / "data" / "pahchem_passages_d74443d.npz")
+    calls = {"crL": lambda z: P.cr_passages(mol, z, p, "L"), "crH": lambda z: P.cr_passages(mol, z, p, "H"),
+             "e1e5": lambda z: P.hot_passages(mol, z, p, 1e5), "Hp3e4": lambda z: P.hot_ion_passages(mol, z, 3e4, "H+", p)}
+    for z in (0, 2):
+        for k, f in calls.items():
+            a = f(z)
+            for i, nm in enumerate(("k_node", "beyond", "heat")):
+                assert np.array_equal(np.asarray(a[i], dtype=float), ref[f"{z}/{k}/{nm}"]), (z, k, nm)
+            assert a[3] == mol.nc * a[1] and a[4] == 0.0 and a[5] == 0.0 and not a[6].any()
 
 
 @pytest.mark.slow
-def test_proton_fixed_point_converges_where_the_extrapolation_overshot():
+def test_proton_fixed_point_converges_where_the_extrapolation_overshot(monkeypatch):
     """``_anderson``'s safeguard (ANDERSON_LN_MAX): C54H18 in the dark cell (G0 1e-3 Draine, zeta 1e-16) with a
-    negligible CR-UV part did not converge in 400 iterations (the mixed rows put the molecules on a top charge holding
-    ~1e-15); it converges, each row summing to 1 and within 1e-6 of the cell with the CR-UV part at 1e-29."""
+    negligible CR-UV part, under "fragmentation_chain" (pinned: under the default "grid_top" the guard does not fire
+    here, review 7-H finding 2). The mixed rows put the molecules on a top charge holding ~1e-15 (226 iterations, and
+    none converged in 400 in the cell the fix was made on); the guard rejects them (3 times) and the fixed point takes
+    37. It converges, each row summing to 1 and within 1e-6 of the cell with the CR-UV part at 1e-29."""
     from pycalima.pahchem import cr_uv
 
-    pop = _pop1(Params(), "C54H18 (37)")
+    calls, rejects, run = [0], [0], P._anderson
+
+    def counted(g, *a, **k):
+        def g_(x):
+            calls[0] += 1
+            return g(x)
+        return run(g_, *a, **k)
+
+    monkeypatch.setattr(P, "_anderson", counted)
+    monkeypatch.setattr(P, "_anderson_rejected", lambda what, r: rejects.__setitem__(0, rejects[0] + 1))
+    pop = _pop1(Params(passage_multifragmentation="fragmentation_chain"), "C54H18 (37)")
     sig = cr_uv.signature("heays17")
     env = Environment("dark", 1e-3, 1.0, 1e-4, 10.0, None, zeta_cr=1e-16)
-    f = [pop.charge_matrix(replace(env, field_sum=((("draine",), 1.0), (("cr_uv", "heays17", 0.5, sig), w))))
-         for w in (1e-30, 1e-29)]
+    f = []
+    for w in (1e-30, 1e-29):
+        f.append(pop.charge_matrix(replace(env, field_sum=((("draine",), 1.0), (("cr_uv", "heays17", 0.5, sig), w)))))
+        if w == 1e-30:
+            assert rejects[0] >= 1 and calls[0] < 100, (rejects[0], calls[0])
     assert abs(f[0].sum() - 1.0) < 1e-12
     np.testing.assert_allclose(f[0], f[1], rtol=0.0, atol=1e-6)
+
+
+# -- review 7-H: the gas's books of the beyond passages, D3's Cp_atoms clause ------------------------------------------
+def test_gas_books_of_the_passages_do_not_depend_on_the_routing():
+    """Review 7-H, finding 1: a routing moves products to beyond (the molecule's fate), not what the gas spends. Per state
+    (C24H12 z 0 and +2; cosmic rays L and thermal electrons at 1e5 K), the passages with known E* and dz, followed or
+    not, are the same under every routing: by dz, k_node[dz].sum() + gas_k[dz], and their E*, heat + gas_heat, to 1e-12
+    (relative); "grid_top" books nothing on the gas's side."""
+    mol = _mol("C24H12 (18)")
+    for z in (0, 2):
+        for call in (lambda q: P.cr_passages(mol, z, q, "L"), lambda q: P.hot_passages(mol, z, q, 1e5)):
+            out = {r: call(Params(hot_gas=True, passage_multifragmentation=r)) for r in P.PASSAGE_ROUTINGS}
+            g = out["grid_top"]
+            assert g.gas_heat == 0.0 and not g.gas_k.any()
+            by_dz = g.k_node.sum(axis=1)
+            for r in ("fragmentation_chain", "chabot20"):
+                a = out[r]
+                assert a.gas_heat > 0.0 and a.gas_k.any() and a.beyond > g.beyond
+                np.testing.assert_allclose(a.k_node.sum(axis=1) + a.gas_k[:by_dz.size], by_dz, rtol=1e-12, atol=0.0)
+                assert not a.gas_k[by_dz.size:].any()
+                assert abs((a.heat + a.gas_heat) / g.heat - 1.0) < 1e-12
+
+
+def test_gas_rates_take_the_routed_passages():
+    """Review 7-H, finding 1, in ``gas_rates``: at the same charge fractions (C24H12 at 1e5 K with cosmic rays, f pinned
+    to grid_top's), "lambda_coll" and "electron_source" + "electron_overflow" are the same under every routing to 1e-12
+    (relative), and "electron_source" alone to 1e-12 of the electrons the passages free (C24H12 is not
+    emission-limited: no step lands past the top in the chain and outside it differently)."""
+    import v400_records
+
+    by = {m.name: m for m in P.library_v400(v400_records.records())}
+    env = Environment("hot", 1.0, 1.0, 1.0, 1e5, 40000, zeta_cr=1e-16)
+    out, f0 = {}, None
+    for r in P.PASSAGE_ROUTINGS:
+        pop = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)},
+                           params=Params(hot_gas=True, passage_multifragmentation=r))
+        if f0 is None:
+            f0, fd0, p0 = pop.charge_matrix(env), pop._charge_deh(env), pop.intact_fractions(env)
+        pop.charge_matrix, pop._charge_deh, pop.intact_fractions = (lambda e: f0), (lambda e: fd0), (lambda e: p0)
+        out[r] = pop.gas_rates(env, [1e-7])
+        ps = pop._passages(env)
+        out[r]["freed"] = 1e-7 * float((f0 * (np.arange(1, ps["k"].shape[0] + 1)[:, None, None] * ps["k"]).sum(axis=0)).sum())
+    g = out["grid_top"]
+    assert g["lambda_coll"] > 0.0 and g["freed"] > 0.0
+    for r in ("fragmentation_chain", "chabot20"):
+        a = out[r]
+        assert abs(a["lambda_coll"] / g["lambda_coll"] - 1.0) < 1e-12
+        tot = lambda d: d["electron_source"] + d["electron_overflow"]                     # noqa: E731
+        assert abs(tot(a) - tot(g)) <= 1e-12 * g["freed"]
+        assert abs(a["electron_source"] - g["electron_source"]) <= 1e-12 * g["freed"]
+        assert a["freed"] < g["freed"]                                     # the routed ones left the chain's steps
+
+
+def test_charge_beyond_passages_of_an_emission_limited_top_book_their_c_plus():
+    """Review 7-H, finding 3 (D3's Cp_atoms clause) on a synthetic passage spectrum with products past CR_DZ_MAX:
+    without ``top_dz`` (a molecule whose step past the top explodes) the charge-beyond products inside the E* grid lose
+    N_C each; with it (an emission-limited top) they book ``past`` = sum n max(dz - top_dz, 0) charges past the top
+    instead and no carbon. The rest (k_node, beyond, heat, the gas's books) is the same; the products past the E* grid
+    keep N_C, and the gas books every charge-beyond product inside it."""
+    from types import SimpleNamespace
+
+    rng = np.random.default_rng(7)
+    e = np.arange(0.0, 400.0)                                       # past HEAT_NODES_EV's top (320 eV)
+    d = P.CR_DZ_MAX + 6
+    R = rng.random((d + 1, e.size)) * 1e-20
+    ps = {"e": SimpleNamespace(e=e, de=1.0, P=R, beyond=3e-19)}
+    nc, top_dz = 100, P.CR_DZ_MAX + 2
+    a, b = P._passage_nodes(ps, nc), P._passage_nodes(ps, nc, top_dz=top_dz)
+    inside = e <= P.HEAT_NODES_EV[-1]
+    n = R[P.CR_DZ_MAX + 1:, inside].sum(axis=1)
+    dz = np.arange(P.CR_DZ_MAX + 1, d + 1)
+    assert np.array_equal(a.k_node, b.k_node) and a.beyond == b.beyond and a.heat == b.heat
+    assert a.gas_heat == b.gas_heat and np.array_equal(a.gas_k, b.gas_k)
+    np.testing.assert_allclose(a.gas_k[P.CR_DZ_MAX + 1:], n, rtol=1e-12, atol=0.0)
+    assert a.past == 0.0 and abs(a.beyond_c / (nc * a.beyond) - 1.0) < 1e-12
+    assert abs(b.past / float(n @ np.maximum(dz - top_dz, 0)) - 1.0) < 1e-12
+    assert abs((a.beyond_c - b.beyond_c) / (nc * n.sum()) - 1.0) < 1e-12

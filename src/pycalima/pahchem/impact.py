@@ -470,8 +470,8 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
     - **Close collisions** whose recoil Q exceeds IP ionise. On an oscillator W >= IP below the K onset the ion keeps the
       hole a distant collision (a photon) at that W leaves, from the same partition or ``hole`` (clean-up topic 7, G-1,
       the user's decision D1(b); before, the ion kept all of W - IP, ~2x the photon's E* above 20-40 eV); no measurement
-      of the hole after a binary collision on a PAH exists (U48). On an oscillator W < IP only the share
-      n(IP) / n(W) ionises (``close_ionising``), with E* = 0; the rest excite the molecule by their mean Q (dz = 0,
+      of the hole after a binary collision on a PAH exists (open, not yet in UNRESOLVED). On an oscillator W < IP only
+      the share n(IP) / n(W) ionises (``close_ionising``), with E* = 0; the rest excite the molecule by their mean Q (dz = 0,
       without Kim's ionisation scaling). Every close collision ionised until 2026-11-05 (pahchem audit C1). Inner shells
       (W above the K onset) keep their own outcome, below.
     - ``coll.ion_share`` f (``Params.electron_ionisation = "beb_hf"``): f of the valence ionisations above stay, the

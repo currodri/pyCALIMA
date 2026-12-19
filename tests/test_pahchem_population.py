@@ -644,7 +644,7 @@ def test_hot_gas_electrons_ionise_and_strip_only_where_the_gas_is_hot():
     zs = np.array(on.zs, dtype=float)
     assert on.charge_matrix(hot(1e6))[0] @ zs > off.charge_matrix(hot(1e6))[0] @ zs + 0.5
     assert on.destruction_rates(hot(1e6))["events"][0] > off.destruction_rates(hot(1e6))["events"][0]
-    k_node, beyond, power, _ = population.hot_passages(on.library[0], 0, on.p, 100.0)
+    k_node, beyond, power = population.hot_passages(on.library[0], 0, on.p, 100.0)[:3]
     assert k_node[1:].sum() < 1e-30 and power < 1e-28
     d, bare = on.destruction_rates(hot(1e6)), on.destruction_rates(hot(1e6, ()))
     assert d["knockout"][0] > 0.0 and bare["knockout"][0] == 0.0 and off.destruction_rates(hot(1e6))["knockout"][0] == 0.0
@@ -653,7 +653,8 @@ def test_hot_gas_electrons_ionise_and_strip_only_where_the_gas_is_hot():
     assert with_ions["knockout_h"].max() > 0.0 and not without["knockout_h"].any()
     dlh = on._deposit_losses(hot(1e6))[0]
     assert np.all(dlh >= on._deposit_losses(hot(1e6, ()), f=on.charge_matrix(hot(1e6)))[0] - 1e-30)
-    kn, b, pw, _, ko = population.hot_ion_passages(on.library[0], 0, 1e6, "He+")
+    *hi, ko = population.hot_ion_passages(on.library[0], 0, 1e6, "He+")
+    kn, b, pw = hi[:3]
     assert kn[1:].sum() == 0.0 and pw > 0.0 and set(ko) == {"C", "H"}
     # the collisional cooling (pahchem audit M2): what the passages take from the gas, none without hot gas
     x = np.ones(1)
@@ -1539,7 +1540,8 @@ def test_hot_passages_are_kept_on_disk_and_shared(tmp_path, monkeypatch):
     assert all(k[-1] == p for k in ref)
     for k, v in ref.items():
         w = second.library[0]._cache[(*k[:-1], second.p)]
-        assert all(np.array_equal(a, b) for a, b in zip(v[:4], w[:4])) and (k[0] == "hot" or v[4] == w[4])
+        (nv, kv), (nw, kw) = ((v, None), (w, None)) if k[0] == "hot" else (v, w)   # ions: (PassageNodes, knock-outs)
+        assert all(np.array_equal(a, b) for a, b in zip(nv, nw)) and kv == kw
 
 
 def test_bare_event_yields_agree_wherever_two_grid_tops_both_reach():
