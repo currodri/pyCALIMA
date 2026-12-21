@@ -1428,10 +1428,11 @@ def _light(mol, params):
 
 
 def passage_hybrid(mol, q, params, e):
-    """(P_dest, C, p_1) on ``e`` [eV] of a passage's product of charge q under "hybrid": the probability that it is
-    destroyed (a C lost, or the bare skeleton folds: ``impact.MemberChain.p_destroyed``), its expected carbon loss, and
-    the probability that its first loss is one the population books on a product it keeps (``passage_hybrid_chain``'s
-    ``p_first``).
+    """(P_dest, C, p_1, c_1) on ``e`` [eV] of a passage's product of charge q under "hybrid": the probability that it
+    is destroyed (a C lost, or the bare skeleton folds: ``impact.MemberChain.p_destroyed``), its expected carbon loss,
+    and the probability that its first loss is one the population books on a product it keeps, with that loss's carbon
+    (``passage_hybrid_chain``'s ``p_first``, ``c_first``: 2 p_1 for the C2H2 of a molecule with H, the C, C2, C3 of the
+    bare channels without).
 
     Below E*_MF = PASSAGE_MF_EV_PER_ATOM (N_C + N_H), ``passage_hybrid_chain``'s P_dest and C. From E*_MF the molecule
     multifragments: P_dest = 1, and C the larger of the chain's and Chabot+20 eqs. 12-15's, N_f = E'/E_bond (5/6)(1 -
@@ -1443,14 +1444,14 @@ def passage_hybrid(mol, q, params, e):
     ch = passage_hybrid_chain(mol, q, params)
     e = np.asarray(e, dtype=float)
     pc, c = np.interp(e, ch.e, ch.p_destroyed), np.interp(e, ch.e, ch.carbon)
-    hl, p1 = np.interp(e, ch.e, ch.hydrogen), np.interp(e, ch.e, ch.p_first)
+    hl, p1, c1 = np.interp(e, ch.e, ch.hydrogen), np.interp(e, ch.e, ch.p_first), np.interp(e, ch.e, ch.c_first)
     nc = float(mol.nc)
     nf = np.maximum(e - hl * (params.h_even[0] + PASSAGE_MF_H_KE_EV), 0.0) / PASSAGE_MF_BOND_EV * (5.0 / 6.0) \
         * (1.0 - q / nc)
     with np.errstate(divide="ignore", invalid="ignore"):
         c12 = np.where(nf <= 2.0, nf, nc - 2.0 * (nc - nf) / np.maximum(nf, 2.0))
     mf = e >= PASSAGE_MF_EV_PER_ATOM * (mol.nc + mol.nh)
-    return np.where(mf, 1.0, pc), np.minimum(nc, np.where(mf, np.maximum(c, c12), c)), p1
+    return np.where(mf, 1.0, pc), np.minimum(nc, np.where(mf, np.maximum(c, c12), c)), p1, c1
 
 
 def passage_destruction(mol, z, params, e, n_dz):
@@ -1463,11 +1464,11 @@ def passage_destruction(mol, z, params, e, n_dz):
     molecule multifragments).
 
     Under "hybrid" (clean-up topic 7-R, phase 2) each product on its own charge q = z + dz, from ``passage_hybrid``'s
-    P_dest, C and p_1 at every E* (no floor; a fold counts in P_dest with no carbon). A product the population keeps
-    still loses carbon by its own first event (its response's C2H2, 2 C, with probability ~p_1), so that the total
-    stays the chain's P_dest and C:
+    P_dest, C, p_1 and c_1 at every E* (no floor; a fold counts in P_dest with no carbon). A product the population
+    keeps still loses carbon by its own first event (its response's C2H2, 2 C, with probability ~p_1; the bare channels
+    of a molecule without H), so that the total stays the chain's P_dest and C:
 
-        P = (P_dest - p_1) / (1 - p_1)  clipped to [0, 1],   C = C_chain - 2 p_1 (1 - P)  clipped to [0, N_C P]
+        P = (P_dest - p_1) / (1 - p_1)  clipped to [0, 1],   C = C_chain - c_1 (1 - P)  clipped to [0, N_C P]
 
     (p_1 the chain's, on Whitten-Rabinovitch counts, against the response's tilted Beyer-Swinehart ones: a few per cent
     apart; routing phase 1). Products past the molecule's top charge are not routed: the population's top-charge
@@ -1486,10 +1487,10 @@ def passage_destruction(mol, z, params, e, n_dz):
     if route == "hybrid":
         P_, C_ = np.zeros((n_dz, e.size)), np.zeros((n_dz, e.size))
         for dz in range(min(n_dz, max(mol.charges) - z + 1)):
-            pc, c, p1 = passage_hybrid(mol, z + dz, params, e)
+            pc, c, p1, c1 = passage_hybrid(mol, z + dz, params, e)
             with np.errstate(divide="ignore", invalid="ignore"):
                 P_[dz] = np.clip(np.where(p1 < 1.0, (pc - p1) / (1.0 - p1), 1.0), 0.0, 1.0)
-            C_[dz] = np.clip(c - 2.0 * p1 * (1.0 - P_[dz]), 0.0, float(mol.nc) * P_[dz])
+            C_[dz] = np.clip(c - c1 * (1.0 - P_[dz]), 0.0, float(mol.nc) * P_[dz])
         return P_, C_
     c = np.where(e >= PASSAGE_FC_MIN_EV, passage_fc_carbon(mol, z, params, e), 0.0)
     return (np.broadcast_to(np.minimum(1.0, c), (n_dz, e.size)),

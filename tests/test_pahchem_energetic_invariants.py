@@ -596,7 +596,7 @@ def test_hybrid_probability_is_bounded_monotone_and_one_above_the_switch(peri):
     e = np.arange(0.0, 320.5, 0.5)
     e_mf = P.PASSAGE_MF_EV_PER_ATOM * (mol.nc + mol.nh)
     for q in (0, 1, 2):
-        pc, c, p1 = P.passage_hybrid(mol, q, p, e)
+        pc, c, p1, _ = P.passage_hybrid(mol, q, p, e)
         assert np.all((pc >= 0.0) & (pc <= 1.0)) and np.all(np.diff(pc) >= -1e-9), q
         assert np.all(pc[e >= e_mf] == 1.0) and np.all((p1 >= 0.0) & (p1 <= pc + 1e-12))
         assert np.all((c >= 0.0) & (c <= mol.nc)) and np.all(c >= pc * (1 - 1e-9))

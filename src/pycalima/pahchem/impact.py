@@ -981,7 +981,8 @@ class MemberChain:
 
         P_dest(m, E) = p_m(E) sum_c b_cm(E) [1 if x_c^C > 0 or c terminal else P_dest(dest_cm, E - E0_c - kT_m(E))],
 
-    and ``p_first``: member 0's probability that its first loss is one of the ``first`` channels, p_0 sum_first b_c0.
+    and ``p_first``: member 0's probability that its first loss is one of the ``first`` channels, p_0 sum_first b_c0,
+    with ``c_first`` its carbon, p_0 sum_first b_c0 x_c^C.
     ``FragmentationChain`` is the case of one charge, its H ladder (dest = h + x_c^H) and one survival per channel set;
     its daughters keep the parent's rates, here the caller chooses them member by member. Solved upward on ``e``
     (uniform), as ``FragmentationChain._solve`` (a mixture of outcomes at one E by its mean residual energy)."""
@@ -1008,10 +1009,12 @@ class MemberChain:
         k0 = k * se[:, :1]                                                         # member 0's [c, E]
         with np.errstate(divide="ignore", invalid="ignore"):
             k0s = k0.sum(axis=0)
-            self.p_first = p_diss[0] * np.where(k0s > 0, k0[first].sum(axis=0) / np.where(k0s > 0, k0s, 1.0), 0.0)
+            k0s = np.where(k0s > 0, k0s, np.inf)
+        carbon = np.array([c.carbon for c in self.channels], dtype=float)
+        self.p_first = p_diss[0] * k0[first].sum(axis=0) / k0s
+        self.c_first = p_diss[0] * (carbon[first, None] * k0[first]).sum(axis=0) / k0s
         de = self.e[1] - self.e[0]
         e0 = np.array([c.e0_ev for c in self.channels])
-        carbon = np.array([c.carbon for c in self.channels], dtype=float)
         gone = (carbon > 0) | term                                                 # a C lost, or a terminal channel
         x = np.array([carbon, [c.hydrogen for c in self.channels], gone.astype(float)])     # [q, c]
         follow = np.array([np.ones(nc_), np.ones(nc_), (~gone).astype(float)])             # P_dest stops there
