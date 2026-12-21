@@ -583,29 +583,63 @@ def test_member_chain_on_one_ladder_is_fragmentation_chain():
                        np.broadcast_to(fc.kt_ev, (m, fc.e.size)))
 
 
+def _h_first(mol, q, params):
+    """E* grid, E' (the E* left once the chain's H are lost, running maximum) and E1 of the hybrid's switch."""
+    ch = P.passage_hybrid_chain(mol, q, params)
+    ep = np.maximum.accumulate(np.maximum(ch.e - ch.hydrogen * (params.h_even[0] + P.PASSAGE_MF_H_KE_EV), 0.0))
+    return ch.e, ep, P.PASSAGE_MF_EV_PER_C * mol.nc
+
+
 @pytest.mark.parametrize("peri", list(PERI))
 def test_hybrid_probability_is_bounded_monotone_and_one_above_the_switch(peri):
-    """"hybrid" (``passage_hybrid``), C24H12 z 0, +1, +2, each C2H2 setting: P_C in [0, 1], non-decreasing in E* (to
-    1e-9: grid round-off), 1 from E*_MF = PASSAGE_MF_EV_PER_ATOM (N_C + N_H) = 46.8 eV; C in [0, N_C], at least P_C and
-    continuous at the switch (the chain's carbon is the floor of eq. 12's: the step is the 0.5 eV grid's). The P_C step
-    at the switch, 1 - P_C(E*_MF-), is the chain's shortfall there: <= 0.66 for C24H12 at every setting (0.65 at topic
-    6's on z 0, P_C 0.35 at 46.5 eV, where the bare skeleton's carbon comes several at a time: C = 0.97 already). ``passage_destruction``'s
-    P in [0, 1], C in [0, N_C P], no product past the top routed."""
-    mol = _mol("C24H12 (18)")
+    """"hybrid" (``passage_hybrid``), C24H12 z 0, +1, +2, each C2H2 setting, and C66H18 z 0 (folds, H-rich): P in
+    [0, 1], non-decreasing in E* (to 1e-9: grid round-off), C in [0, N_C]. The "H first" switch is smooth: no step
+    where it opens (E' = E1 = PASSAGE_MF_EV_PER_C N_C: P step < 0.02, C step < 0.5 per 0.5 eV) and no P step above
+    0.15 anywhere (the 1.3 (N_C + N_H) step was 0.65 for C24H12); from E' = PASSAGE_MF_WINDOW E1, P = 1 and C >= 1
+    (no product destroyed with less than one carbon, review P2 R2). ``passage_destruction``'s P in [0, 1], C in
+    [0, N_C P], no product past the top routed."""
     p = replace(HYBRID, c2h2_peri=PERI[peri])
-    e = np.arange(0.0, 320.5, 0.5)
-    e_mf = P.PASSAGE_MF_EV_PER_ATOM * (mol.nc + mol.nh)
-    for q in (0, 1, 2):
-        pc, c, p1, _ = P.passage_hybrid(mol, q, p, e)
-        assert np.all((pc >= 0.0) & (pc <= 1.0)) and np.all(np.diff(pc) >= -1e-9), q
-        assert np.all(pc[e >= e_mf] == 1.0) and np.all((p1 >= 0.0) & (p1 <= pc + 1e-12))
-        assert np.all((c >= 0.0) & (c <= mol.nc)) and np.all(c >= pc * (1 - 1e-9))
-        i = np.searchsorted(e, e_mf)
-        assert c[i] - c[i - 1] < 0.5 and 1.0 - pc[i - 1] <= 0.66, (q, c[i - 1:i + 1], pc[i - 1])
-    for z in (0, 2):
-        Pr, Cr = P.passage_destruction(mol, z, p, e, P.CR_DZ_MAX + 1)
-        assert np.all((Pr >= 0.0) & (Pr <= 1.0)) and np.all((Cr >= 0.0) & (Cr <= mol.nc * Pr * (1 + 1e-12)))
-        assert not Pr[max(mol.charges) - z + 1:].any() and not Cr[max(mol.charges) - z + 1:].any()
+    for name, qs in (("C24H12 (18)", (0, 1, 2)), ("C66H18 (713)", (0,))):
+        mol = _mol(name)
+        for q in qs:
+            e, ep, e1 = _h_first(mol, q, p)
+            pc, c, p1, _ = P.passage_hybrid(mol, q, p, e)
+            assert np.all((pc >= 0.0) & (pc <= 1.0)) and np.all(np.diff(pc) >= -1e-9), (name, q)
+            assert np.all((c >= 0.0) & (c <= mol.nc)) and np.all((p1 >= 0.0) & (p1 <= pc + 1e-12))
+            assert np.max(np.diff(pc)) < 0.15, (name, q, e[np.argmax(np.diff(pc))])
+            i = int(np.argmax(ep > e1))
+            assert i > 0 and pc[i] - pc[i - 1] < 0.02 and abs(c[i] - c[i - 1]) < 0.5, (name, q, e[i])
+            full = ep >= P.PASSAGE_MF_WINDOW * e1
+            assert np.all(pc[full] == 1.0) and np.all(c[full] >= 1.0), (name, q)
+            if name.startswith("C24"):
+                assert full.any()
+        for z in qs[::2]:
+            Pr, Cr = P.passage_destruction(mol, z, p, np.arange(0.0, 320.5, 0.5), P.CR_DZ_MAX + 1)
+            assert np.all((Pr >= 0.0) & (Pr <= 1.0)) and np.all((Cr >= 0.0) & (Cr <= mol.nc * Pr * (1 + 1e-12)))
+            assert not Pr[max(mol.charges) - z + 1:].any() and not Cr[max(mol.charges) - z + 1:].any()
+
+
+def test_hybrid_switch_of_large_h_rich_pahs_comes_after_the_h_shell():
+    """"H first" (U50): for an H-rich large PAH the switch opens near 1.3 N_C + 5.4 N_H (C96H24: 254 eV, against
+    156 eV under the 1.3 (N_C + N_H) switch), within 3 %; below it P is the chain's own (folds included) and the
+    switch adds nothing; above, the weight is linear in ln E' (on the carbon, C_chain + w (C_12 - C_chain): E' from E1 to
+    the grid's top, 1.5 E1)."""
+    mol = _mol("C96H24 (108)")
+    e, ep, e1 = _h_first(mol, 0, HYBRID)
+    i = int(np.argmax(ep > e1))
+    target = P.PASSAGE_MF_EV_PER_C * mol.nc + 5.4 * mol.nh
+    assert abs(e[i] / target - 1.0) < 0.03, (e[i], target)
+    ch = P.passage_hybrid_chain(mol, 0, HYBRID)
+    pc, c, _, _ = P.passage_hybrid(mol, 0, HYBRID, e)
+    assert np.array_equal(pc[:i], ch.p_destroyed[:i]) and np.array_equal(c[:i], np.minimum(mol.nc, ch.carbon[:i]))
+    m = mol
+    nf = ep / P.PASSAGE_MF_BOND_EV * (5.0 / 6.0)                     # eq. 12 at q = 0, then eq. 15
+    c12 = np.where(nf <= 2.0, nf, m.nc - 2.0 * (m.nc - nf) / np.maximum(nf, 2.0))
+    k = (ep > 1.01 * e1) & (ep < 2.99 * e1) & (c12 > ch.carbon + 0.1) & (c < m.nc)
+    assert k.sum() > 20
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = (c - ch.carbon) / (c12 - ch.carbon)
+    np.testing.assert_allclose(w[k], np.log(ep[k] / e1) / np.log(P.PASSAGE_MF_WINDOW), rtol=1e-9, atol=0.0)
 
 
 def test_hybrid_takes_c2h2_through_params_alone():
@@ -747,7 +781,7 @@ def test_hybrid_counts_a_fold_as_destroyed():
     pd, c, p1, c1 = P.passage_hybrid(mol, 0, HYBRID, e)
     assert np.all((pd >= 0.0) & (pd <= 1.0)) and np.all(np.diff(pd) >= -1e-9)
     assert np.all((c >= 0.0) & (c <= mol.nc))
-    below = e < P.PASSAGE_MF_EV_PER_ATOM * (mol.nc + mol.nh)
+    below = _h_first(mol, 0, HYBRID)[1] <= P.PASSAGE_MF_EV_PER_C * mol.nc
     assert np.any(below & (pd > 0.5) & (c < 0.01))
     Pr, Cr = P.passage_destruction(mol, 0, HYBRID, e, P.CR_DZ_MAX + 1)
     assert np.all((Pr >= 0.0) & (Pr <= 1.0)) and np.all((Cr >= 0.0) & (Cr <= mol.nc * Pr * (1 + 1e-12)))

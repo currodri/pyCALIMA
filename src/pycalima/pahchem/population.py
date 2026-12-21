@@ -1178,8 +1178,9 @@ CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 320.0
 #: a close ionisation keeps the distant hole; 8, M2: the nuclei at 0.51 of the protons' ionisation; 9, H2: the products
 #: destroyed by Params.passage_multifragmentation go to beyond; 10, D3 fix: the beyond passages' carbon; 11, review 7-H:
 #: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes; 12, topic 7-R phase 2: the "hybrid"
-#: routing and Params.passage_charge_separation, in ``_routing_key``; 13, review P2 R1: a fold counts as destroyed)
-CR_VERSION = 13
+#: routing and Params.passage_charge_separation, in ``_routing_key``; 13, review P2 R1: a fold counts as destroyed; 14,
+#: U50: the hybrid's "H first" smoothed multifragmentation switch)
+CR_VERSION = 14
 
 
 #: charges an emission-limited molecule's passages are followed past max(CR_DZ_MAX, top - z), so that D3's Cp_atoms
@@ -1255,11 +1256,16 @@ def passage_fc_carbon(mol, z, params, e):
 
 
 # -- "hybrid" (clean-up topic 7-R, phase 2; opt-in): the population's own loss chain, multifragmentation above it ----
-#: the per-atom E* of the multifragmentation switch [eV per (C + H) atom]: Chabot+20 Fig. 7's onset (C60 3+ to 5+,
-#: Martin+08 and Qian+13) taken to q -> 0 linearly in Q^2 / N and carried to PAHs at equal canonical temperature, which
-#: a count per (C + H) atom holds to 0-7 % (routing phase 1, T4: 1.3, range 1.15-1.5, for q 1-2; 47 eV for C24H12,
-#: 94 eV for C54H18). Used at every charge (q <= 0 and q >= 3 extrapolated)
-PASSAGE_MF_EV_PER_ATOM = 1.3
+#: the multifragmentation switch, "H first" (UNRESOLVED U50, the user's decision of 2026-12-21 after LIT SIZE A5-A8):
+#: large PAHs lose their H first (Zhen+14, N_C >= 60; Berne & Tielens 12), then the bare skeleton breaks at C60's
+#: 1.3 eV per C (Chabot+20 Fig. 7, routing phase 1 T4: range 1.15-1.5). The switch is a condition on E' = E* - H(E*)
+#: (E0_H + PASSAGE_MF_H_KE_EV), the E* left once the chain's H are lost: it opens at E' = E1 = PASSAGE_MF_EV_PER_C N_C
+#: [eV] and is full at PASSAGE_MF_WINDOW E1, linear in ln E' between (C60's transition spreads over 80-240 eV, a factor
+#: 3). H-rich large molecules switch near 1.3 N_C + 5.4 N_H (C96H24 ~254 eV); small ones, whose chain loses C before
+#: the H are gone, earlier. No PAH data above ~40 eV: for large PAHs an extrapolation (confidence B for the form, C for
+#: 1.3)
+PASSAGE_MF_EV_PER_C = 1.3
+PASSAGE_MF_WINDOW = 3.0
 #: Chabot+20 eq. 12's mean energy per fragment [eV]: their C60 value (the vaporisation heat of bulk carbon). It fits
 #: C60's mean large-fragment size below 100 eV (10-20 % low) and is 2x low at 250 eV, where 10 eV fits (their Fig. 8);
 #: on PAHs smaller values fit (coronene's large fragments after He2+, Lawicki+11: 5-6 eV). 7.4 lies between the two
@@ -1440,29 +1446,33 @@ def passage_hybrid(mol, q, params, e):
     (``passage_hybrid_chain``'s ``p_first``, ``c_first``: 2 p_1 for the C2H2 of a molecule with H, the C, C2, C3 of the
     bare channels without).
 
-    Below E*_MF = PASSAGE_MF_EV_PER_ATOM (N_C + N_H), ``passage_hybrid_chain``'s P_dest and C. From E*_MF the molecule
-    multifragments: P_dest = 1, and C the larger of the chain's and Chabot+20 eqs. 12-15's, N_f = E'/E_bond (5/6)(1 -
-    q / N_C) fragments (q at most the top: eq. 13's Coulomb fragments are none) on E' = E* - H(E*) (E0_H +
-    PASSAGE_MF_H_KE_EV), the E* left once the chain's H(E*) are lost, half of them C2 and half sharing the rest: the
-    carbon outside the largest, N_f for N_f <= 2 and N_C - 2 (N_C - N_f) / N_f above. The larger, because eq. 12 on
-    E' reaches the chain's carbon only above the switch (C24H12: E' > 0 from ~65 eV), and the sequential losses are a
-    floor. C is capped at N_C.
+    Multifragmentation ("H first", smoothed; PASSAGE_MF_EV_PER_C, PASSAGE_MF_WINDOW): on E' = E* - H(E*) (E0_H +
+    PASSAGE_MF_H_KE_EV), the E* left once the chain's H(E*) are lost (made non-decreasing in E* by a running maximum,
+    since H(E*) can rise faster than one per E0_H + PASSAGE_MF_H_KE_EV), a weight w(E') = 0 up to E1 =
+    PASSAGE_MF_EV_PER_C N_C, 1 from PASSAGE_MF_WINDOW E1, linear in ln E' between. Then
 
-    Open (UNRESOLVED U50, the switch position; a literature check is running before any change): just above E*_MF
-    P_dest = 1 while C can be < 1, down to 0, where E' <= 0 and the chain has lost no carbon yet (z 0: C31H15 60-67 eV,
-    C44H20 83.5-88, C70H22 120-127.5, C78H28 138-160; review P2 R2). Such a product counts as destroyed with less
-    than one carbon atom lost."""
+        P = P_dest + w (1 - P_dest),   C = C_chain + w max(0, C_12 - C_chain)  (capped at N_C)
+
+    with ``passage_hybrid_chain``'s P_dest and C_chain, and C_12 Chabot+20 eqs. 12-15's carbon on E': N_f = E'/E_bond
+    (5/6)(1 - q / N_C) fragments (q at most the top: eq. 13's Coulomb fragments are none), half of them C2 and half
+    sharing the rest, the carbon outside the largest: N_f for N_f <= 2 and N_C - 2 (N_C - N_f) / N_f above. The
+    sequential losses are a floor. At the ramp's end E' = 3.9 N_C, so C_12 >> 1: no product counts as destroyed with
+    less than one carbon lost (the 1.3 (N_C + N_H) switch of phase 2 had such bands, review P2 R2). Basis: LIT SIZE
+    A5-A8 (H first supported for N_C >= 60, Zhen+14; the skeleton at C60's 1.3 eV per C); no PAH data above ~40 eV, so
+    for large PAHs an extrapolation."""
     ch = passage_hybrid_chain(mol, q, params)
     e = np.asarray(e, dtype=float)
-    pc, c = np.interp(e, ch.e, ch.p_destroyed), np.interp(e, ch.e, ch.carbon)
-    hl, p1, c1 = np.interp(e, ch.e, ch.hydrogen), np.interp(e, ch.e, ch.p_first), np.interp(e, ch.e, ch.c_first)
     nc = float(mol.nc)
-    nf = np.maximum(e - hl * (params.h_even[0] + PASSAGE_MF_H_KE_EV), 0.0) / PASSAGE_MF_BOND_EV * (5.0 / 6.0) \
-        * (1.0 - q / nc)
+    ep = np.maximum.accumulate(np.maximum(ch.e - ch.hydrogen * (params.h_even[0] + PASSAGE_MF_H_KE_EV), 0.0))
+    e1 = PASSAGE_MF_EV_PER_C * nc
     with np.errstate(divide="ignore", invalid="ignore"):
-        c12 = np.where(nf <= 2.0, nf, nc - 2.0 * (nc - nf) / np.maximum(nf, 2.0))
-    mf = e >= PASSAGE_MF_EV_PER_ATOM * (mol.nc + mol.nh)
-    return np.where(mf, 1.0, pc), np.minimum(nc, np.where(mf, np.maximum(c, c12), c)), p1, c1
+        w = np.clip(np.log(np.maximum(ep, 1e-300) / e1) / np.log(PASSAGE_MF_WINDOW), 0.0, 1.0)
+    nf = ep / PASSAGE_MF_BOND_EV * (5.0 / 6.0) * (1.0 - q / nc)
+    c12 = np.where(nf <= 2.0, nf, nc - 2.0 * (nc - nf) / np.maximum(nf, 2.0))
+    p_all = np.minimum(1.0, ch.p_destroyed + w * (1.0 - ch.p_destroyed))     # (the chain's sum can exceed 1 by 1 ulp)
+    c_all = np.minimum(nc, ch.carbon + w * np.maximum(0.0, c12 - ch.carbon))
+    return (np.interp(e, ch.e, p_all), np.interp(e, ch.e, c_all), np.interp(e, ch.e, ch.p_first),
+            np.interp(e, ch.e, ch.c_first))
 
 
 def passage_destruction(mol, z, params, e, n_dz):
@@ -1522,7 +1532,7 @@ def _routing_key(mol, z, params):
 
         top = max(mol.charges)
         form, frags = CARBON_LOSS[params.carbon_loss]
-        out = [route, PASSAGE_MF_EV_PER_ATOM, PASSAGE_MF_BOND_EV, PASSAGE_MF_H_KE_EV, PASSAGE_CS_BARRIER, PASSAGE_CS_DS,
+        out = [route, PASSAGE_MF_EV_PER_C, PASSAGE_MF_WINDOW, PASSAGE_MF_BOND_EV, PASSAGE_MF_H_KE_EV, PASSAGE_CS_BARRIER, PASSAGE_CS_DS,
                PASSAGE_HYBRID_DE_CM, PASSAGE_FC_DE_EV, impact.FISSION_BARRIER, IE_H_EV, BARE_FOLD, BARE_FOLD_MIN_NC,
                tuple(params.h_even), tuple(params.h_odd), tuple(params.h2), params.c2h2_loss, params.c2h2_peri,
                params.fission, params.passage_charge_separation, form, tuple(sorted(frags.items())),
@@ -1675,8 +1685,9 @@ def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
 #: 4, G-1: a close ionisation keeps the distant hole; 5, I1: DS87 focusing; 6, H2: Params.passage_multifragmentation; 7, the
 #: beyond passages' carbon; 8, the ions' deposits in [CR_E_MAX_EV, + de) keep their top-node share, review finding 4; 9,
 #: review 7-H: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes; 10, topic 7-R phase 2: the
-#: "hybrid" routing, ``_routing_key``; 11, review P2 R1: a fold counts as destroyed)
-HOT_VERSION = 11
+#: "hybrid" routing, ``_routing_key``; 11, review P2 R1: a fold counts as destroyed; 12, U50: the hybrid's "H first"
+#: smoothed multifragmentation switch)
+HOT_VERSION = 12
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
