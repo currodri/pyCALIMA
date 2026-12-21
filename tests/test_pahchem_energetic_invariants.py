@@ -632,7 +632,8 @@ def test_hybrid_takes_c2h2_through_params_alone():
 
 
 def test_hybrid_charge_separation_is_an_opt_in_on_dications():
-    """``Params.passage_charge_separation`` (off by default): off, the hybrid is bitwise the same; on, it adds C2H2+ at
+    """``Params.passage_charge_separation`` (off by default): off, no C2H2+ channel and the hybrid's keys and passages
+    (on a fresh cache); on, it adds C2H2+ at
     q >= 2 only (charge_separation_barrier: coronene's 7.0 / 3.8 eV at q 2 / 3, 0 or more), so the chains of q <= 1
     are bitwise unchanged and the dication's P_C rises; the keys differ. The products past the top stay with the
     population's Coulomb routing under both."""
@@ -641,9 +642,16 @@ def test_hybrid_charge_separation_is_an_opt_in_on_dications():
     assert P.charge_separation_barrier(24, 2) == pytest.approx(7.0, rel=1e-12)
     assert P.charge_separation_barrier(24, 3) == pytest.approx(3.8, rel=1e-12) and P.charge_separation_barrier(24, 9) == 0.0
     on, e = replace(HYBRID, passage_charge_separation=True), np.arange(0.0, 320.5, 0.5)
-    off = replace(HYBRID, passage_charge_separation=False)
+    # off (the default): no C2H2+ channel in any chain, built afresh (a cache-free copy, so nothing is shared with
+    # the chains below), and the hybrid's keys and passages
+    off = Params(hot_gas=True, passage_multifragmentation="hybrid", passage_charge_separation=False)
+    fresh = replace(mol, _cache={})
+    for q in (2, 3):
+        assert not any(c.name == "C2H2+" for c in P.passage_hybrid_chain(fresh, q, off).channels)
+        assert any(c.name == "C2H2+" for c in P.passage_hybrid_chain(fresh, q, on).channels)
     for z in (0, 2):
-        a, b = P.cr_passages(mol, z, HYBRID, "L"), P.cr_passages(mol, z, off, "L")
+        assert P._cr_key(fresh, z, off, "L") == P._cr_key(mol, z, HYBRID, "L")
+        a, b = P.cr_passages(mol, z, HYBRID, "L"), P.cr_passages(fresh, z, off, "L")
         assert all(np.array_equal(x, y) for x, y in zip(a, b))
     for q in (0, 1):
         assert all(np.array_equal(x, y) for x, y in zip(P.passage_hybrid(mol, q, on, e), P.passage_hybrid(mol, q, HYBRID, e)))
@@ -666,3 +674,81 @@ def test_hybrid_chains_travel_to_the_workers():
     assert keys == {("passage_hybrid", q, HYBRID) for q in range(0, max(mol.charges) + 1)}
     assert len(pickle.dumps(dict(lt._cache))) < 1e6
     assert not P._light(mol, Params(hot_gas=True))._cache
+
+
+def test_member_chain_on_a_hand_solvable_graph():
+    """``impact.MemberChain`` on three members (0: q 1, 1: q 1 one H lost, 2: q 0), unit rates and survival, kT 0, a 1 eV
+    grid (no interpolation): H (degeneracy 2, 0 -> 1), Hp (0 -> 2, a cross-charge destination), C (1 C, 0 -> 0), C2
+    (2 C, 1 -> 1) and a terminal fold (2, 0 C). Carbon, hydrogen and P_dest equal a brute-force recursion to 1e-12, a
+    fold counts as destroyed with no carbon, and p_first / c_first are member 0's booked first loss (C and C2 booked:
+    1/4 and 1/4 C)."""
+    from functools import lru_cache
+
+    e = np.arange(0.0, 11.0)
+    ch = [im.Channel("H", 1.0, 0.0, 1.0, 3050.0, 0, 1), im.Channel("Hp", 2.0, 0.0, 1.0, 3050.0, 0, 1),
+          im.Channel("C", 5.0, 0.0, 1.0, 1600.0, 1, 0), im.Channel("C2", 3.0, 0.0, 1.0, 1600.0, 2, 0),
+          im.Channel("fold", 1.0, 0.0, 1.0, 1600.0, 0, 0)]
+    scale = np.array([[2, 0, 0], [1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], float)
+    dest = np.array([[1, 1, 2], [2, 1, 2], [0, 1, 2], [0, 1, 2], [0, 1, 2]])
+    term, first = [False] * 4 + [True], [False, False, True, True, False]
+    mc = im.MemberChain(e, ch, np.ones((5, e.size)), scale, scale > 0, dest, np.ones((3, e.size)),
+                        np.zeros((3, e.size)), terminal=term, first=first)
+
+    @lru_cache(maxsize=None)
+    def X(m, E):                                         # (carbon, hydrogen, destroyed)
+        b = scale[:, m] / scale[:, m].sum()
+        out = np.zeros(3)
+        for c in np.flatnonzero(b):
+            gone = ch[c].carbon > 0 or term[c]
+            rest = E - ch[c].e0_ev
+            later = X(int(dest[c, m]), rest) if rest >= 0 and not term[c] else np.zeros(3)
+            out += b[c] * (np.array([ch[c].carbon, ch[c].hydrogen, float(gone)])
+                           + later * np.array([1.0, 1.0, 0.0 if gone else 1.0]))
+        return out
+
+    ref = np.array([X(0, E) for E in e])
+    for i, got in enumerate((mc.carbon, mc.hydrogen, mc.p_destroyed)):
+        np.testing.assert_allclose(got, ref[:, i], rtol=1e-12, atol=1e-12)
+    # by hand (member 0's branching: H 1/2, Hp 1/4, C 1/4; C counts with no later step even below its barrier):
+    # 0 eV, C alone: P_dest 1/4, carbon 1/4; 1 eV, H reaches member 1 (its C2 at 0 eV: 2 C, destroyed): 3/4, 5/4;
+    # 2 eV, Hp reaches member 2, whose fold destroys it with no carbon: P_dest 1, carbon still 5/4
+    np.testing.assert_allclose(mc.p_destroyed[:3], [0.25, 0.75, 1.0], rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(mc.carbon[:3], [0.25, 1.25, 1.25], rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(mc.p_first, 0.25, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(mc.c_first, 0.25, rtol=1e-12, atol=0.0)
+
+
+def test_hybrid_routing_closes_on_the_chain():
+    """``passage_destruction``'s routed (P, C) plus the products the population keeps give back the chain's totals:
+    P + (1 - P) p_1 = P_dest and C + c_1 (1 - P) = C_chain (C24H12 z 0-2 with and without charge separation; C66H18,
+    which folds), wherever p_1 < 1 and the clip to [0, N_C P] is inactive."""
+    e = np.arange(0.0, 320.5, 0.5)
+    for name, params in (("C24H12 (18)", HYBRID), ("C24H12 (18)", replace(HYBRID, passage_charge_separation=True)),
+                         ("C66H18 (713)", HYBRID)):
+        mol = _mol(name)
+        Pr, Cr = P.passage_destruction(mol, 0, params, e, P.CR_DZ_MAX + 1)
+        for dz in range(min(3, max(mol.charges) + 1)):
+            pd, c, p1, c1 = P.passage_hybrid(mol, dz, params, e)
+            ok = (p1 < 1.0) & (c - c1 * (1.0 - Pr[dz]) >= 0.0) & (c - c1 * (1.0 - Pr[dz]) <= mol.nc * Pr[dz])
+            ok &= pd >= p1
+            assert ok.mean() > 0.9, (name, dz)
+            assert np.max(np.abs(Pr[dz] + (1.0 - Pr[dz]) * p1 - pd)[ok]) < 1e-12, (name, dz)
+            assert np.max(np.abs(Cr[dz] + c1 * (1.0 - Pr[dz]) - c)[ok]) < 1e-12 * mol.nc, (name, dz)
+
+
+def test_hybrid_counts_a_fold_as_destroyed():
+    """C66H18 (N_C >= BARE_FOLD_MIN_NC): its bare skeleton folds (terminal, 0 C). The hybrid counts that as destroyed:
+    below the switch P_dest exceeds 1/2 where the chain has lost < 0.01 C (a fold, not carbon loss); P_dest in [0, 1]
+    and non-decreasing (1e-9), C in [0, N_C]; the routed P in [0, 1] and C in [0, N_C P]."""
+    mol = _mol("C66H18 (713)")
+    e = np.arange(0.0, 320.5, 0.5)
+    ch = P.passage_hybrid_chain(mol, 0, HYBRID)
+    assert any(c.name == "fold" for c in ch.channels)
+    pd, c, p1, c1 = P.passage_hybrid(mol, 0, HYBRID, e)
+    assert np.all((pd >= 0.0) & (pd <= 1.0)) and np.all(np.diff(pd) >= -1e-9)
+    assert np.all((c >= 0.0) & (c <= mol.nc))
+    below = e < P.PASSAGE_MF_EV_PER_ATOM * (mol.nc + mol.nh)
+    assert np.any(below & (pd > 0.5) & (c < 0.01))
+    Pr, Cr = P.passage_destruction(mol, 0, HYBRID, e, P.CR_DZ_MAX + 1)
+    assert np.all((Pr >= 0.0) & (Pr <= 1.0)) and np.all((Cr >= 0.0) & (Cr <= mol.nc * Pr * (1 + 1e-12)))
+    assert np.any(Pr[0][below] > 0.5)
