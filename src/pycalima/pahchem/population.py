@@ -1440,7 +1440,12 @@ def passage_hybrid(mol, q, params, e):
     PASSAGE_MF_H_KE_EV), the E* left once the chain's H(E*) are lost, half of them C2 and half sharing the rest: the
     carbon outside the largest, N_f for N_f <= 2 and N_C - 2 (N_C - N_f) / N_f above. The larger, because eq. 12 on
     E' reaches the chain's carbon only above the switch (C24H12: E' > 0 from ~65 eV), and the sequential losses are a
-    floor. C is capped at N_C."""
+    floor. C is capped at N_C.
+
+    Open (UNRESOLVED U50, the switch position; a literature check is running before any change): just above E*_MF
+    P_dest = 1 while C can be < 1, down to 0, where E' <= 0 and the chain has lost no carbon yet (z 0: C31H15 60-67 eV,
+    C44H20 83.5-88, C70H22 120-127.5, C78H28 138-160; review P2 R2). Such a product counts as destroyed with less
+    than one carbon atom lost."""
     ch = passage_hybrid_chain(mol, q, params)
     e = np.asarray(e, dtype=float)
     pc, c = np.interp(e, ch.e, ch.p_destroyed), np.interp(e, ch.e, ch.carbon)
