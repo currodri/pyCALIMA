@@ -245,9 +245,9 @@ class Params:
     # (hot electrons) Chabot's events, topic 7 A3(ii)-bis); "chabot20" (D2b(ii)): every product with
     # E* >= impact.multifragmentation_energy(N_C, its charge), N_C carbon; "hybrid" (clean-up topic 7-R, phase 2): the
     # population's own loss chain per product charge (population.passage_hybrid_chain: H, H2, C2H2 by structure and
-    # charge, proton emission, then the bare skeleton's Leger+89 channels and fold; impact.MemberChain), P_C = 1 above
-    # population.PASSAGE_MF_EV_PER_ATOM (N_C + N_H) with Chabot+20 eq. 12's carbon (population.passage_hybrid), net of
-    # the first event the population books itself (population.passage_destruction)
+    # charge, proton emission, then the bare skeleton's Leger+89 channels and fold; impact.MemberChain; a fold is
+    # destroyed with 0 C), P = 1 above population.PASSAGE_MF_EV_PER_ATOM (N_C + N_H) with Chabot+20 eq. 12's carbon
+    # (population.passage_hybrid), net of the first event the population books itself (population.passage_destruction)
     passage_multifragmentation: str = "grid_top"
     # population, "hybrid" only: a C2H2+ charge-separation channel for products at q >= 2 (population.
     # charge_separation_barrier: Huo+22 Fig. 7c's coronene 7.0 / 3.8 eV at q 2 / 3, scaled by q / sqrt(N_C); the neutral

@@ -976,9 +976,10 @@ class MemberChain:
         X(m, E) = p_m(E) sum_c b_cm(E) [x_c + X(dest_cm, E - E0_c - kT_m(E))],   b_cm = k_c s_cm / sum_c' k_c' s_c'm
 
     for the carbon C and hydrogen H lost; a ``terminal`` channel ends the chain (no X after it). Besides, the
-    probability that at least one C is lost,
+    probability that the molecule is destroyed, i.e. loses at least one C or takes a terminal channel (the bare
+    skeleton's "fold": the PAH gone, with no carbon lost),
 
-        P_C(m, E) = p_m(E) sum_c b_cm(E) [1 if x_c^C > 0 else P_C(dest_cm, E - E0_c - kT_m(E))],
+        P_dest(m, E) = p_m(E) sum_c b_cm(E) [1 if x_c^C > 0 or c terminal else P_dest(dest_cm, E - E0_c - kT_m(E))],
 
     and ``p_first``: member 0's probability that its first loss is one of the ``first`` channels, p_0 sum_first b_c0.
     ``FragmentationChain`` is the case of one charge, its H ladder (dest = h + x_c^H) and one survival per channel set;
@@ -1011,8 +1012,9 @@ class MemberChain:
         de = self.e[1] - self.e[0]
         e0 = np.array([c.e0_ev for c in self.channels])
         carbon = np.array([c.carbon for c in self.channels], dtype=float)
-        x = np.array([carbon, [c.hydrogen for c in self.channels], (carbon > 0).astype(float)])   # [q, c]
-        follow = np.array([np.ones(nc_), np.ones(nc_), (carbon == 0).astype(float)])         # P_C stops at a C loss
+        gone = (carbon > 0) | term                                                 # a C lost, or a terminal channel
+        x = np.array([carbon, [c.hydrogen for c in self.channels], gone.astype(float)])     # [q, c]
+        follow = np.array([np.ones(nc_), np.ones(nc_), (~gone).astype(float)])             # P_dest stops there
         out = np.zeros((3, m, n))
         for i in range(n):
             p = p_diss[:, i]
@@ -1028,7 +1030,7 @@ class MemberChain:
             ks = kk.sum(axis=0)
             b = np.where(ks > 0, kk / np.where(ks > 0, ks, 1.0), 0.0)
             out[:, :, i] = p[None, :] * ((x[:, :, None] + follow[:, :, None] * later) * b[None]).sum(axis=1)
-        self.carbon, self.hydrogen, self.p_carbon = out[0, 0].copy(), out[1, 0].copy(), out[2, 0].copy()
+        self.carbon, self.hydrogen, self.p_destroyed = out[0, 0].copy(), out[1, 0].copy(), out[2, 0].copy()
         self.n_members = m                      # member 0's curves only are kept (a light object for worker processes)
 
     def lost(self, energy_ev):

@@ -577,7 +577,7 @@ def test_member_chain_on_one_ladder_is_fragmentation_chain():
                         np.broadcast_to(fc.kt_ev, (m, fc.e.size)))
     np.testing.assert_allclose(mc.carbon, fc.carbon, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(mc.hydrogen, fc.hydrogen, rtol=1e-12, atol=0.0)
-    assert np.all(mc.p_carbon >= 0.0) and np.all(mc.p_carbon <= np.minimum(1.0, mc.carbon) * (1 + 1e-12))
+    assert np.all(mc.p_destroyed >= 0.0) and np.all(mc.p_destroyed <= np.minimum(1.0, mc.carbon) * (1 + 1e-12))
     with pytest.raises(ValueError):
         im.MemberChain(fc.e, fc.channels, fc._k, np.ones(dest.shape), fc._enabled, dest + m, fc._p_diss_h,
                        np.broadcast_to(fc.kt_ev, (m, fc.e.size)))

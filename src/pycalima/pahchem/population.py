@@ -1178,8 +1178,8 @@ CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 320.0
 #: a close ionisation keeps the distant hole; 8, M2: the nuclei at 0.51 of the protons' ionisation; 9, H2: the products
 #: destroyed by Params.passage_multifragmentation go to beyond; 10, D3 fix: the beyond passages' carbon; 11, review 7-H:
 #: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes; 12, topic 7-R phase 2: the "hybrid"
-#: routing and Params.passage_charge_separation, in ``_routing_key``)
-CR_VERSION = 12
+#: routing and Params.passage_charge_separation, in ``_routing_key``; 13, review P2 R1: a fold counts as destroyed)
+CR_VERSION = 13
 
 
 #: charges an emission-limited molecule's passages are followed past max(CR_DZ_MAX, top - z), so that D3's Cp_atoms
@@ -1428,12 +1428,13 @@ def _light(mol, params):
 
 
 def passage_hybrid(mol, q, params, e):
-    """(P_C, C, p_1) on ``e`` [eV] of a passage's product of charge q under "hybrid": the probability that it loses
-    carbon, its expected carbon loss, and the probability that its first loss is one the population books on a product
-    it keeps (``passage_hybrid_chain``'s ``p_first``).
+    """(P_dest, C, p_1) on ``e`` [eV] of a passage's product of charge q under "hybrid": the probability that it is
+    destroyed (a C lost, or the bare skeleton folds: ``impact.MemberChain.p_destroyed``), its expected carbon loss, and
+    the probability that its first loss is one the population books on a product it keeps (``passage_hybrid_chain``'s
+    ``p_first``).
 
-    Below E*_MF = PASSAGE_MF_EV_PER_ATOM (N_C + N_H), ``passage_hybrid_chain``'s P_C and C. From E*_MF the molecule
-    multifragments: P_C = 1, and C the larger of the chain's and Chabot+20 eqs. 12-15's, N_f = E'/E_bond (5/6)(1 -
+    Below E*_MF = PASSAGE_MF_EV_PER_ATOM (N_C + N_H), ``passage_hybrid_chain``'s P_dest and C. From E*_MF the molecule
+    multifragments: P_dest = 1, and C the larger of the chain's and Chabot+20 eqs. 12-15's, N_f = E'/E_bond (5/6)(1 -
     q / N_C) fragments (q at most the top: eq. 13's Coulomb fragments are none) on E' = E* - H(E*) (E0_H +
     PASSAGE_MF_H_KE_EV), the E* left once the chain's H(E*) are lost, half of them C2 and half sharing the rest: the
     carbon outside the largest, N_f for N_f <= 2 and N_C - 2 (N_C - N_f) / N_f above. The larger, because eq. 12 on
@@ -1441,7 +1442,7 @@ def passage_hybrid(mol, q, params, e):
     floor. C is capped at N_C."""
     ch = passage_hybrid_chain(mol, q, params)
     e = np.asarray(e, dtype=float)
-    pc, c = np.interp(e, ch.e, ch.p_carbon), np.interp(e, ch.e, ch.carbon)
+    pc, c = np.interp(e, ch.e, ch.p_destroyed), np.interp(e, ch.e, ch.carbon)
     hl, p1 = np.interp(e, ch.e, ch.hydrogen), np.interp(e, ch.e, ch.p_first)
     nc = float(mol.nc)
     nf = np.maximum(e - hl * (params.h_even[0] + PASSAGE_MF_H_KE_EV), 0.0) / PASSAGE_MF_BOND_EV * (5.0 / 6.0) \
@@ -1462,10 +1463,11 @@ def passage_destruction(mol, z, params, e, n_dz):
     molecule multifragments).
 
     Under "hybrid" (clean-up topic 7-R, phase 2) each product on its own charge q = z + dz, from ``passage_hybrid``'s
-    P_C, C and p_1 at every E* (no floor). A product the population keeps still loses carbon by its own first event
-    (its response's C2H2, 2 C, with probability ~p_1), so that the total stays the chain's P_C and C:
+    P_dest, C and p_1 at every E* (no floor; a fold counts in P_dest with no carbon). A product the population keeps
+    still loses carbon by its own first event (its response's C2H2, 2 C, with probability ~p_1), so that the total
+    stays the chain's P_dest and C:
 
-        P = (P_C - p_1) / (1 - p_1)  clipped to [0, 1],   C = C_chain - 2 p_1 (1 - P)  clipped to [0, N_C P]
+        P = (P_dest - p_1) / (1 - p_1)  clipped to [0, 1],   C = C_chain - 2 p_1 (1 - P)  clipped to [0, N_C P]
 
     (p_1 the chain's, on Whitten-Rabinovitch counts, against the response's tilted Beyer-Swinehart ones: a few per cent
     apart; routing phase 1). Products past the molecule's top charge are not routed: the population's top-charge
@@ -1661,8 +1663,8 @@ def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
 #: 4, G-1: a close ionisation keeps the distant hole; 5, I1: DS87 focusing; 6, H2: Params.passage_multifragmentation; 7, the
 #: beyond passages' carbon; 8, the ions' deposits in [CR_E_MAX_EV, + de) keep their top-node share, review finding 4; 9,
 #: review 7-H: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes; 10, topic 7-R phase 2: the
-#: "hybrid" routing, ``_routing_key``)
-HOT_VERSION = 10
+#: "hybrid" routing, ``_routing_key``; 11, review P2 R1: a fold counts as destroyed)
+HOT_VERSION = 11
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
