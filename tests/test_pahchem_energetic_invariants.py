@@ -397,7 +397,7 @@ def test_passage_routing_moves_products_to_beyond_and_conserves_the_passages():
         assert len({P._cr_key(mol, 0, Params(passage_multifragmentation=q), "L") for q in (r, "grid_top")}) == (1 if r == "grid_top" else 2)
     k0, b0, h0, c0 = out["grid_top"][:4]
     assert abs(c0 / (mol.nc * b0) - 1.0) < 1e-12
-    for r in ("fragmentation_chain", "chabot20"):
+    for r in ("fragmentation_chain", "chabot20", "hybrid"):
         k, b, h, c = out[r][:4]
         assert abs((k.sum() + b) / (k0.sum() + b0) - 1.0) < 1e-12
         assert b > b0 and h < h0 and np.all(k <= k0 * (1 + 1e-12))
@@ -490,7 +490,7 @@ def test_gas_books_of_the_passages_do_not_depend_on_the_routing():
             g = out["grid_top"]
             assert g.gas_heat == 0.0 and not g.gas_k.any()
             by_dz = g.k_node.sum(axis=1)
-            for r in ("fragmentation_chain", "chabot20"):
+            for r in ("fragmentation_chain", "chabot20", "hybrid"):
                 a = out[r]
                 assert a.gas_heat > 0.0 and a.gas_k.any() and a.beyond > g.beyond
                 np.testing.assert_allclose(a.k_node.sum(axis=1) + a.gas_k[:by_dz.size], by_dz, rtol=1e-12, atol=0.0)
@@ -519,7 +519,7 @@ def test_gas_rates_take_the_routed_passages():
         out[r]["freed"] = 1e-7 * float((f0 * (np.arange(1, ps["k"].shape[0] + 1)[:, None, None] * ps["k"]).sum(axis=0)).sum())
     g = out["grid_top"]
     assert g["lambda_coll"] > 0.0 and g["freed"] > 0.0
-    for r in ("fragmentation_chain", "chabot20"):
+    for r in ("fragmentation_chain", "chabot20", "hybrid"):
         a = out[r]
         assert abs(a["lambda_coll"] / g["lambda_coll"] - 1.0) < 1e-12
         tot = lambda d: d["electron_source"] + d["electron_overflow"]                     # noqa: E731
@@ -552,3 +552,102 @@ def test_charge_beyond_passages_of_an_emission_limited_top_book_their_c_plus():
     assert a.past == 0.0 and abs(a.beyond_c / (nc * a.beyond) - 1.0) < 1e-12
     assert abs(b.past / float(n @ np.maximum(dz - top_dz, 0)) - 1.0) < 1e-12
     assert abs((a.beyond_c - b.beyond_c) / (nc * n.sum()) - 1.0) < 1e-12
+
+
+# -- topic 7-R, phase 2: the "hybrid" routing ---------------------------------------------------------------------------
+HYBRID = Params(hot_gas=True, passage_multifragmentation="hybrid")
+#: the C2H2 settings of phase 3: topic 6's, routing phase 1's high-A fit, and a 5 eV bound
+PERI = {"topic6": (7.86, 7.05, 53.6), "fit_b": (7.86, 7.05, 135.0), "bound5": (5.0, 5.0, 53.6)}
+
+
+def test_member_chain_on_one_ladder_is_fragmentation_chain():
+    """``impact.MemberChain`` with ``FragmentationChain``'s graph (one charge, the H ladder: dest = min(h + x_H, N_H),
+    unit degeneracy scale, its survival per member and kT) gives its carbon and hydrogen to 1e-12 (C24H12 z +1,
+    Micelotta's channels); its P_C lies in [0, min(1, C)] (at least one C per carbon-losing chain)."""
+    mol = _mol("C24H12 (18)")
+    from types import SimpleNamespace
+
+    sp = mol.species[1]
+    spec = SimpleNamespace(freqs_cm=sp.freqs_cm, einstein_a=P._einstein_a(sp, Params()), nh=mol.nh)
+    fc = im.FragmentationChain(spec, P.passage_fc_channels(mol.nh), e_max_ev=120.0, de_ev=0.5, nh=mol.nh)
+    m = mol.nh + 1
+    hc = np.array([c.hydrogen for c in fc.channels])
+    dest = np.minimum(np.arange(m)[None, :] + hc[:, None], m - 1)
+    mc = im.MemberChain(fc.e, fc.channels, fc._k, np.ones(dest.shape), fc._enabled, dest, fc._p_diss_h,
+                        np.broadcast_to(fc.kt_ev, (m, fc.e.size)))
+    np.testing.assert_allclose(mc.carbon, fc.carbon, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(mc.hydrogen, fc.hydrogen, rtol=1e-12, atol=0.0)
+    assert np.all(mc.p_carbon >= 0.0) and np.all(mc.p_carbon <= np.minimum(1.0, mc.carbon) * (1 + 1e-12))
+    with pytest.raises(ValueError):
+        im.MemberChain(fc.e, fc.channels, fc._k, np.ones(dest.shape), fc._enabled, dest + m, fc._p_diss_h,
+                       np.broadcast_to(fc.kt_ev, (m, fc.e.size)))
+
+
+@pytest.mark.parametrize("peri", list(PERI))
+def test_hybrid_probability_is_bounded_monotone_and_one_above_the_switch(peri):
+    """"hybrid" (``passage_hybrid``), C24H12 z 0, +1, +2, each C2H2 setting: P_C in [0, 1], non-decreasing in E* (to
+    1e-9: grid round-off), 1 from E*_MF = PASSAGE_MF_EV_PER_ATOM (N_C + N_H) = 46.8 eV; C in [0, N_C], at least P_C and
+    continuous at the switch (the chain's carbon is the floor of eq. 12's: the step is the 0.5 eV grid's). The P_C step
+    at the switch, 1 - P_C(E*_MF-), is the chain's shortfall there: <= 0.66 for C24H12 at every setting (0.65 at topic
+    6's on z 0, P_C 0.35 at 46.5 eV, where the bare skeleton's carbon comes several at a time: C = 0.97 already). ``passage_destruction``'s
+    P in [0, 1], C in [0, N_C P], no product past the top routed."""
+    mol = _mol("C24H12 (18)")
+    p = replace(HYBRID, c2h2_peri=PERI[peri])
+    e = np.arange(0.0, 320.5, 0.5)
+    e_mf = P.PASSAGE_MF_EV_PER_ATOM * (mol.nc + mol.nh)
+    for q in (0, 1, 2):
+        pc, c, p1 = P.passage_hybrid(mol, q, p, e)
+        assert np.all((pc >= 0.0) & (pc <= 1.0)) and np.all(np.diff(pc) >= -1e-9), q
+        assert np.all(pc[e >= e_mf] == 1.0) and np.all((p1 >= 0.0) & (p1 <= pc + 1e-12))
+        assert np.all((c >= 0.0) & (c <= mol.nc)) and np.all(c >= pc * (1 - 1e-9))
+        i = np.searchsorted(e, e_mf)
+        assert c[i] - c[i - 1] < 0.5 and 1.0 - pc[i - 1] <= 0.66, (q, c[i - 1:i + 1], pc[i - 1])
+    for z in (0, 2):
+        Pr, Cr = P.passage_destruction(mol, z, p, e, P.CR_DZ_MAX + 1)
+        assert np.all((Pr >= 0.0) & (Pr <= 1.0)) and np.all((Cr >= 0.0) & (Cr <= mol.nc * Pr * (1 + 1e-12)))
+        assert not Pr[max(mol.charges) - z + 1:].any() and not Cr[max(mol.charges) - z + 1:].any()
+
+
+def test_hybrid_takes_c2h2_through_params_alone():
+    """The pericondensed C2H2 of the hybrid is ``Params.c2h2_peri``: the chain's C2H2 channels carry its E0 (z +1, and
+    +2 with +1 below it) and dS; another value (phase 1's fit B, the 5 eV bound) changes the cations' P_C, their passages and keys, and not
+    the neutral's chain (no C2H2 for q <= 0) nor any "grid_top" passage."""
+    mol = _mol("C24H12 (18)")
+    e = np.arange(0.0, 320.5, 0.5)
+    for q in (1, 2):
+        for v in PERI.values():
+            ch = P.passage_hybrid_chain(mol, q, replace(HYBRID, c2h2_peri=v))
+            c2 = [c for c in ch.channels if c.name == "C2H2"]     # a dication's chain reaches z +1 by proton emission
+            assert {c.e0_ev for c in c2} == ({v[0], v[1]} if q == 2 else {v[0]})
+            assert all(c.ds_j_mol_k == v[2] and c.carbon == 2 for c in c2)
+    base = P.passage_hybrid(mol, 1, HYBRID, e)[0]
+    for v in ("fit_b", "bound5"):
+        p = replace(HYBRID, c2h2_peri=PERI[v])
+        assert np.all(P.passage_hybrid(mol, 1, p, e)[0] >= base - 1e-12) and np.any(P.passage_hybrid(mol, 1, p, e)[0] > 2 * base + 1e-6)
+        assert np.array_equal(P.passage_hybrid(mol, 0, p, e)[0], P.passage_hybrid(mol, 0, HYBRID, e)[0])
+        assert P._cr_key(mol, 1, p, "L") != P._cr_key(mol, 1, HYBRID, "L")
+        assert P.cr_passages(mol, 1, p, "L").beyond > P.cr_passages(mol, 1, HYBRID, "L").beyond
+        g = replace(p, passage_multifragmentation="grid_top")
+        assert np.array_equal(P.cr_passages(mol, 1, g, "L").k_node, P.cr_passages(mol, 1, Params(hot_gas=True), "L").k_node)
+
+
+def test_hybrid_charge_separation_is_an_opt_in_on_dications():
+    """``Params.passage_charge_separation`` (off by default): off, the hybrid is bitwise the same; on, it adds C2H2+ at
+    q >= 2 only (charge_separation_barrier: coronene's 7.0 / 3.8 eV at q 2 / 3, 0 or more), so the chains of q <= 1
+    are bitwise unchanged and the dication's P_C rises; the keys differ. The products past the top stay with the
+    population's Coulomb routing under both."""
+    mol = _mol("C24H12 (18)")
+    assert Params().passage_charge_separation is False
+    assert P.charge_separation_barrier(24, 2) == pytest.approx(7.0, rel=1e-12)
+    assert P.charge_separation_barrier(24, 3) == pytest.approx(3.8, rel=1e-12) and P.charge_separation_barrier(24, 9) == 0.0
+    on, e = replace(HYBRID, passage_charge_separation=True), np.arange(0.0, 320.5, 0.5)
+    off = replace(HYBRID, passage_charge_separation=False)
+    for z in (0, 2):
+        a, b = P.cr_passages(mol, z, HYBRID, "L"), P.cr_passages(mol, z, off, "L")
+        assert all(np.array_equal(x, y) for x, y in zip(a, b))
+    for q in (0, 1):
+        assert all(np.array_equal(x, y) for x, y in zip(P.passage_hybrid(mol, q, on, e), P.passage_hybrid(mol, q, HYBRID, e)))
+    assert any(c.name == "C2H2+" for c in P.passage_hybrid_chain(mol, 2, on).channels)
+    pc_on, pc_off = P.passage_hybrid(mol, 2, on, e)[0], P.passage_hybrid(mol, 2, HYBRID, e)[0]
+    assert np.all(pc_on >= pc_off - 1e-12) and np.any(pc_on > 1.5 * pc_off + 1e-12)
+    assert P._cr_key(mol, 2, on, "L") != P._cr_key(mol, 2, HYBRID, "L")

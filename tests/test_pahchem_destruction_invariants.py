@@ -75,7 +75,7 @@ def test_destruction_books_close(branch, g0):
 
 
 @pytest.mark.parametrize("branch", ["charge_averaged", "joint"])
-@pytest.mark.parametrize("routing", ["fragmentation_chain", "grid_top"])
+@pytest.mark.parametrize("routing", ["fragmentation_chain", "grid_top", "hybrid"])
 def test_destruction_books_close_with_passages(branch, routing):
     """G-book7 (clean-up topic 7, H3): with cosmic rays (zeta 1e-16) and thermal electrons and protons (1e5 K), the books
     close with the beyond passages' carbon c_b in place of N_C (cr_beyond + hot_beyond): events to 1e-12 as in G-book,
