@@ -1028,8 +1028,8 @@ class MemberChain:
             ks = kk.sum(axis=0)
             b = np.where(ks > 0, kk / np.where(ks > 0, ks, 1.0), 0.0)
             out[:, :, i] = p[None, :] * ((x[:, :, None] + follow[:, :, None] * later) * b[None]).sum(axis=1)
-        self.carbon, self.hydrogen, self.p_carbon = out[0, 0], out[1, 0], out[2, 0]
-        self._members = out
+        self.carbon, self.hydrogen, self.p_carbon = out[0, 0].copy(), out[1, 0].copy(), out[2, 0].copy()
+        self.n_members = m                      # member 0's curves only are kept (a light object for worker processes)
 
     def lost(self, energy_ev):
         """(carbon, hydrogen) expected loss of member 0 after a deposit E* [eV]."""

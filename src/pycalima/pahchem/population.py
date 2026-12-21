@@ -1409,6 +1409,24 @@ def passage_hybrid_chain(mol, q, params):
     return mol._cache[key]
 
 
+def _hybrid_warm(states, params):
+    """Build ``passage_hybrid_chain`` of every product charge of ``states`` [(mol, z)] (z ... min(top, z + CR_DZ_MAX))
+    in this process, under "hybrid", before the passages go to worker processes (``_light`` sends them along): else
+    each job rebuilds the chains of its products (C216H36: ~30 per state, ion and temperature)."""
+    if params.passage_multifragmentation != "hybrid":
+        return
+    for mol, z in states:
+        for q in range(z, min(max(mol.charges), z + CR_DZ_MAX) + 1):
+            passage_hybrid_chain(mol, q, params)
+
+
+def _light(mol, params):
+    """A copy of ``mol`` for a worker process: no bases, only its hybrid chains under ``params`` (``_hybrid_warm``;
+    ``impact.MemberChain`` keeps member 0's curves only, a few kB each)."""
+    return replace(mol, _cache={k: v for k, v in mol._cache.items()
+                                if isinstance(k, tuple) and len(k) == 3 and k[0] == "passage_hybrid" and k[2] == params})
+
+
 def passage_hybrid(mol, q, params, e):
     """(P_C, C, p_1) on ``e`` [eV] of a passage's product of charge q under "hybrid": the probability that it loses
     carbon, its expected carbon loss, and the probability that its first loss is one the population books on a product
@@ -4713,8 +4731,9 @@ class Population:
         if workers > 1 and len(todo) > 2:
             from concurrent.futures import ProcessPoolExecutor
 
+            _hybrid_warm([(t[0], t[1]) for t in todo], self.p)
             with ProcessPoolExecutor(max_workers=workers) as ex:     # light copies: no bases travel to the workers
-                for t, r in zip(todo, ex.map(_build_cr, [(replace(t[0], _cache={}), t[1], self.p, t[4]) for t in todo])):
+                for t, r in zip(todo, ex.map(_build_cr, [(_light(t[0], self.p), t[1], self.p, t[4]) for t in todo])):
                     keep(t, r)
         else:
             for t in todo:
@@ -4799,8 +4818,9 @@ class Population:
         if workers > 1 and len(todo) > 2:
             from concurrent.futures import ProcessPoolExecutor
 
+            _hybrid_warm([(m, z) for m, z, *_ in todo], self.p)
             with ProcessPoolExecutor(max_workers=workers) as ex:
-                jobs = [(replace(m, _cache={}), z, self.p, t, ion) for m, z, ion, *_ in todo]
+                jobs = [(_light(m, self.p), z, self.p, t, ion) for m, z, ion, *_ in todo]
                 for t_, r in zip(todo, ex.map(_build_hot, jobs)):
                     keep(t_, r)
         else:

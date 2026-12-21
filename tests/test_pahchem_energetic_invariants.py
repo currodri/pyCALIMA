@@ -651,3 +651,18 @@ def test_hybrid_charge_separation_is_an_opt_in_on_dications():
     pc_on, pc_off = P.passage_hybrid(mol, 2, on, e)[0], P.passage_hybrid(mol, 2, HYBRID, e)[0]
     assert np.all(pc_on >= pc_off - 1e-12) and np.any(pc_on > 1.5 * pc_off + 1e-12)
     assert P._cr_key(mol, 2, on, "L") != P._cr_key(mol, 2, HYBRID, "L")
+
+
+def test_hybrid_chains_travel_to_the_workers():
+    """``_hybrid_warm`` builds a state's product chains in the parent and ``_light`` sends them, alone and small, with
+    the molecule to the worker processes (else each job rebuilds them: C216H36 ~30 per state, ion and T); none for
+    another routing."""
+    import pickle
+
+    mol = _mol("C24H12 (18)")
+    P._hybrid_warm([(mol, 0)], HYBRID)
+    lt = P._light(mol, HYBRID)
+    keys = set(lt._cache)
+    assert keys == {("passage_hybrid", q, HYBRID) for q in range(0, max(mol.charges) + 1)}
+    assert len(pickle.dumps(dict(lt._cache))) < 1e6
+    assert not P._light(mol, Params(hot_gas=True))._cache
