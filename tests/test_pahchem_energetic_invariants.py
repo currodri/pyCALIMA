@@ -422,10 +422,13 @@ def test_passage_routing_moves_products_to_beyond_and_conserves_the_passages():
 
 def test_default_routing_is_grid_top_and_the_passages_of_d74443d():
     """The user's decision of 2026-12-18 (holding position D2b(i), UNRESOLVED U49): the default routing is "grid_top",
-    bitwise the passages of d74443d, before H2 (review 7-H, finding 5: stored there by its tree, so the test can fail),
-    for C24H12 at z 0 and +2: ``cr_passages`` (L, H), ``hot_passages`` (1e5 K) and ``hot_ion_passages`` (H+, 3e4 K):
-    k_node, beyond and heat; the beyond carbon N_C per beyond passage, and no gas-side book (nothing routed, no
-    charge-beyond product: C24H12 is not emission-limited)."""
+    the passages of d74443d, before H2 (review 7-H, finding 5: stored there by its tree, so the test can fail), for
+    C24H12 at z 0 and +2: ``cr_passages`` (L, H), ``hot_passages`` (1e5 K) and ``hot_ion_passages`` (H+, 3e4 K). Bitwise
+    on the machine that wrote them (macOS arm64); across platforms k_node and heat to 1e-13 of their largest entry
+    (Linux x86-64: <= 8e-15) and beyond to 1e-3 (the thermal electrons' is ~1e-12 of their passages, a round-off
+    remainder: 1.3e-4 on Linux), where "fragmentation_chain" moves k_node by >= 1.7e-3 and beyond by > 20x. The beyond
+    carbon N_C per beyond passage, and no gas-side book (nothing routed, no charge-beyond product: C24H12 is not
+    emission-limited)."""
     mol, p = _mol("C24H12 (18)"), Params(hot_gas=True)
     assert Params().passage_multifragmentation == "grid_top"
     ref = np.load(Path(__file__).parent / "data" / "pahchem_passages_d74443d.npz")
@@ -435,7 +438,11 @@ def test_default_routing_is_grid_top_and_the_passages_of_d74443d():
         for k, f in calls.items():
             a = f(z)
             for i, nm in enumerate(("k_node", "beyond", "heat")):
-                assert np.array_equal(np.asarray(a[i], dtype=float), ref[f"{z}/{k}/{nm}"]), (z, k, nm)
+                x, y = np.asarray(a[i], dtype=float), ref[f"{z}/{k}/{nm}"]
+                if nm == "beyond":
+                    np.testing.assert_allclose(x, y, rtol=1e-3, atol=0.0, err_msg=f"{z} {k}")
+                else:
+                    np.testing.assert_allclose(x, y, rtol=0.0, atol=1e-13 * np.abs(y).max(), err_msg=f"{z} {k} {nm}")
             assert a[3] == mol.nc * a[1] and a[4] == 0.0 and a[5] == 0.0 and not a[6].any()
 
 
