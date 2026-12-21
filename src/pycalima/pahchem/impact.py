@@ -964,6 +964,79 @@ class FragmentationChain:
         return np.interp(np.asarray(energy_ev, dtype=float), self.e, self.radiated)
 
 
+class MemberChain:
+    """``FragmentationChain``'s recursion on a graph of members (clean-up topic 7-R, phase 2; the engine of the
+    population's "hybrid" routing, ``population.passage_hybrid_chain``).
+
+    Member m (a hydrogenation state at a charge) opens channel c with ``enabled[c, m]``; c then takes its x_c atoms and
+    leads to member ``dest[c, m]``, at rate k_c(E) ``scale[c, m]`` (``k[c]`` on ``e``, the member's path degeneracy in
+    ``scale``). With the member's survival 1 - p_m(E) (``p_diss[m]``: no loss before the IR cools it) and kinetic release
+    kT_m(E) (``kt[m]``)::
+
+        X(m, E) = p_m(E) sum_c b_cm(E) [x_c + X(dest_cm, E - E0_c - kT_m(E))],   b_cm = k_c s_cm / sum_c' k_c' s_c'm
+
+    for the carbon C and hydrogen H lost; a ``terminal`` channel ends the chain (no X after it). Besides, the
+    probability that at least one C is lost,
+
+        P_C(m, E) = p_m(E) sum_c b_cm(E) [1 if x_c^C > 0 else P_C(dest_cm, E - E0_c - kT_m(E))],
+
+    and ``p_first``: member 0's probability that its first loss is one of the ``first`` channels, p_0 sum_first b_c0.
+    ``FragmentationChain`` is the case of one charge, its H ladder (dest = h + x_c^H) and one survival per channel set;
+    its daughters keep the parent's rates, here the caller chooses them member by member. Solved upward on ``e``
+    (uniform), as ``FragmentationChain._solve`` (a mixture of outcomes at one E by its mean residual energy)."""
+
+    def __init__(self, e, channels, k, scale, enabled, dest, p_diss, kt, terminal=None, first=None):
+        self.e = np.asarray(e, dtype=float)
+        self.channels = tuple(channels)
+        nc_, n = len(self.channels), self.e.size
+        k = np.asarray(k, dtype=float)
+        scale, enabled, dest = (np.asarray(scale, dtype=float), np.asarray(enabled, dtype=bool),
+                                np.asarray(dest, dtype=int))
+        p_diss, kt = np.asarray(p_diss, dtype=float), np.asarray(kt, dtype=float)
+        m = enabled.shape[1]
+        if (k.shape != (nc_, n) or scale.shape != (nc_, m) or dest.shape != (nc_, m) or p_diss.shape != (m, n)
+                or kt.shape != (m, n)):
+            raise ValueError("MemberChain: k [c, E], scale, enabled, dest [c, m], p_diss and kt [m, E] disagree")
+        if np.any((dest < 0) | (dest >= m)) or np.any(k < 0.0) or np.any(scale < 0.0):
+            raise ValueError("MemberChain: dest outside the members, or negative rates")
+        if np.any((p_diss < 0.0) | (p_diss > 1.0)):
+            raise ValueError("MemberChain: p_diss outside [0, 1]")
+        term = np.zeros(nc_, bool) if terminal is None else np.asarray(terminal, dtype=bool)
+        first = np.zeros(nc_, bool) if first is None else np.asarray(first, dtype=bool)
+        se = scale * enabled                                                       # [c, m]
+        k0 = k * se[:, :1]                                                         # member 0's [c, E]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            k0s = k0.sum(axis=0)
+            self.p_first = p_diss[0] * np.where(k0s > 0, k0[first].sum(axis=0) / np.where(k0s > 0, k0s, 1.0), 0.0)
+        de = self.e[1] - self.e[0]
+        e0 = np.array([c.e0_ev for c in self.channels])
+        carbon = np.array([c.carbon for c in self.channels], dtype=float)
+        x = np.array([carbon, [c.hydrogen for c in self.channels], (carbon > 0).astype(float)])   # [q, c]
+        follow = np.array([np.ones(nc_), np.ones(nc_), (carbon == 0).astype(float)])         # P_C stops at a C loss
+        out = np.zeros((3, m, n))
+        for i in range(n):
+            p = p_diss[:, i]
+            if not np.any(p > 0.0):
+                continue
+            rest = self.e[i] - e0[:, None] - kt[None, :, i]                          # [c, m]
+            j = np.clip(np.floor(rest / de).astype(int), 0, i - 1 if i > 0 else 0)
+            j1 = np.minimum(j + 1, i - 1 if i > 0 else 0)
+            frac = np.clip(rest / de - j, 0.0, 1.0)
+            later = out[:, dest, j] * (1.0 - frac)[None] + out[:, dest, j1] * frac[None]   # [q, c, m]
+            later = np.where(((rest >= 0.0) & ~term[:, None] & enabled)[None], later, 0.0)
+            kk = k[:, i, None] * se                                                # [c, m]
+            ks = kk.sum(axis=0)
+            b = np.where(ks > 0, kk / np.where(ks > 0, ks, 1.0), 0.0)
+            out[:, :, i] = p[None, :] * ((x[:, :, None] + follow[:, :, None] * later) * b[None]).sum(axis=1)
+        self.carbon, self.hydrogen, self.p_carbon = out[0, 0], out[1, 0], out[2, 0]
+        self._members = out
+
+    def lost(self, energy_ev):
+        """(carbon, hydrogen) expected loss of member 0 after a deposit E* [eV]."""
+        E = np.asarray(energy_ev, dtype=float)
+        return np.interp(E, self.e, self.carbon), np.interp(E, self.e, self.hydrogen)
+
+
 #: Chabot+20 Fig. 7 (C60, after Qian+13 and Martin+08): the internal energy [eV] at which multifragmentation and fission
 #: are equally probable, 105 eV at q = 3 and 60 eV at q = 5 (read from the figure, +-5 eV). Chabot+20 scale it to every
 #: size as Q/N_C and E*/N_C; along their CR internal energy (~20 eV per charge) it crosses at Q/N_C ~ 4/60, the
