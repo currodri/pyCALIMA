@@ -673,8 +673,14 @@ def test_hybrid_charge_separation_is_an_opt_in_on_dications():
     population's Coulomb routing under both."""
     mol = _mol("C24H12 (18)")
     assert Params().passage_charge_separation is False
+    # the larger of Huo's dissociation-energy law and Holm+11's barrier law (U51): coronene 7.0 / 4.54 / 3.95 eV at
+    # q 2 / 3 / 4; it vanishes only past q = 2.19 sqrt(N_C) (C216: q 33, above its top 29), where the first law alone
+    # reached 0 at q 13
     assert P.charge_separation_barrier(24, 2) == pytest.approx(7.0, rel=1e-12)
-    assert P.charge_separation_barrier(24, 3) == pytest.approx(3.8, rel=1e-12) and P.charge_separation_barrier(24, 9) == 0.0
+    assert P.charge_separation_barrier(24, 3) == pytest.approx(6.30 - 2.88 * 3 / np.sqrt(24), rel=1e-12)
+    assert abs(P.charge_separation_barrier(24, 3) - 4.536) < 1e-3 and abs(P.charge_separation_barrier(24, 4) - 3.948) < 1e-3
+    assert P.charge_separation_barrier(216, 13) > 3.0 and P.charge_separation_barrier(216, 29) > 0.5
+    assert P.charge_separation_barrier(216, 33) == 0.0
     on, e = replace(HYBRID, passage_charge_separation=True), np.arange(0.0, 320.5, 0.5)
     # off (the default): no C2H2+ channel in any chain, built afresh (a cache-free copy, so nothing is shared with
     # the chains below), and the hybrid's keys and passages

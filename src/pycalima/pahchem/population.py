@@ -1179,8 +1179,9 @@ CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 320.0
 #: destroyed by Params.passage_multifragmentation go to beyond; 10, D3 fix: the beyond passages' carbon; 11, review 7-H:
 #: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes; 12, topic 7-R phase 2: the "hybrid"
 #: routing and Params.passage_charge_separation, in ``_routing_key``; 13, review P2 R1: a fold counts as destroyed; 14,
-#: U50: the hybrid's "H first" smoothed multifragmentation switch)
-CR_VERSION = 14
+#: U50: the hybrid's "H first" smoothed multifragmentation switch; 15, U51: the charge-separation barrier takes Holm+11's
+#: barrier law as a floor)
+CR_VERSION = 15
 
 
 #: charges an emission-limited molecule's passages are followed past max(CR_DZ_MAX, top - z), so that D3's Cp_atoms
@@ -1275,10 +1276,10 @@ PASSAGE_MF_BOND_EV = 7.4
 #: eq. 12 does not see (LIT 7-R Q5: N_H (4.4 + ~1) eV; Chabot's skeletons are bare)
 PASSAGE_MF_H_KE_EV = 1.0
 #: (a [eV], b [eV], N_ref) of the C2H2+ charge-separation channel (``Params.passage_charge_separation``), q >= 2:
-#: E0 = max(0, a - b q sqrt(N_ref / N_C)), through Huo+22 (PRA 106, 063104) Fig. 7c's coronene barriers, 7.0 eV at q 2
-#: and 3.8 eV at q 3 (0.6 eV at q 4, where they have < 1 eV), with the charge over the disc's radius, q / sqrt(N_C), as
-#: ``impact.FISSION_BARRIER``'s Coulomb lowering. An assumption: one molecule computed, no size dependence known beyond
-#: it. The transition state is the molecule's neutral-fragment C2H2 one (``Params.c2h2_peri`` / ``c2h2_loss``'s dS,
+#: max(0, a - b q sqrt(N_ref / N_C)), through Huo+22 (PRA 106, 063104) Fig. 7c's coronene dissociation energies, 7.0 eV
+#: at q 2 and 3.8 eV at q 3 (0.6 eV at q 4, where they have 1.0), with the charge over the disc's radius, q / sqrt(N_C),
+#: as ``impact.FISSION_BARRIER``'s Coulomb lowering: a lower bound, E0 is its maximum with that barrier law
+#: (``charge_separation_barrier``, U51). The transition state is the molecule's neutral-fragment C2H2 one (``Params.c2h2_peri`` / ``c2h2_loss``'s dS,
 #: PASSAGE_CS_DS without one), degeneracy 1: an assumption too
 PASSAGE_CS_BARRIER = (13.4, 3.2, 24.0)
 PASSAGE_CS_DS = 53.6
@@ -1287,15 +1288,18 @@ PASSAGE_HYBRID_DE_CM = 100.0
 
 
 def charge_separation_barrier(nc, q):
-    """E0 [eV] of the C2H2+ charge separation at charge q >= 2 (PASSAGE_CS_BARRIER).
+    """E0 [eV] of the C2H2+ charge separation at charge q >= 2: the larger of PASSAGE_CS_BARRIER's law, max(0, 13.4 -
+    3.2 q sqrt(24 / N_C)), and Holm+11's barrier law ``impact.fission_barrier`` (6.30 - 2.88 q / sqrt(N_C), the proton
+    emission's).
 
-    Warning (UNRESOLVED U51; the user's decision: kept opt-in): the law is anchored only at coronene, q = 2 and 3
-    (Huo+22). For large N_C it reaches 0 far below the molecule's top charge (C216H36 from q 13, against a top of 29),
-    where products then emit C2H2+ without a barrier, step after step: in hot gas at >= 1e6 K this alone makes N_C >= 100
-    lose carbon 30-800x faster than Micelotta+10b (routing phase 3). Not meant for use beyond coronene-size dications
-    until anchored at high q."""
+    UNRESOLVED U51, the user's decision of 2026-12-21 after LIT SIZE B2-B5: the first law was fitted to Huo+22's
+    adiabatic dissociation energies for coronene (q 2-3: 7.0, 3.8 eV), a lower bound on the barrier (the transition
+    state lies above the products). Alone it reached 0 far below the top charge for large N_C (C216 from q 13, top 29).
+    Holm's barrier law (computed transition states, anthracene's C2H2+ within 0.5-1 eV of it) vanishes near q =
+    2.2 sqrt(N_C), just above the top. Coronene: 7.0 / 4.54 / 3.95 eV at q 2 / 3 / 4. Confidence C for the form, D
+    beyond N_C 24 and q > 5. Still opt-in (``Params.passage_charge_separation``)."""
     a, b, n_ref = PASSAGE_CS_BARRIER
-    return max(0.0, a - b * float(q) * np.sqrt(n_ref / float(nc)))
+    return max(0.0, a - b * float(q) * np.sqrt(n_ref / float(nc)), float(impact.fission_barrier(nc, q)))
 
 
 def _hybrid_members(mol, q0, params):
@@ -1686,8 +1690,8 @@ def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
 #: beyond passages' carbon; 8, the ions' deposits in [CR_E_MAX_EV, + de) keep their top-node share, review finding 4; 9,
 #: review 7-H: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes; 10, topic 7-R phase 2: the
 #: "hybrid" routing, ``_routing_key``; 11, review P2 R1: a fold counts as destroyed; 12, U50: the hybrid's "H first"
-#: smoothed multifragmentation switch)
-HOT_VERSION = 12
+#: smoothed multifragmentation switch; 13, U51: the charge-separation barrier takes Holm+11's barrier law as a floor)
+HOT_VERSION = 13
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
