@@ -243,8 +243,16 @@ class Params:
     # on population.passage_fc_channels, Micelotta+10b's comparison set (C2 at 4.6 eV), not topic 6's barriers
     # (c2h2_peri 7.86 / 7.05 eV, the bare skeleton's Leger+89 channels; with those, C24++ gives 0.28x (CR) and 0.10x
     # (hot electrons) Chabot's events, topic 7 A3(ii)-bis); "chabot20" (D2b(ii)): every product with
-    # E* >= impact.multifragmentation_energy(N_C, its charge), N_C carbon
+    # E* >= impact.multifragmentation_energy(N_C, its charge), N_C carbon; "hybrid" (clean-up topic 7-R, phase 2): the
+    # population's own loss chain per product charge (population.passage_hybrid_chain: H, H2, C2H2 by structure and
+    # charge, proton emission, then the bare skeleton's Leger+89 channels and fold; impact.MemberChain), P_C = 1 above
+    # population.PASSAGE_MF_EV_PER_ATOM (N_C + N_H) with Chabot+20 eq. 12's carbon (population.passage_hybrid), net of
+    # the first event the population books itself (population.passage_destruction)
     passage_multifragmentation: str = "grid_top"
+    # population, "hybrid" only: a C2H2+ charge-separation channel for products at q >= 2 (population.
+    # charge_separation_barrier: Huo+22 Fig. 7c's coronene 7.0 / 3.8 eV at q 2 / 3, scaled by q / sqrt(N_C); the neutral
+    # fragment's C2H2 transition state). Assumptions both; False: none (clean-up topic 7-R, phase 2)
+    passage_charge_separation: bool = False
     # population only: C2H2 loss of PAHs with catacondensed end rings (a quartet of edge H), the loss of their first carbon:
     # RRKM (E0 [eV], dS(1000 K) [J/K/mol]) of Ling & Lifshitz 1998 Table 2 (anthracene+: 4.50 eV, +12.8 eu, a loose
     # transition state, path degeneracy 1 for its two end rings; phenanthrene+ 3.99 eV, +12.3 eu, x19-52 faster at a

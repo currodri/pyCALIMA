@@ -1177,8 +1177,9 @@ CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 320.0
 #: C1-C2: Params.photoelectron_partition and the module constants read, ``_collision_constants``, in the key; 7, G-1:
 #: a close ionisation keeps the distant hole; 8, M2: the nuclei at 0.51 of the protons' ionisation; 9, H2: the products
 #: destroyed by Params.passage_multifragmentation go to beyond; 10, D3 fix: the beyond passages' carbon; 11, review 7-H:
-#: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes)
-CR_VERSION = 11
+#: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes; 12, topic 7-R phase 2: the "hybrid"
+#: routing and Params.passage_charge_separation, in ``_routing_key``)
+CR_VERSION = 12
 
 
 #: charges an emission-limited molecule's passages are followed past max(CR_DZ_MAX, top - z), so that D3's Cp_atoms
@@ -1220,7 +1221,7 @@ def cr_passages(mol, z, params, protons="L", n_h2=None):
 
 
 #: the routings of ``Params.passage_multifragmentation`` (``passage_destruction``)
-PASSAGE_ROUTINGS = ("fragmentation_chain", "chabot20", "grid_top")
+PASSAGE_ROUTINGS = ("fragmentation_chain", "chabot20", "grid_top", "hybrid")
 #: the lowest E* [eV] a passage's product is destroyed at under "fragmentation_chain" (opt-in, D2b(iv); the default
 #: "grid_top" routes nothing inside the grid, an underestimate above ~50 eV; the routing is under study, U49)
 PASSAGE_FC_MIN_EV = 30.0
@@ -1253,6 +1254,186 @@ def passage_fc_carbon(mol, z, params, e):
     return np.interp(e, ef, c)
 
 
+# -- "hybrid" (clean-up topic 7-R, phase 2; opt-in): the population's own loss chain, multifragmentation above it ----
+#: the per-atom E* of the multifragmentation switch [eV per (C + H) atom]: Chabot+20 Fig. 7's onset (C60 3+ to 5+,
+#: Martin+08 and Qian+13) taken to q -> 0 linearly in Q^2 / N and carried to PAHs at equal canonical temperature, which
+#: a count per (C + H) atom holds to 0-7 % (routing phase 1, T4: 1.3, range 1.15-1.5, for q 1-2; 47 eV for C24H12,
+#: 94 eV for C54H18). Used at every charge (q <= 0 and q >= 3 extrapolated)
+PASSAGE_MF_EV_PER_ATOM = 1.3
+#: Chabot+20 eq. 12's mean energy per fragment [eV]: their C60 value (the vaporisation heat of bulk carbon). It fits
+#: C60's mean large-fragment size below 100 eV (10-20 % low) and is 2x low at 250 eV, where 10 eV fits (their Fig. 8);
+#: on PAHs smaller values fit (coronene's large fragments after He2+, Lawicki+11: 5-6 eV). 7.4 lies between the two
+#: and holds where the routed products lie: the passages' E* spectra fall steeply, most products being below 100 eV
+PASSAGE_MF_BOND_EV = 7.4
+#: the kinetic energy each lost H carries away [eV]: with the H-loss barrier (``Params.h_even``), the E* per H lost that
+#: eq. 12 does not see (LIT 7-R Q5: N_H (4.4 + ~1) eV; Chabot's skeletons are bare)
+PASSAGE_MF_H_KE_EV = 1.0
+#: (a [eV], b [eV], N_ref) of the C2H2+ charge-separation channel (``Params.passage_charge_separation``), q >= 2:
+#: E0 = max(0, a - b q sqrt(N_ref / N_C)), through Huo+22 (PRA 106, 063104) Fig. 7c's coronene barriers, 7.0 eV at q 2
+#: and 3.8 eV at q 3 (0.6 eV at q 4, where they have < 1 eV), with the charge over the disc's radius, q / sqrt(N_C), as
+#: ``impact.FISSION_BARRIER``'s Coulomb lowering. An assumption: one molecule computed, no size dependence known beyond
+#: it. The transition state is the molecule's neutral-fragment C2H2 one (``Params.c2h2_peri`` / ``c2h2_loss``'s dS,
+#: PASSAGE_CS_DS without one), degeneracy 1: an assumption too
+PASSAGE_CS_BARRIER = (13.4, 3.2, 24.0)
+PASSAGE_CS_DS = 53.6
+#: the IR cascade's bin [cm^-1] of the hybrid chain's survival (``FragmentationChain``'s)
+PASSAGE_HYBRID_DE_CM = 100.0
+
+
+def charge_separation_barrier(nc, q):
+    """E0 [eV] of the C2H2+ charge separation at charge q >= 2 (PASSAGE_CS_BARRIER)."""
+    a, b, n_ref = PASSAGE_CS_BARRIER
+    return max(0.0, a - b * float(q) * np.sqrt(n_ref / float(nc)))
+
+
+def _hybrid_members(mol, q0, params):
+    """The hybrid chain's graph for a product of charge q0: (channel specs [(Channel, kind, form, A or dS, terminal,
+    booked)], members [(kind, [(channel index, path degeneracy, member reached)])]). Member b (N_H + 1) + h is the
+    member with h H lost at charge q0 - b; b runs to charge 0 (proton emission and charge separation lower it by one;
+    q0 <= 0 has one block). The channels are the population's:
+
+    - h < N_H, on the ladder: H with ``_h_values`` (h_even / h_odd by parity, degeneracy the member's N_H or 1), H2
+      (``Params.h2``, degeneracy 2) where the basis ladder has it (an even number lost, N_H > the solo H), and
+      ``loss_extras``' "C2H2" (end ring or pericondensed by structure and charge; none for q <= 0) and "Hp" (to charge
+      q - 1); with ``Params.passage_charge_separation`` C2H2+ (q >= 2, ``charge_separation_barrier``, to q - 1);
+    - h = N_H, the bare skeleton: ``bare_channels`` (C, C2, C3 lost, the member unchanged: the carbon channels are not
+      depleted; "fold" ends the chain).
+
+    "booked": the channels the population itself counts on a product it keeps (the first event's C2H2 of its response;
+    the bare channels of a molecule without H), ``passage_hybrid``."""
+    nh, per = mol.nh, mol.nh + 1
+    qs = list(range(q0, -1, -1)) if q0 >= 1 else [q0]
+    index, specs, members = {}, [], []
+
+    def chan(key, ch, kind, form, par, terminal=False, booked=False):
+        if key not in index:
+            index[key] = len(specs)
+            specs.append((ch, kind, form, par, terminal, booked))
+        return index[key]
+
+    cata = mol.edges.get("quartet", 0) > 0
+    own = params.c2h2_loss if cata else params.c2h2_peri
+    ds_cs = float(own[-1]) if own is not None else PASSAGE_CS_DS
+    for b, q in enumerate(qs):
+        for h in range(per):
+            n_h, m, row = nh - h, b * per + h, []
+            if n_h == 0:
+                for name, n, form, a, e0 in bare_channels(mol, params):
+                    c = chan(("bare", name), impact.Channel(name, e0, a if form != "ilt" else 0.0, 1.0, 1600.0, n, 0),
+                             "bare", form, a, terminal=(name == "fold"), booked=(nh == 0 and n > 0))
+                    row.append((c, 1.0, m))
+                members.append(("bare", row))
+                continue
+            (e0, ds), deg = _h_values(n_h, params.h_even, params.h_odd, nh % 2 == 1)
+            row.append((chan(("H", e0, ds), impact.Channel("H", e0, ds, 1.0, 3050.0, 0, 1), "ladder", "rrkm", ds),
+                        float(deg), m + 1))
+            if h % 2 == 0 and n_h >= 2 and n_h > mol.edges.get("solo", 0):
+                e0, ds = params.h2
+                row.append((chan(("H2",), impact.Channel("H2", e0, ds, 1.0, 3050.0, 0, 2), "ladder", "rrkm", ds),
+                            2.0, m + 2))
+            for name, e0, ds, deg, coord in loss_extras(mol, q, n_h, params):
+                if name == "C2H2":
+                    c = chan(("C2H2", e0, ds, coord), impact.Channel("C2H2", e0, ds, 1.0, coord, 2, 2), "ladder", "rrkm",
+                             ds, booked=True)
+                    row.append((c, float(deg), m + 2))
+                elif name == "Hp":
+                    c = chan(("Hp", e0, ds, coord), impact.Channel("Hp", e0, ds, 1.0, coord, 0, 1), "ladder", "rrkm", ds)
+                    row.append((c, float(deg), m + per + 1))
+            if params.passage_charge_separation and q >= 2 and n_h >= 2:
+                e0 = charge_separation_barrier(mol.nc, q)
+                c = chan(("C2H2+", e0, ds_cs), impact.Channel("C2H2+", e0, ds_cs, 1.0, 1600.0, 2, 2), "ladder", "rrkm",
+                         ds_cs)
+                row.append((c, 1.0, m + per + 2))
+            members.append(("ladder", row))
+    return specs, members
+
+
+def _hybrid_k(freqs, spec, energy_ev):
+    """k(E) [s^-1] of one hybrid channel (degeneracy 1) on ``freqs``: RRKM with Whitten-Rabinovitch counts, or the
+    inverse-Laplace form A rho(E - E0) / rho(E) of ``bare_channels``' "ilt" (Leger+89 eq. 8), both as
+    ``impact.FragmentationChain``'s."""
+    ch, _, form, a, *_ = spec
+    if form != "ilt":
+        return impact.rrkm_whitten_rabinovitch(freqs, ch, energy_ev)
+    E = np.maximum(np.asarray(energy_ev, dtype=float), 1e-3) * dos.CM_PER_EV
+    e0 = ch.e0_ev * dos.CM_PER_EV
+    lr = dos.whitten_rabinovitch(freqs, E)[1]
+    lr0 = dos.whitten_rabinovitch(freqs, np.maximum(E - e0, 1e-3))[1]
+    return np.where(E > e0, a * np.exp(lr0 - lr), 0.0)
+
+
+def passage_hybrid_chain(mol, q, params):
+    """``impact.MemberChain`` of a passage's product of charge q (``_hybrid_members``' graph), on 0 ... CR_E_MAX_EV at
+    PASSAGE_FC_DE_EV, cached on the molecule per (q, params). Rates, survival and kinetic release: the ladder's on the
+    charge-q state's modes and scaled Einstein A (its daughters keep them, ``FragmentationChain``'s assumption, at every
+    charge the chain reaches), the bare skeleton's on ``bare_species(mol, q)``'s. A member's survival is its channel
+    set's IR cascade (``energy_me.CascadeModel.photon_yields``, to CR_E_MAX_EV) at the path degeneracies of the first
+    member holding that set (the most H; its branching takes its own); no recurrent fluorescence. ``first``: the
+    "booked" channels."""
+    key = ("passage_hybrid", q, params)
+    if key not in mol._cache:
+        specs, members = _hybrid_members(mol, q, params)
+        e = np.arange(0.0, CR_E_MAX_EV + 0.5 * PASSAGE_FC_DE_EV, PASSAGE_FC_DE_EV)
+        sp, bsp = mol.species[q], bare_species(mol, q)
+        modes = {"ladder": (np.asarray(sp.freqs_cm, dtype=float), _einstein_a(sp, params)),
+                 "bare": (np.asarray(bsp.freqs_cm, dtype=float), _einstein_a(bsp, params))}
+        cms = {kind: energy_me.CascadeModel(f_, a_, e_max_cm=e[-1] * dos.CM_PER_EV, de_cm=PASSAGE_HYBRID_DE_CM)
+               for kind, (f_, a_) in modes.items() if any(mk == kind for mk, _ in members)}
+        k = np.array([_hybrid_k(modes[s[1]][0], s, e) for s in specs])
+        kc = {kind: np.array([_hybrid_k(modes[kind][0], s, cm.energy_cm / dos.CM_PER_EV) if s[1] == kind else
+                              np.zeros(cm.n) for s in specs]) for kind, cm in cms.items()}
+        kts = {}
+        for kind, (f_, _) in modes.items():
+            log_rho = dos.whitten_rabinovitch(f_, np.maximum(e, 1e-3) * dos.CM_PER_EV)[1]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                kt = 1.0 / (np.gradient(log_rho, e * dos.CM_PER_EV) * dos.CM_PER_EV)
+            kts[kind] = np.nan_to_num(kt, nan=0.0, posinf=0.0, neginf=0.0)
+        n_c, n_m = len(specs), len(members)
+        scale, enabled, dest = np.zeros((n_c, n_m)), np.zeros((n_c, n_m), bool), np.zeros((n_c, n_m), int)
+        dest[:] = np.arange(n_m)[None, :]
+        p_diss, kt = np.zeros((n_m, e.size)), np.zeros((n_m, e.size))
+        sets = {}
+        for m, (kind, row) in enumerate(members):
+            for c, deg, d in row:
+                scale[c, m], enabled[c, m], dest[c, m] = deg, True, d
+            kt[m] = kts[kind]
+            sk = (kind, tuple(sorted(c for c, _, _ in row)))
+            if sk not in sets:
+                cm = cms[kind]
+                tot = sum((deg * kc[kind][c] for c, deg, _ in row), np.zeros(cm.n))
+                y = np.clip(cm.photon_yields({"all": tot})["all"], 0.0, 1.0) if row else np.zeros(cm.n)
+                sets[sk] = np.interp(e, cm.energy_cm / dos.CM_PER_EV, y)
+            p_diss[m] = sets[sk]
+        mol._cache[key] = impact.MemberChain(e, [s[0] for s in specs], k, scale, enabled, dest, p_diss, kt,
+                                             terminal=[s[4] for s in specs], first=[s[5] for s in specs])
+    return mol._cache[key]
+
+
+def passage_hybrid(mol, q, params, e):
+    """(P_C, C, p_1) on ``e`` [eV] of a passage's product of charge q under "hybrid": the probability that it loses
+    carbon, its expected carbon loss, and the probability that its first loss is one the population books on a product
+    it keeps (``passage_hybrid_chain``'s ``p_first``).
+
+    Below E*_MF = PASSAGE_MF_EV_PER_ATOM (N_C + N_H), ``passage_hybrid_chain``'s P_C and C. From E*_MF the molecule
+    multifragments: P_C = 1, and C the larger of the chain's and Chabot+20 eqs. 12-15's, N_f = E'/E_bond (5/6)(1 -
+    q / N_C) fragments (q at most the top: eq. 13's Coulomb fragments are none) on E' = E* - H(E*) (E0_H +
+    PASSAGE_MF_H_KE_EV), the E* left once the chain's H(E*) are lost, half of them C2 and half sharing the rest: the
+    carbon outside the largest, N_f for N_f <= 2 and N_C - 2 (N_C - N_f) / N_f above. The larger, because eq. 12 on
+    E' reaches the chain's carbon only above the switch (C24H12: E' > 0 from ~65 eV), and the sequential losses are a
+    floor. C is capped at N_C."""
+    ch = passage_hybrid_chain(mol, q, params)
+    e = np.asarray(e, dtype=float)
+    pc, c = np.interp(e, ch.e, ch.p_carbon), np.interp(e, ch.e, ch.carbon)
+    hl, p1 = np.interp(e, ch.e, ch.hydrogen), np.interp(e, ch.e, ch.p_first)
+    nc = float(mol.nc)
+    nf = np.maximum(e - hl * (params.h_even[0] + PASSAGE_MF_H_KE_EV), 0.0) / PASSAGE_MF_BOND_EV * (5.0 / 6.0) \
+        * (1.0 - q / nc)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        c12 = np.where(nf <= 2.0, nf, nc - 2.0 * (nc - nf) / np.maximum(nf, 2.0))
+    mf = e >= PASSAGE_MF_EV_PER_ATOM * (mol.nc + mol.nh)
+    return np.where(mf, 1.0, pc), np.minimum(nc, np.where(mf, np.maximum(c, c12), c)), p1
+
+
 def passage_destruction(mol, z, params, e, n_dz):
     """(P[dz, k], C[dz, k]) for a passage's product of charge z + dz with E* = e[k] (<= CR_E_MAX_EV): the probability
     that it is destroyed (``Params.passage_multifragmentation``; it then counts in "cr_beyond" / "hot_beyond") and the
@@ -1260,7 +1441,18 @@ def passage_destruction(mol, z, params, e, n_dz):
     destroyed, an underestimate above ~50 eV; the routing is under study, UNRESOLVED U49). Clean-up topic 7, H2-H3: under
     "fragmentation_chain" P = min(1, C_FC) and C = min(N_C, C_FC(E*)) (D3's "else <C_FC>": A3(ii) measured
     <C_FC> >= N_C / 2 only beyond the grid, which keeps N_C, ``_passage_nodes``); under "chabot20" C = N_C P (the
-    molecule multifragments)."""
+    molecule multifragments).
+
+    Under "hybrid" (clean-up topic 7-R, phase 2) each product on its own charge q = z + dz, from ``passage_hybrid``'s
+    P_C, C and p_1 at every E* (no floor). A product the population keeps still loses carbon by its own first event
+    (its response's C2H2, 2 C, with probability ~p_1), so that the total stays the chain's P_C and C:
+
+        P = (P_C - p_1) / (1 - p_1)  clipped to [0, 1],   C = C_chain - 2 p_1 (1 - P)  clipped to [0, N_C P]
+
+    (p_1 the chain's, on Whitten-Rabinovitch counts, against the response's tilted Beyer-Swinehart ones: a few per cent
+    apart; routing phase 1). Products past the molecule's top charge are not routed: the population's top-charge
+    routing (``impact.coulomb_channel``: explosion, or emission back to the top) takes them, as under "grid_top", so
+    that charge separation, proton emission and the Coulomb routing count no product twice."""
     route = params.passage_multifragmentation
     if route not in PASSAGE_ROUTINGS:
         raise ValueError(f"passage_multifragmentation must be one of {PASSAGE_ROUTINGS}, not {route!r}")
@@ -1271,6 +1463,14 @@ def passage_destruction(mol, z, params, e, n_dz):
         q = z + np.arange(n_dz)[:, None]
         p = (e[None, :] >= impact.multifragmentation_energy(mol.nc, q)).astype(float)
         return p, mol.nc * p
+    if route == "hybrid":
+        P_, C_ = np.zeros((n_dz, e.size)), np.zeros((n_dz, e.size))
+        for dz in range(min(n_dz, max(mol.charges) - z + 1)):
+            pc, c, p1 = passage_hybrid(mol, z + dz, params, e)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                P_[dz] = np.clip(np.where(p1 < 1.0, (pc - p1) / (1.0 - p1), 1.0), 0.0, 1.0)
+            C_[dz] = np.clip(c - 2.0 * p1 * (1.0 - P_[dz]), 0.0, float(mol.nc) * P_[dz])
+        return P_, C_
     c = np.where(e >= PASSAGE_FC_MIN_EV, passage_fc_carbon(mol, z, params, e), 0.0)
     return (np.broadcast_to(np.minimum(1.0, c), (n_dz, e.size)),
             np.broadcast_to(np.minimum(float(mol.nc), c), (n_dz, e.size)))
@@ -1285,6 +1485,21 @@ def _routing_key(mol, z, params):
         sp = mol.species[z]
         return (route, PASSAGE_FC_MIN_EV, PASSAGE_FC_DE_EV, tuple(passage_fc_channels(mol.nh)),
                 np.asarray(sp.freqs_cm, dtype=float), np.asarray(_einstein_a(sp, params), dtype=float))
+    if route == "hybrid":
+        from pycalima.pahchem.baseline import CARBON_LOSS
+
+        top = max(mol.charges)
+        form, frags = CARBON_LOSS[params.carbon_loss]
+        out = [route, PASSAGE_MF_EV_PER_ATOM, PASSAGE_MF_BOND_EV, PASSAGE_MF_H_KE_EV, PASSAGE_CS_BARRIER, PASSAGE_CS_DS,
+               PASSAGE_HYBRID_DE_CM, PASSAGE_FC_DE_EV, impact.FISSION_BARRIER, IE_H_EV, BARE_FOLD, BARE_FOLD_MIN_NC,
+               tuple(params.h_even), tuple(params.h_odd), tuple(params.h2), params.c2h2_loss, params.c2h2_peri,
+               params.fission, params.passage_charge_separation, form, tuple(sorted(frags.items())),
+               mol.edges.get("quartet", 0), mol.edges.get("solo", 0), top,
+               tuple(float(state_threshold(mol, q)) for q in range(0, top))]
+        for q in range(z, min(top, z + CR_DZ_MAX) + 1):     # the products' charges: each chain's modes and rates
+            for sp in (mol.species[q], bare_species(mol, q)):
+                out += [np.asarray(sp.freqs_cm, dtype=float), np.asarray(_einstein_a(sp, params), dtype=float)]
+        return tuple(out)
     return (route,)
 
 
@@ -1427,8 +1642,9 @@ def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
 #: Params.photoelectron_partition and the module constants read in the key, ``_collision_constants``, ``_ion_constants``;
 #: 4, G-1: a close ionisation keeps the distant hole; 5, I1: DS87 focusing; 6, H2: Params.passage_multifragmentation; 7, the
 #: beyond passages' carbon; 8, the ions' deposits in [CR_E_MAX_EV, + de) keep their top-node share, review finding 4; 9,
-#: review 7-H: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes)
-HOT_VERSION = 9
+#: review 7-H: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes; 10, topic 7-R phase 2: the
+#: "hybrid" routing, ``_routing_key``)
+HOT_VERSION = 10
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = {}
 
@@ -4669,8 +4885,8 @@ class Population:
     @_in_cell
     def _beyond_carbon(self, env):
         """Carbon per molecule [C s^-1] that the passages in ``cr_beyond`` + ``hot_beyond`` remove: N_C for those beyond
-        the grid (an upper bound, D3), min(N_C, C_FC(E*)) for the products ``Params.passage_multifragmentation`` routes
-        there from inside it (clean-up topic 7, the D3 book); for the charge-beyond passages of an emission-limited
+        the grid (an upper bound, D3), ``passage_destruction``'s C (min(N_C, C_FC(E*)) under "fragmentation_chain") for
+        the products ``Params.passage_multifragmentation`` routes there from inside it (clean-up topic 7, the D3 book); for the charge-beyond passages of an emission-limited
         molecule (``_routed``), one C+ per charge past the top from the bare share, as "Cp_atoms" (review 7-H, finding
         3; ``PassageNodes.past``), and none from the H-bearing share, whose steps past the top emit protons."""
         f = self.charge_matrix(env)
