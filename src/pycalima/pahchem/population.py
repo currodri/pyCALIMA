@@ -1281,7 +1281,13 @@ PASSAGE_HYBRID_DE_CM = 100.0
 
 
 def charge_separation_barrier(nc, q):
-    """E0 [eV] of the C2H2+ charge separation at charge q >= 2 (PASSAGE_CS_BARRIER)."""
+    """E0 [eV] of the C2H2+ charge separation at charge q >= 2 (PASSAGE_CS_BARRIER).
+
+    Warning (UNRESOLVED U51; the user's decision: kept opt-in): the law is anchored only at coronene, q = 2 and 3
+    (Huo+22). For large N_C it reaches 0 far below the molecule's top charge (C216H36 from q 13, against a top of 29),
+    where products then emit C2H2+ without a barrier, step after step: in hot gas at >= 1e6 K this alone makes N_C >= 100
+    lose carbon 30-800x faster than Micelotta+10b (routing phase 3). Not meant for use beyond coronene-size dications
+    until anchored at high q."""
     a, b, n_ref = PASSAGE_CS_BARRIER
     return max(0.0, a - b * float(q) * np.sqrt(n_ref / float(nc)))
 

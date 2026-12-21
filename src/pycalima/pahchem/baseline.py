@@ -251,7 +251,9 @@ class Params:
     passage_multifragmentation: str = "grid_top"
     # population, "hybrid" only: a C2H2+ charge-separation channel for products at q >= 2 (population.
     # charge_separation_barrier: Huo+22 Fig. 7c's coronene 7.0 / 3.8 eV at q 2 / 3, scaled by q / sqrt(N_C); the neutral
-    # fragment's C2H2 transition state). Assumptions both; False: none (clean-up topic 7-R, phase 2)
+    # fragment's C2H2 transition state). Assumptions both; False: none (clean-up topic 7-R, phase 2). Warning (U51):
+    # anchored only at coronene q = 2-3; the barrier reaches 0 far below the top charge for large N_C (C216 from q 13,
+    # top 29). Not meant for use beyond coronene-size dications until anchored at high q
     passage_charge_separation: bool = False
     # population only: C2H2 loss of PAHs with catacondensed end rings (a quartet of edge H), the loss of their first carbon:
     # RRKM (E0 [eV], dS(1000 K) [J/K/mol]) of Ling & Lifshitz 1998 Table 2 (anthracene+: 4.50 eV, +12.8 eu, a loose
