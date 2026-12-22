@@ -5566,6 +5566,53 @@ class Population:
                 dF[s] += (rate - baked) * (h[s, : b.shape[0]][part] @ b[part])
         return dF
 
+    def _deposit_shares(self, env):
+        """h[s, k]: the hydrogenation shares the deposits emit with, ``emission_weights`` summed over charge; with
+        ``Params.superh_emission`` "ch_split" the super-hydrogenated states folded into N_H0 again, as the joint deposits
+        emit them (``joint_deposit_powers``: as the parent; clean-up topic 8, I1 and K1)."""
+        h = self.emission_weights(env).sum(axis=1)
+        if self.p.superh_emission == "ch_split":
+            D = self.deep_weights(env)
+            for s, mol in enumerate(self.library):
+                h[s, 0] += sum(D[s][:, j].sum() for j, n in enumerate(self._extra_nh(mol)) if n > mol.nh)
+        return h
+
+    def _extra_nh(self, mol):
+        """The N_H of ``_extra_members``' states of ``mol``, in its order (``deep_weights``' columns)."""
+        K = int(self.p.superh_levels) if self.p.superh_emission == "ch_split" else 0
+        return (list(range(mol.nh - N_EMITTING, -1, -1)) if self._deep_on() else []) + [mol.nh + j for j in range(1, K + 1)]
+
+    def _deposit_bands_any(self, env, W):
+        """The deposits' band powers: the joint chain's own with ``Params.hydrogen_chain = "joint"`` (clean-up topic 8, K1;
+        ``joint_deposit_bands``), else ``_deposit_bands`` on the hydrogenation shares of ``W``."""
+        return self.joint_deposit_bands(env) if self._joint_on() else self._deposit_bands(env, W.sum(axis=1))
+
+    @_in_cell
+    def joint_deposit_bands(self, env):
+        """dF[s, band] of the joint chain's deposits (``joint_deposit_powers``' flows and rates, each emitting member's
+        modes through the band convention), summed over the joint distribution (clean-up topic 8, K1)."""
+        shape = self._shape(env)
+
+        def measure(mol, z, f_, e_):
+            return e_ @ self._window_matrix(mol, z, shape, f_)
+        return np.array(self._joint_deposit_tensor(env, measure, len(self.bands), contract=True)).reshape(
+            len(self.library), len(self.bands))
+
+    @_in_cell
+    def joint_deposit_spectra(self, env, nu_cm, fwhm_cm=None, shift_cm=None, band_shape=None):
+        """dP[s, i]: the IR spectrum of the joint chain's deposits per molecule, as ``joint_deposit_bands`` with the line
+        profiles of ``_line_spectrum`` or ``band_shape`` (clean-up topic 8, K1)."""
+        from pycalima.pahchem import spectral_fit
+
+        nu = np.asarray(nu_cm, dtype=float)
+        shape = self._shape(env)
+
+        def measure(mol, z, f_, e_):
+            if band_shape is not None:
+                return spectral_fit.shaped_spectrum(f_, e_, nu, band_shape)
+            return self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm)
+        return np.array(self._joint_deposit_tensor(env, measure, nu.size, contract=True)).reshape(len(self.library), nu.size)
+
     @_in_cell
     def deposit_modes(self, env):
         """{s: [(freqs [cm^-1], IR power per mode [cm^-1 s^-1 per molecule])]}: the modes of ``_deposit_flows``, weighted by
@@ -5803,7 +5850,7 @@ class Population:
         their products'), "rf", "bound" (E0 + KER of the losses), "dropped" (product energy not re-emitted), "floor",
         "nonemitting" (the deposits landing on the deeper states, which no member emits), and "sink_by_state" [s, slot, k]
         (bound + dropped by the member and charge they land on). Clean-up topic 8 (B2-B4, B7, B8)."""
-        h = self.emission_weights(env).sum(axis=1)
+        h = self._deposit_shares(env)
         n = len(self.library)
         out = {k: np.zeros(n) for k in ("input", "ir", "rf", "bound", "dropped", "floor", "nonemitting")}
         out["sink_by_state"] = np.zeros((n, len(self.zs), N_EMITTING))
@@ -5926,7 +5973,7 @@ class Population:
                     deep_rf[s] += w * rf_
                     bk["floor"][s] += w * (b.absorbed + b.recombination - ir_j - rf_)
         dep = self._deposit_book(env)
-        h0 = W.sum(axis=1)[:, 0]
+        h0 = self._deposit_shares(env)[:, 0]
         heat = np.zeros(n)
         for part, flows in self._flow_parts(env):
             for s, z, which, idx, rate, baked in flows:
@@ -5947,6 +5994,8 @@ class Population:
                 if z < max(mol.charges) and z + 1 in live:
                     stored[s] += float(state_threshold(mol, z)) * (env.g0 * k_up[s, i] * O[s, i] - cap[s, i + 1] * O[s, i + 1])
         out["ionisation_stored"] = stored * dos.CM_PER_EV
+        if self._joint_on():                            # K1: the joint chain's deposits, as band_fluxes adds them
+            dep = dict(dep, ir=np.array(self._joint_deposit_tensor(env, contract=True)).reshape(n))
         out |= {"ir_bases": bk["ir"], "ir_deposits": dep["ir"], "rf_bases": bk["rf"], "rf_deposits": dep["rf"],
                 "ir_deep": deep_ir, "rf_deep": deep_rf,
                 "bound": bk["bound"] + dep["bound"], "dropped": bk["dropped"] + dep["dropped"],
@@ -6053,9 +6102,7 @@ class Population:
         super-hydrogenated ones with ``Params.superh_emission`` "ch_split" (I1). The joint shares with
         ``Params.hydrogen_chain = "joint"``, else ``_charge_deh``'s f(Z) times the chain's f(N_H), as ``emission_weights``
         splits the ladder's."""
-        K = int(self.p.superh_levels) if self.p.superh_emission == "ch_split" else 0
-        nhs = [(list(range(mol.nh - N_EMITTING, -1, -1)) if self._deep_on() else []) + [mol.nh + j for j in range(1, K + 1)]
-               for mol in self.library]           # the N_H of ``_extra_members``, in its order
+        nhs = [self._extra_nh(mol) for mol in self.library]
         out = [np.zeros((len(self.zs), len(n))) for n in nhs]
         if not any(nhs):
             return out
@@ -7099,7 +7146,7 @@ class Population:
         W = self.emission_weights(env)
         self._warn_nonemitting(env, W)
         F = env.g0 * np.einsum("szk,szkb->sb", W, self._hydrogenation_bands(self._shape(env)))
-        F = F + self._deposit_bands(env, W.sum(axis=1))      # captures at their actual rate, the Auger excitation
+        F = F + self._deposit_bands_any(env, W)              # captures at their actual rate, the Auger excitation
         F = F + self._deep_bands(env)                        # the states below the ladder (clean-up topic 8, F1)
         fz = {m.name: {z: float(f[s, z - self.zmin]) for z in m.charges} for s, m in enumerate(self.library)}
         return F, fz
@@ -7155,7 +7202,9 @@ class Population:
         S = self.hydrogenation_state_spectra(self._shape(env), nu_cm, **profile)
         W = self.emission_weights(env)
         self._warn_nonemitting(env, W)
-        return env.g0 * S.combine(W) + self.deposit_spectra(env, nu_cm, **profile) + self.deep_spectra(env, nu_cm, **profile)
+        dep = (self.joint_deposit_spectra(env, nu_cm, **profile) if self._joint_on()
+               else self.deposit_spectra(env, nu_cm, **profile))
+        return env.g0 * S.combine(W) + dep + self.deep_spectra(env, nu_cm, **profile)
 
     @_in_cell
     def state_band_fluxes(self, mol, z, env):
@@ -7992,8 +8041,18 @@ class Population:
 
         At an F with charge and hydrogenation independent (the product of its marginals) and unshifted thresholds
         (``Params.threshold_shifts = "none"``), the sums are ``deposit_powers``."""
+        return [D[..., 0] for D in self._joint_deposit_tensor(env)]
+
+    def _joint_deposit_tensor(self, env, measure=None, size=1, contract=False):
+        """``joint_deposit_powers`` with a trailing axis: ``measure``(mol, z, freqs, IR per mode) -> array[size] of each
+        response member's modes (default: their total IR, size 1); with ``contract`` sum(D[j] * F) over the emitting
+        charges j and the source states of ``_joint_distributions``' F, an array[size] per molecule (clean-up topic 8,
+        K1: the joint deposits' bands and spectra)."""
         if not self._joint_on():
             raise ValueError('joint_deposit_powers needs Params.hydrogen_chain = "joint"')
+        if measure is None:
+            def measure(mol, z, f_, e_):
+                return np.array([float(np.sum(e_))])
         shape = self._shape(env)
         live, K = self._live(shape), int(self.p.superh_levels)
         r_ip, a_ip = self._threshold_factors(shape)
@@ -8006,6 +8065,7 @@ class Population:
                                       + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]
                                       + self._photo_deposit_sets(shape)))
         out = []
+        dists = self._joint_distributions(env) if contract else None
         for s, plain, passages in terms:
             mol = self.library[s]
             on = np.nonzero(live[s])[0]
@@ -8018,15 +8078,15 @@ class Population:
                 kmap[nh0 - kmax + 1:nh0 + 1] = np.arange(kmax)[::-1]
             a0 = -self.zmin - lo                                 # the neutral's slot (as _joint_build)
             r_cap = r_att.get(s) if 1 <= a0 < nz else None
-            D = np.zeros((nz, nz, nn))
+            D = np.zeros((nz, nz, nn, size))
 
             def emitted(z, which, idx, mol=mol, kmap=kmap):
-                """IR per deposit [cm^-1] of row idx of the state z's response, at each N_H."""
+                """``measure`` per deposit [cm^-1] of row idx of the state z's response, at each N_H: [N_H, size]."""
                 ladder, resp = self._response(mol, z, which)
-                e = np.array([sum(float(np.sum(e_)) for _, e_ in _response_modes(ladder, resp, idx, k))
-                              for k in range(len(resp[idx][:N_EMITTING]))])
-                ok = (kmap >= 0) & (kmap < e.size)
-                return np.where(ok, e[np.clip(kmap, 0, max(e.size - 1, 0))] if e.size else 0.0, 0.0)
+                e = np.array([sum((measure(mol, z, f_, e_) for f_, e_ in _response_modes(ladder, resp, idx, k)),
+                                  np.zeros(size)) for k in range(len(resp[idx][:N_EMITTING]))]).reshape(-1, size)
+                ok = ((kmap >= 0) & (kmap < e.shape[0]))[:, None]
+                return np.where(ok, e[np.clip(kmap, 0, max(e.shape[0] - 1, 0))] if e.shape[0] else 0.0, 0.0)
 
             for z, which, idx, i, a, b, _, ib, ba, bb in plain:
                 j = z - self.zmin - lo
@@ -8038,7 +8098,7 @@ class Population:
                     c = a * b * np.ones(nn)
                     if dz == -1 and r_cap is not None and self.zs[i] == 0:
                         c = c * r_cap
-                    D[j, i - lo] += c * e
+                    D[j, i - lo] += c[:, None] * e
                 if ib is not None and ba * bb != 0.0:                  # what the bases already emit
                     D[j, ib - lo] -= ba * bb * e
             if self.p.ionisation_heating:
@@ -8046,13 +8106,19 @@ class Population:
                     i = lo + a
                     photo1 = r_ip[s][i] * vps[s, i] + env.g0 * a_ip[s][i]
                     for which, idx, mask in self._photo_deposits(mol, i, shape, nn):
-                        D[a + 1, a] += np.where(mask, photo1, 0.0) * emitted(self.zs[i + 1], which, idx)
+                        D[a + 1, a] += np.where(mask, photo1, 0.0)[:, None] * emitted(self.zs[i + 1], which, idx)
             for zp, parents in passages:
                 j = zp - self.zmin - lo
                 for i, k in parents:
                     for node in np.nonzero((k > 0.0) & (HEAT_NODES_EV > 0.0))[0]:
                         D[j, i - lo] += float(k[node]) * emitted(zp, "heat", int(node))
-            out.append(D)
+            if contract:
+                lo_f, F = dists[s][0], dists[s][1]
+                if lo_f != lo or F.shape != D.shape[1:3]:
+                    raise ValueError(f"{mol.name}: the joint deposits' states are not the joint distribution's")
+                out.append(np.einsum("jinq,in->q", D, F))
+            else:
+                out.append(D)
         return out
 
     @_in_cell

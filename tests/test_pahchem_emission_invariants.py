@@ -164,7 +164,7 @@ def test_superh_modes_split_the_ch_stretch():
 
 def test_superh_states_emit_their_own_modes_under_ch_split():
     """I1: with "ch_split" the super-hydrogenated shares leave ``emission_weights``' N_H0 for ``deep_weights`` (the
-    total unchanged), and the cell still closes (G-E1, G-E2)."""
+    total unchanged), and the cell still closes (G-E1; G-E2 joint, 1e-3: the deposits are the joint chain's, K1)."""
     env = CELLS["NGC7023 PDR"]
     joint = Params(hydrogen_chain="joint")
     a, b = _pop(joint), _pop(Params(hydrogen_chain="joint", superh_emission="ch_split"))
@@ -172,7 +172,7 @@ def test_superh_states_emit_their_own_modes_under_ch_split():
     for s in range(len(a.library)):
         assert Wa[s].sum() == pytest.approx(Wb[s].sum() + Db[s].sum(), rel=1e-12)
     B = b.energy_budget(env)
-    assert np.all(np.abs(B["closure"]) <= 3e-4 * B["absorbed"])
+    assert np.all(np.abs(B["closure"]) <= 1e-3 * B["absorbed"])
     with pytest.raises(ValueError):
         P.Population(_lib(), WINDOWS, params=Params(superh_emission="ch_split"))
 
@@ -393,3 +393,19 @@ def test_nir_ions_change_the_ions_below_their_edge_only(nir):
                 assert np.all(s1[E < edge] == 0.0)
     with pytest.raises(ValueError):
         photo.uv_model_key("octopus_library", "none")
+
+
+@pytest.mark.parametrize("cell", list(CELLS))
+def test_joint_cells_book_the_joint_deposits(cell):
+    """K1 (D8): with the joint chain, band_fluxes and energy_budget take the joint deposits (``joint_deposit_powers``'
+    flows): their band power over all wavelengths is their IR (legacy windows keep >= 0.995 of a line), and the cell
+    closes to 1e-3 of the absorbed power (G-E2 joint)."""
+    pop = _pop(Params(hydrogen_chain="joint"))
+    env = CELLS[cell]
+    B = pop.energy_budget(env)
+    assert np.all(np.abs(B["closure"]) <= 1e-3 * B["absorbed"])
+    dF = pop.joint_deposit_bands(env)[:, 0]
+    total = np.array([float(np.sum(D * F)) for D, (lo, F, *_) in
+                      zip([np.sum(d, axis=0) for d in pop.joint_deposit_powers(env)], pop._joint_distributions(env))])
+    assert total == pytest.approx(B["ir_deposits"], rel=1e-12, abs=1e-30)
+    assert np.all((dF >= 0.995 * total - 1e-30) & (dF <= total * (1 + 1e-12) + 1e-30))
