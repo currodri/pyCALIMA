@@ -52,8 +52,9 @@ gives the details.
 - **Hot gas.** It is opt-in. In ionised gas at $3\times10^4$ to $10^5$ K the population strips PAHs of their
   hydrogen, and the bare skeleton then loses carbon (C$_3$ loss below $N_{\rm C}$ = 66, folding above), which gives
   C$_{54}$H$_{18}$ about 600 times Micelotta et al.'s (2010b) carbon loss at $3\times10^4$ K. The excess is
-  collisional, not photonic. Which collision channel dominates has not been broken down. From about $3\times10^6$ K the carbon loss
-  of C$_{96}$H$_{24}$ is 5 to 80 times theirs, probably through explosions at the top charge. A measured or computed
+  collisional, not photonic. Which collision channel dominates has not been broken down. From about $10^6$ K the carbon loss
+  is above theirs again (C$_{54}$H$_{18}$ 3 to 19 times, C$_{96}$H$_{24}$ 12 to 80 times), probably through explosions
+  at the top charge. A measured or computed
   carbon-loss rate of a bare or nearly bare PAH in a hot-electron or ion bath at $10^4$ to $10^5$ K would settle
   it. The per-bin sputtering tables computed through pahchem are not built yet. ({doc}`energetic-particles`)
 - **Cosmic-ray-induced UV: primary or total ionisation.** The field is Heays et al.'s (2017) emission per
@@ -210,17 +211,18 @@ gives the details.
   or calculated highest charge of a PAH of 54 or more carbon atoms (coronene's larger relatives, a fullerene above C₆₀) would
   settle it. ({doc}`destruction`)
 - **Multifragmentation of large PAHs.** The hybrid routing lets a deposit break the bare skeleton from
-  $E^* - E_{\rm H}$ = 1.3 $N_{\rm C}$ eV (C$_{60}$'s 1.3 eV per atom), over a factor 3 in energy (C$_{60}$'s
+  $E^* - E_{\rm H}$ = 1.3 $N_{\rm C}$ eV (the onset of C$_{60}^+$; that of C$_{60}^{4+}$ is half of it, Martin et al. 2008), over a factor 3 in energy (C$_{60}$'s
   transition spans 80 to 240 eV), after the hydrogen has gone first. The best-supported picture (Zhen et al. 2014;
   simulations of C$_{60}$ and C$_{240}$) rests on one measured size, C$_{60}$, and is extrapolated. No PAH of 40 or more
   carbon atoms has data above about 40 eV. The mean energy per bond (7.4 eV, C$_{60}$'s) is 5 to 6 eV for coronene
-  (Ławicki et al. 2011). Carbon-loss and fragment-size measurements of a PAH of 54 or more carbon atoms at
+  in Chabot et al.'s (2020) fits. Carbon-loss and fragment-size measurements of a PAH of 54 or more carbon atoms at
   50 to 300 eV of internal energy would settle it. ({doc}`energetic-particles`)
 - **The C$_2$H$_2^+$ charge-separation barrier at high charge.** The opt-in channel (`passage_charge_separation`) uses
   the larger of Huo et al.'s (2022) coronene dissociation energies (7.0 and 3.8 eV at $q$ = 2 and 3, which are
-  products minus parent and so lower bounds on a barrier) and Holm et al.'s (2011) barrier law for proton emission,
-  which vanishes near $q = 2.2\sqrt{N_{\rm C}}$, just above the top charge. Computed transition states exist for
-  anthracene only, to $q$ = 10. The channel still speeds the carbon loss of PAHs of 100 or more carbon atoms in hot gas by
+  products minus parent and so lower bounds on a barrier) and our fit to Holm et al.'s (2011) barriers for proton emission,
+  which vanishes near $q = 2.2\sqrt{N_{\rm C}}$, just above the top charge. The only published computed
+  C$_2$H$_2^+$ transition states are for naphthalene at $q$ = 3 to 5 (Holm et al. 2011), up to 2.4 eV below the
+  proton law. The channel still speeds the carbon loss of PAHs of 100 or more carbon atoms in hot gas by
   4 to 11 times at $10^6$ K. Computed barriers of C$_2$H$_2^+$ emission from coronene and larger ions at $q$ = 3
   to 8 would settle it. ({doc}`energetic-particles`)
 - **The hole left by a close collision.** An ionising close collision on a valence oscillator leaves the hole a

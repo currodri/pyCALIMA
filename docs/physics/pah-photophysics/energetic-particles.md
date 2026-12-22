@@ -184,7 +184,7 @@ $\zeta_{\rm tot}/\zeta_{\rm prim}$, 1.75 to 1.94 in CRISpy at $10^{20}$ to $10^{
 $\Phi$ is also about five times the value from Padovani et al.'s eq. 26, and the two may define the flux differently.
 
 **Compared with the direct passages.** At $\zeta_{\rm H}$ = $10^{-17}$ to $10^{-15}$ s$^{-1}$ the CR-UV field ionises
-a neutral C$_{24}$H$_{12}$ or C$_{54}$H$_{18}$ about 70 to 110 times faster than the direct passages, and above $\zeta_{\rm H} \approx 2\times10^{-16}$ s$^{-1}$ faster than the starlight of a dark cell ($G_0 = 10^{-3}$). The
+a neutral C$_{24}$H$_{12}$ or C$_{54}$H$_{18}$ about 70 to 150 times faster than the direct passages, and above $\zeta_{\rm H} \approx 2\times10^{-16}$ s$^{-1}$ faster than the starlight of a dark cell ($G_0 = 10^{-3}$). The
 direct passages matter for the charge steps beyond +1 and for the large $E^*$ that destroy the molecule.
 
 ```{figure} ../../_static/pah_photophysics/07-energetic-particles/cr_vs_zeta.png
@@ -214,8 +214,8 @@ With `hot_gas = True` the thermal electrons and ions of the gas at $T$ pass thro
   `chemistry.ion_cation_transfer`.
 - **Knock-out.** A C or H atom is knocked out when an elastic collision gives it more than $T_0$ (Ziegler,
   Biersack & Littmark exponents; Micelotta et al. 2010a). The default $T_0$ = 23.3 eV is Stockett et al.'s (2015)
-  semi-empirical displacement energy, measured on anthracene, pyrene and coronene cations (their molecular dynamics
-  give 27.0 eV). Micelotta et al. (2010a) use 7.5 eV (4.5 to 15 eV) for carbon, selected by `knockout_t0 =
+  semi-empirical displacement energy: the energy their molecular dynamics transfer to the PAH cation at the measured
+  knock-out threshold of He + PAH$^+$ collisions (the dynamics alone give 27.0 eV). Micelotta et al. (2010a) use 7.5 eV (4.5 to 15 eV) for carbon, selected by `knockout_t0 =
   "micelotta10"`, which gives about $10^3$ times more knock-outs at $3\times10^4$ K and 21 times at $10^5$ K. The
   value for H (9 eV, after Chen et al. 2014 and Postma et al. 2014) is not checked here.
 
@@ -235,10 +235,11 @@ times Micelotta et al.'s (2010b) carbon loss at $3\times10^4$ K, and 4 times at 
 collisional, not photonic: it stays at 589 times with no radiation field. At $3\times10^4$ K Micelotta et al.'s
 threshold-based rate is cut off, while the population's low-energy collisions are not. Which collision channel
 dominates has not been broken down. Larger PAHs go the other way with the default routing: for C$_{96}$H$_{24}$
-the carbon loss is 0.02 to 0.1 of theirs at $3\times10^4$ to $10^6$ K, and for C$_{216}$H$_{36}$ 0.001 to 0.05, an
-underestimate for the reasons in the next section. From about $3\times10^6$ K the carbon loss of C$_{96}$H$_{24}$ is
-5 to 80 times theirs. Its mean charge is then at the top (about 19), so the excess is probably Coulomb explosions, which
-Micelotta et al. do not count; this has not been broken down. Micelotta et al.'s Table 3 lifetimes for C$_{216}$H$_{36}$ in M82,
+the carbon loss is 0.005 to 0.1 of theirs at $3\times10^4$ to $10^6$ K, and for C$_{216}$H$_{36}$ 0.001 to 0.05, an
+underestimate for the reasons in the next section. From about $10^6$ K both lie above theirs again: C$_{54}$H$_{18}$
+3 to 19 times, and C$_{96}$H$_{24}$ 12 to 80 times from $3\times10^6$ K. Their mean charges are then at the top
+(about 10 and 19), so the excess is probably Coulomb explosions, which Micelotta et al. do not count; this has not
+been broken down. Micelotta et al.'s Table 3 lifetimes for C$_{216}$H$_{36}$ in M82,
 M17, N132D and the Orion shocked gas (162, 8.2, 0.3 and $1.3\times10^{7}$ yr) are reproduced to 0.7 to 1.4 times
 (184, 7.5, 0.22 and $1.9\times10^7$ yr).
 
@@ -271,8 +272,11 @@ follow it.
 **The hybrid.** For a product of charge $q$, the chain is the molecule's own: H and H₂ loss, C₂H₂ loss by structure
 and charge, proton emission, and for the bare skeleton Léger et al.'s (1989) C, C₂ and C₃ loss and the fold
 ({doc}`hydrogenation`, {doc}`destruction`). A fold counts as destruction with no carbon lost. Multifragmentation
-follows: large PAHs lose their hydrogen first (Zhen et al. 2014), and the bare skeleton then breaks at C$_{60}$'s
-1.3 eV per carbon atom (Chabot et al. 2020, Fig. 7). With $E' = E^*$ less the energy of the chain's H shell
+follows: large PAHs lose their hydrogen first (Zhen et al. 2014), and the bare skeleton then breaks at 1.3 eV per
+carbon atom (Chabot et al. 2020, Fig. 7), the onset of C$_{60}^+$ (80 eV; Campbell et al. 1996). The onset falls with
+charge, which the switch does not follow: for C$_{60}^{4+}$ and C$_{60}^{5+}$ Martin et al. (2008) measure 40 eV,
+0.67 eV per atom. Below the switch, at 40 eV, Simon et al.'s (2017) DFTB dynamics have coronene$^+$ lose C$_2$H$_2$
+mostly from the intact parent, not after its hydrogen. With $E' = E^*$ less the energy of the chain's H shell
 (4.41 eV and 1 eV of kinetic energy per H), a weight
 
 $$
@@ -287,7 +291,8 @@ P = P_{\rm chain} + w(1 - P_{\rm chain}),\qquad C = C_{\rm chain} + w\max(0,\ C_
 $$
 
 with $C_{12}$ from Chabot et al.'s (2020) eqs. 12 to 15: $N_f = (E'/E_{\rm bond})\tfrac56(1 - q/N_{\rm C})$
-fragments, $E_{\rm bond}$ = 7.4 eV (C$_{60}$'s: 10 eV fits C$_{60}$ at 250 eV, and 5 to 6 eV fits coronene), half of them C₂
+fragments, $E_{\rm bond}$ = 7.4 eV (Chabot et al.'s C$_{60}$ value; in their fits 10 eV suits C$_{60}$ at 250 eV, and 5 to
+6 eV coronene), half of them C₂
 and half sharing the rest, and the carbon lost the carbon outside the largest fragment. The first event the
 population books itself on a product it keeps is subtracted, so that nothing is counted twice, and products past the
 top charge are left to the explosion and emission routing of {doc}`destruction`. The ramp opens near
@@ -297,10 +302,11 @@ C$_{96}$H$_{24}$. This is an extrapolation: no PAH of 40 or more carbon atoms ha
 The hybrid has an optional C₂H₂$^+$ **charge-separation** channel (`passage_charge_separation`, off by default) for
 products at $q \ge 2$. Its barrier is the larger of Huo et al.'s (2022) coronene dissociation-energy law,
 $13.4 - 3.2q\sqrt{24/N_{\rm C}}$ eV (7.0 and 3.8 eV at $q$ = 2 and 3), and the barrier law of proton emission,
-$6.30 - 2.88\,q/\sqrt{N_{\rm C}}$ eV (Holm et al. 2011), which vanishes near $q = 2.2\sqrt{N_{\rm C}}$, just above the
-top charge. Coronene then has 7.0, 4.5 and 4.0 eV at $q$ = 2, 3 and 4. Huo et al.'s law alone is a lower bound on a
+$6.30 - 2.88\,q/\sqrt{N_{\rm C}}$ eV (our fit to Holm et al.'s (2011) B3LYP barriers for five PAHs at $q$ = 3 to 10),
+which vanishes near $q = 2.2\sqrt{N_{\rm C}}$, just above the top charge. Coronene then has 7.0, 4.5 and 4.0 eV at $q$ = 2, 3 and 4. Huo et al.'s law alone is a lower bound on a
 barrier (dissociation energy of the products minus the parent), and it reached zero far below the top charge for
-large PAHs. The form is of low confidence, and beyond 24 carbon atoms and $q > 5$ it is a guess. With the channel on,
+large PAHs. The form is of low confidence, and beyond 24 carbon atoms and $q > 5$ it is a guess: Holm et al.'s one computed
+C$_2$H$_2^+$ barrier, for naphthalene, lies below the proton law from $q$ = 4 (by 2.4 eV at $q$ = 5). With the channel on,
 the hot-gas carbon loss of $N_{\rm C} \ge 100$ is 4 to 11 times Micelotta et al.'s at $10^6$ K.
 
 ```{figure} ../../_static/pah_photophysics/07-energetic-particles/routing.png
@@ -345,7 +351,7 @@ Labels: **measured**, **DFT** (a calculation), **model** (a published model), **
 | `cr_uv_x_h2` | 0.5 | the maximum of $n({\rm H_2})/n_{\rm H}$ |
 | `Params.hot_gas` | `False` | opt-in |
 | focusing | Draine & Sutin (1987) | **model** |
-| `Params.knockout_t0` | `"stockett15"` (C 23.3 eV) | semi-empirical displacement, **measured** on cations; `"micelotta10"` 7.5 eV opt-in; H 9 eV not checked |
+| `Params.knockout_t0` | `"stockett15"` (C 23.3 eV) | semi-empirical displacement (**measured** threshold, **model** energy transfer); `"micelotta10"` 7.5 eV opt-in; H 9 eV not checked |
 | `Params.passage_multifragmentation` | `"grid_top"` | the routing is under study; opt-ins `"fragmentation_chain"`, `"chabot20"`, `"hybrid"` |
 | hybrid switch | 1.3 eV per C of $E'$, window 3, $E_{\rm bond}$ = 7.4 eV | **model** (C$_{60}$) extrapolated: **assumption** |
 | `Params.passage_charge_separation` | `False` | opt-in; barrier max(Huo et al., Holm et al.): **DFT**, **assumption** beyond coronene |
