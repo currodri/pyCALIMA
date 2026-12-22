@@ -44,11 +44,16 @@ def _pop(params=Params(), **kw):
 
 
 # -- the energy books ---------------------------------------------------------------------------------------------------
+SEQUENTIAL = Params(loss_products="sequential")
+
+
+@pytest.mark.parametrize("params", [Params(loss_products="cold"), SEQUENTIAL], ids=["cold", "sequential"])
 @pytest.mark.parametrize("cell", ["V14 diffuse", "NGC7023 PDR"])
-def test_bases_radiate_their_input_less_the_floor(cell):
+def test_bases_radiate_their_input_less_the_floor(cell, params):
     """Per state and member at G0 = 1: IR + RF + sinks + floor = photon + recombination heating, the floor >= 0 and at
-    most FLOOR_MAX of the input (``Population._basis_book``)."""
-    pop = _pop()
+    most FLOOR_MAX of the input (``Population._basis_book``); under "sequential" (E1) the sinks and the products' IR
+    are in the books, under "cold" the bases are sink-free."""
+    pop = _pop(params)
     shape = pop._shape(CELLS[cell])
     for mol in pop.library:
         for z in pop._live_charges(mol, shape):
@@ -60,6 +65,8 @@ def test_bases_radiate_their_input_less_the_floor(cell):
                 parts = book["ir"] + book["rf"] + book["bound"] + book["dropped"] + book["floor"]
                 assert parts == pytest.approx(book["input"], rel=1e-12)
                 assert -1e-12 * book["input"] <= book["floor"] <= FLOOR_MAX * book["input"]
+                if params.loss_products == "cold":
+                    assert book["bound"] == book["dropped"] == 0.0
 
 
 @pytest.mark.parametrize("seq", [None, (0, "klots")])
@@ -110,11 +117,12 @@ def test_sink_free_cascade_is_the_sink_kernel_with_zero_sinks():
     assert (Xn[0] @ cm.freqs_cm + Rn[0].sum(axis=0) @ cm.energy_cm) == pytest.approx(cm.energy_cm[-3], rel=1e-12)
 
 
+@pytest.mark.parametrize("params", [Params(loss_products="cold"), SEQUENTIAL], ids=["cold", "sequential"])
 @pytest.mark.parametrize("cell", list(CELLS))
-def test_cell_energy_budget_closes(cell):
+def test_cell_energy_budget_closes(cell, params):
     """G-E2: absorbed + capture KE + heat in = IR + RF + PE + sinks + floor + non-emitting + ionisation stored, per
-    molecule, to 3e-4 of the absorbed power (``Population.energy_budget``)."""
-    pop = _pop()
+    molecule, to 3e-4 of the absorbed power (``Population.energy_budget``), with "cold" and "sequential" products."""
+    pop = _pop(params)
     B = pop.energy_budget(CELLS[cell])
     assert np.all(np.abs(B["closure"]) <= 3e-4 * B["absorbed"])
     assert np.all(B["floor"] >= -1e-12 * B["absorbed"])

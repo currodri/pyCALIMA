@@ -282,10 +282,10 @@ def molecule_table(pop, env, nu_cm, index=None):
         mol = pop.library[s]
         col = []
         for z in pop._live_charges(mol, fs):           # states the field cannot reach have f = 0 and no basis
-            for k, (f_, e_) in enumerate(pop._state_modes(pop.basis(mol, z, fs))):
+            for k, modes in enumerate(pop._member_modes(pop.basis(mol, z, fs))):
                 w = W[s, z - pop.zmin, k]
-                if f_.size and w > 0.0:
-                    col.append((f_, env.g0 * w * np.asarray(e_, dtype=float)))
+                if modes and w > 0.0:
+                    col.extend((f_, env.g0 * w * np.asarray(e_, dtype=float)) for f_, e_ in modes)
         cols.append(col + dep.get(s, []))
     return ModeTable(cols, nu_cm)
 
@@ -304,9 +304,9 @@ def state_table(pop, fshape, nu_cm):
     cols, index = [], []
     for s, mol in enumerate(pop.library):
         for z in pop._live_charges(mol, fshape):
-            for k, m in enumerate(pop._state_modes(pop.basis(mol, z, fshape))):
-                if m[0].size:
-                    cols.append([m])
+            for k, modes in enumerate(pop._member_modes(pop.basis(mol, z, fshape))):
+                if modes:
+                    cols.append(modes)
                     index.append((s, z - pop.zmin, k))
     return ModeTable(cols, nu_cm), np.array(index, dtype=np.int64).reshape(-1, 3)
 

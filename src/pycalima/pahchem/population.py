@@ -2787,7 +2787,11 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
                 # an odd-N_H0 parent (a pi radical; ``_h_values``): enters the key only then
                 **({"parent_odd": True} if mol.nh % 2 == 1 else {}),
                 # recurrent-fluorescence levels (``rf_levels``): enter the inputs and the key only when there are some
-                **({"rf_levels": levels} if levels else {}))
+                **({"rf_levels": levels} if levels else {}),
+                # sequential products (clean-up topic 8, E1): the emission cascades take the single-event losses as sinks
+                # and the products re-emit (``_sink_emission``); "cold" keeps the sink-free bases and their keys
+                **({"sinks": ("seq", int(mol.edges.get("solo", 0)), _seq_ker(params.loss_ker))}
+                   if params.loss_products == "sequential" else {}))
 
 
 #: bump when build_state_basis changes, so stored bases are rebuilt (with the grids, part of every key).
@@ -2802,8 +2806,10 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 #: change without levels, and the default has none); 14 (2026-12-13, clean-up topic 2 E2) the photon grid from 0.5 eV
 #: (E_PH_MIN_EV; E_PH feeds the basis, bare and super-H keys too, so all of them change; fields that start at or above
 #: 1 eV keep their rates); 15 (clean-up topic 8, B1) E_DEP's node 1e-6 eV below E_PH_MIN_EV (fields from 0.5 eV:
-#: coronene- absorbed x0.60; fields from >= 1 eV unchanged).
-BASIS_VERSION = 15
+#: coronene- absorbed x0.60; fields from >= 1 eV unchanged); 16 (clean-up topic 8, E1) under loss_products "sequential" the
+#: bases book their single-event sinks (H, H2, C2H2, H+) and the products' re-emission (sink_bound, sink_dropped,
+#: product_emitted); "cold" bases are unchanged.
+BASIS_VERSION = 16
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key, the classes,
 #: the temperature edges and ``bin_temperatures``' defaults: ``Population._shares_file``). 2: clean-up topic 8 (B1, B6)
 TSHARES_VERSION = 2
@@ -3628,13 +3634,18 @@ def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, 
 def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_cm, h_even, sigma_scale, recomb_ev=0.0,
                       ladder=(), h_odd=(3.16, 10.0), h2=(4.58, 40.0), threshold_ev=0.0, ionising_heat=False,
                       electron_ev=None, uv_cross_section=None, extras=(), detach_ea=None, parent_odd=False,
-                      rf_levels=()):
+                      rf_levels=(), sinks=None):
     """``StateBasis`` of one charge state (module docstring); top-level, so it runs in worker processes.
 
     ``recomb_ev`` is the energy each recombination (attachment) into this state
     deposits; the heating rate is this state's own k_up (steady state).
     ``rf_levels``: the state's recurrent-fluorescence levels, in every cascade (emission, ladder, loss tables); the
     power they radiate is ``rf_power`` (``ladder_rf_power``), outside ``emitted``.
+    ``sinks``: None, the sink-free cascades (every member radiates its whole input; "cold" products), or ("cold",) or
+    ("seq", n_solo, loss_ker): each member's emission cascade takes its single-event loss channels as sinks
+    (``_sink_emission``; clean-up topic 8, E1), field-independent so the bases stay single-photon; with (n_solo,
+    loss_ker) ("seq") the products cascade in their turn on their own modes, their IR booked on the member
+    (``StateBasis.product_emitted``), and ``sink_bound`` / ``sink_dropped`` hold the rest.
     """
     h, k_up, recomb_power, cm, start, e_dep = _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm,
                                                              sigma_scale, recomb_ev, threshold_ev, ionising_heat,
@@ -3642,20 +3653,37 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
     if cm is None:                                     # every absorption ionises or detaches: nothing to emit
         return StateBasis(np.asarray(freqs, dtype=float), np.zeros(len(freqs)), k_up,
                           np.zeros(K_H_G0_GRID.size), 0.0)
-    emitted, rf_power = _ir_and_rf(cm, start)
-    # the dehydrogenated states of the ladder, heated by the same deposits (sigma and yield do not depend on N_H
-    # here), each on its own modes (``PAHSpecies.stripped``), on the same cascade grid
-    l_freqs, l_emitted, l_rf = [], [], []
-    for f_, a_, _, _ in ladder[1:]:
-        cm_k = energy_me.CascadeModel(f_, a_, (cm.n - 1) * cm.de_cm, de_cm, electronic=rf_levels)
-        l_freqs.append(np.asarray(f_, dtype=float))
-        e_k, r_k = _ir_and_rf(cm_k, start)
-        l_emitted.append(e_k)
-        l_rf.append(r_k)
+    sink_book = None
+    if sinks is None:
+        emitted, rf_power = _ir_and_rf(cm, start)
+        # the dehydrogenated states of the ladder, heated by the same deposits (sigma and yield do not depend on N_H
+        # here), each on its own modes (``PAHSpecies.stripped``), on the same cascade grid
+        l_freqs, l_emitted, l_rf = [], [], []
+        for f_, a_, _, _ in ladder[1:]:
+            cm_k = energy_me.CascadeModel(f_, a_, (cm.n - 1) * cm.de_cm, de_cm, electronic=rf_levels)
+            l_freqs.append(np.asarray(f_, dtype=float))
+            e_k, r_k = _ir_and_rf(cm_k, start)
+            l_emitted.append(e_k)
+            l_rf.append(r_k)
+    else:                                              # E1: single-event sinks, sequential products re-emit
+        models = {0: cm}
+        own, rfs, bound, dropped, prods = [], [], np.zeros(4), np.zeros(4), []
+        for k in range(len(ladder)):
+            r = _sink_emission(ladder, extras, de_cm, (cm.n - 1) * cm.de_cm, start, k, h_even, h_odd, h2, parent_odd,
+                               rf_levels, None if sinks[0] == "cold" else tuple(sinks[1:]), models)
+            own.append(r["ir"][k][0])
+            rfs.append(float(r["rf"][0]))
+            bound[k], dropped[k] = r["bound"][0], r["dropped"][0]
+            prods.append(tuple((i, v[0]) for i, v in sorted(r["ir"].items()) if i != k))
+        emitted, rf_power = own[0], rfs[0]
+        l_freqs = [np.asarray(f_, dtype=float) for f_, *_ in ladder[1:]]
+        l_emitted, l_rf = own[1:], rfs[1:]
+        sink_book = dict(sink_bound=bound, sink_dropped=dropped, product_emitted=tuple(prods))
     if not np.any(h > 0.0):           # no photon deposits (X-rays only: every absorption ionises): no photon-driven loss
         return StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, np.zeros(K_H_G0_GRID.size), 0.0,
                           float(recomb_power), np.zeros((4, K_H_G0_GRID.size)), np.zeros((4, K_H_G0_GRID.size)),
-                          tuple(l_freqs), tuple(l_emitted), rf_power=rf_power, ladder_rf_power=tuple(l_rf))
+                          tuple(l_freqs), tuple(l_emitted), rf_power=rf_power, ladder_rf_power=tuple(l_rf),
+                          **(sink_book or {}))
     # the state's loss grid serves its k_h and the first ladder step (the same modes); its ceiling rises until the
     # multiphoton cascade converges (LOSS_OVERFLOW_TOL), and the ladder starts from it
     cl, E, counts, beta, pick, k, states, e_loss = _basis_ceiling(freqs, einstein_a, nh, h_even, e_dep, h, shape,
@@ -3673,7 +3701,7 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
             lx[c][i] = v
     out = StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, k_h,
                      float(np.trapezoid(h * e_dep * dos.CM_PER_EV, e_dep)), float(recomb_power), lh, lh2,
-                     tuple(l_freqs), tuple(l_emitted), lx["C2H2"], lx["Hp"], rf_power, tuple(l_rf))
+                     tuple(l_freqs), tuple(l_emitted), lx["C2H2"], lx["Hp"], rf_power, tuple(l_rf), **(sink_book or {}))
     # k_h is not checked: nothing reads it since clean-up topic 5a G1 (review R4; the field stays for the cache format)
     if not (np.isfinite(out.emitted).all()
             and all(np.isfinite(e).all() for e in out.ladder_emitted)
@@ -3760,6 +3788,23 @@ def _emission_many(model, starts):
         np.add.at(A.T, lo, np.outer(np.where(lo < j, (1.0 - w) * km, 0.0) / denom, a))
         np.add.at(A.T, hi, np.outer(np.where(hi < j, w * km, 0.0) / denom, a))
     return X
+
+
+def _ladder_freqs(ladder, i):
+    """The modes of member i of ``ladder`` (N_H0 - i): its own for i < len(ladder), past it those of the member two below
+    of the same parity (``SeqCascade.spec``)."""
+    L = len(ladder)
+    return np.asarray(ladder[i if i < L else i - 2 * ((i - L) // 2 + 1)][0], dtype=float)
+
+
+def _response_modes(ladder, resp, idx, k):
+    """[(freqs, IR power per mode)] of member k of row ``idx`` of a ``DepositResponse``: its own modes and, with
+    sequential products, its products' (clean-up topic 8, E1)."""
+    out = [(np.asarray(ladder[k][0], dtype=float), np.asarray(resp[idx][k][0], dtype=float))]
+    budget = getattr(resp, "budget", ())
+    if budget:
+        out += [(_ladder_freqs(ladder, i), np.asarray(v, dtype=float)) for i, v in budget[idx][k]["products"].items()]
+    return out
 
 
 class DepositResponse(list):
@@ -4189,7 +4234,7 @@ class SeqTables:
 def build_seq_tables(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_cm, h_even, sigma_scale, recomb_ev=0.0,
                      ladder=(), h_odd=(3.16, 10.0), h2=(4.58, 40.0), threshold_ev=0.0, ionising_heat=False,
                      electron_ev=None, uv_cross_section=None, extras=(), detach_ea=None, parent_odd=False, rf_levels=(),
-                     n_solo=0, loss_ker="klots"):
+                     n_solo=0, loss_ker="klots", sinks=None):
     """``SeqTables`` of one charge state (``Population._seq_inputs``: ``_basis_inputs`` with ``n_solo`` and
     ``loss_ker``): the steady states of ``build_state_basis``' loss tables (the same ceilings, ``_basis_ceiling`` and
     ``_loss_states``), each loss followed by its products' cascades (``SeqCascade.sources``). Top-level, so it runs in
@@ -4275,8 +4320,12 @@ def _response_inputs(mol, z, de_cm, e_max_cm, params, which):
     head = (inp["ladder"], de_cm, tuple(params.h_even), tuple(params.h_odd), tuple(params.h2), inp["extras"])
     odd = (True,) if inp.get("parent_odd") else ()
     levels = inp.get("rf_levels", ())
+    # sequential products (clean-up topic 8, E1) append (weights, parent_odd, levels, (n_solo, loss_ker))
+    seq = tuple(inp["sinks"][1:]) if "sinks" in inp and inp["sinks"][0] == "seq" else None
 
     def tail(weights):
+        if seq is not None:
+            return (weights, bool(odd), levels, seq)
         if levels:
             return (weights, bool(odd), levels)
         return (weights,) + odd if (odd or weights is not None) else ()
@@ -4324,7 +4373,7 @@ def _build(inp):
 def _seq_key(inp):
     """Cache key of ``build_seq_tables``: the basis's (``_basis_key``) with ``n_solo``, ``loss_ker`` and SEQ_VERSION."""
     h = hashlib.sha1(f"s{SEQ_VERSION}".encode())
-    _feed(h, _basis_key({k: v for k, v in inp.items() if k not in ("n_solo", "loss_ker")}))
+    _feed(h, _basis_key({k: v for k, v in inp.items() if k not in ("n_solo", "loss_ker", "sinks")}))
     _feed(h, (inp["n_solo"], inp["loss_ker"], SEQ_N_MAX))
     return h.hexdigest()[:20]
 
@@ -4588,7 +4637,22 @@ class Population:
                           tuple(d[f"ladder_emitted_{k}"] for k in range(1, n_l + 1)),
                           d["ladder_c2h2"] if "ladder_c2h2" in d else None, d["ladder_hp"] if "ladder_hp" in d else None,
                           float(d["rf_power"]) if "rf_power" in d else 0.0,
-                          tuple(float(v) for v in d["ladder_rf_power"]) if "ladder_rf_power" in d else ())
+                          tuple(float(v) for v in d["ladder_rf_power"]) if "ladder_rf_power" in d else (),
+                          d["sink_bound"] if "sink_bound" in d else None,
+                          d["sink_dropped"] if "sink_dropped" in d else None,
+                          self._load_products(d))
+
+    @staticmethod
+    def _load_products(d):
+        """``StateBasis.product_emitted`` from a stored basis: arrays "prod_<k>_<i>" (none in sink-free bases)."""
+        names = [n for n in d.files if n.startswith("prod_")]
+        if not names:
+            return ()
+        by_k = {}
+        for n in names:
+            k, i = (int(v) for v in n[5:].split("_"))
+            by_k.setdefault(k, []).append((i, d[n]))
+        return tuple(tuple(sorted(by_k.get(k, []), key=lambda t: t[0])) for k in range(max(by_k) + 1))
 
     def _stored(self, inp):
         """(key, stored basis or None) of ``inp``: on disk, or without ``cache_dir`` this process's (``_BASIS_MEMO``).
@@ -4614,7 +4678,9 @@ class Population:
                      ladder_hp=b.ladder_hp if b.ladder_hp is not None else np.zeros((4, K_H_G0_GRID.size)),
                      rf_power=b.rf_power, ladder_rf_power=np.array(b.ladder_rf_power, dtype=float),
                      **{f"ladder_freqs_{k + 1}": f_ for k, f_ in enumerate(b.ladder_freqs)},
-                     **{f"ladder_emitted_{k + 1}": e for k, e in enumerate(b.ladder_emitted)})
+                     **{f"ladder_emitted_{k + 1}": e for k, e in enumerate(b.ladder_emitted)},
+                     **({"sink_bound": b.sink_bound, "sink_dropped": b.sink_dropped} if b.sink_bound is not None else {}),
+                     **{f"prod_{k}_{i}": e for k, prods in enumerate(b.product_emitted) for i, e in prods})
             os.replace(tmp, self.cache_dir / f"{key}.npz")
 
     def prepare(self, shape, workers=None):
@@ -4779,7 +4845,7 @@ class Population:
                     i = z - self.zmin
                     k_up[s, i] = b.k_up
                     lkh[s, i] = np.log(np.maximum(b.k_h, 1e-300))
-                    B[s, i] = b.emitted @ self._window_matrix(mol, z, shape, b.freqs_cm)
+                    B[s, i] = sum(e_ @ self._window_matrix(mol, z, shape, f_) for f_, e_ in self._member_modes(b)[0])
             self._arrays[key] = (k_up, lkh, B)
         return self._arrays[key]
 
@@ -5354,7 +5420,7 @@ class Population:
         k = (id(mol), z, which)
         if k not in self._resp_seq:
             inp = _response_inputs(mol, z, self.de_cm, self.e_max_cm, self.p, which)
-            self._resp_seq[k] = deposit_response_seq(*inp, n_solo=mol.edges.get("solo", 0), loss_ker=self.p.loss_ker)
+            self._resp_seq[k] = deposit_response_seq(*inp[:10], n_solo=mol.edges.get("solo", 0), loss_ker=self.p.loss_ker)
         return self._resp_seq[k]
 
     @_in_cell
@@ -5406,9 +5472,10 @@ class Population:
                 if (s, z, which) not in RB:
                     mol = self.library[s]
                     ladder, resp = self._response(mol, z, which)
-                    RB[(s, z, which)] = [np.array([em @ self._window_matrix(mol, z, shape, np.asarray(ladder[k][0],
-                                                                                                      dtype=float))
-                                                   for k, (em, *_) in enumerate(members[:N_EMITTING])]) for members in resp]
+                    RB[(s, z, which)] = [np.array([sum(e_ @ self._window_matrix(mol, z, shape, f_)
+                                                       for f_, e_ in _response_modes(ladder, resp, i, k))
+                                                   for k in range(len(members[:N_EMITTING]))])
+                                         for i, members in enumerate(resp)]
                 b = RB[(s, z, which)][idx]
                 dF[s] += (rate - baked) * (h[s, : b.shape[0]][part] @ b[part])
         return dF
@@ -5425,10 +5492,9 @@ class Population:
                 w = rate - baked
                 ladder, resp = self._response(self.library[s], z, which)
                 members = list(enumerate(resp[idx][:N_EMITTING]))[part]
-                for k, (em, *_) in members:
+                for k, _ in members:
                     if h[s, k] > 0.0:
-                        out.setdefault(s, []).append((np.asarray(ladder[k][0], dtype=float),
-                                                      w * h[s, k] * np.asarray(em, dtype=float)))
+                        out.setdefault(s, []).extend((f_, w * h[s, k] * e_) for f_, e_ in _response_modes(ladder, resp, idx, k))
         return out
 
     @_in_cell
@@ -5455,11 +5521,11 @@ class Population:
                 if (s, z, which, idx) not in rows:
                     mol = self.library[s]
                     ladder, resp = self._response(mol, z, which)
-                    rows[(s, z, which, idx)] = np.array([
-                        spectral_fit.shaped_spectrum(np.asarray(ladder[k][0], dtype=float), em, nu, band_shape)
-                        if band_shape is not None else
-                        self._line_spectrum(mol, z, shape, np.asarray(ladder[k][0], dtype=float), em, nu, fwhm_cm, shift_cm)
-                        for k, (em, *_) in enumerate(resp[idx][:N_EMITTING])])
+                    rows[(s, z, which, idx)] = np.array([sum(
+                        spectral_fit.shaped_spectrum(f_, e_, nu, band_shape) if band_shape is not None else
+                        self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm)
+                        for f_, e_ in _response_modes(ladder, resp, idx, k))
+                        for k in range(len(resp[idx][:N_EMITTING]))])
                 R = rows[(s, z, which, idx)]
                 dP[s] += w * (h[s, : R.shape[0]][part] @ R[part])
         return dP
@@ -5474,8 +5540,9 @@ class Population:
         dE = np.zeros((len(self.library), len(self.zs)))
         for part, flows in self._flow_parts(env):
             for s, z, which, idx, rate, baked in flows:
-                _, resp = self._response(self.library[s], z, which)
-                e = np.array([float(np.sum(em)) for em, *_ in resp[idx][:N_EMITTING]])
+                ladder, resp = self._response(self.library[s], z, which)
+                e = np.array([sum(float(np.sum(e_)) for _, e_ in _response_modes(ladder, resp, idx, k))
+                              for k in range(len(resp[idx][:N_EMITTING]))])
                 dE[s, z - self.zmin] += (rate - baked) * (h[s, : e.size][part] @ e[part])
         return dE
 
@@ -5503,6 +5570,12 @@ class Population:
             for j in range(cr["k"].shape[0]):
                 steps[j] = steps[j] + cr["k"][j]
         return steps
+
+    def _member_modes(self, b):
+        """[[(freqs, IR power per mode at G0 = 1)] per member k]: ``_state_modes`` with, under sequential products, each
+        member's products' modes after its own (``_product_modes``; clean-up topic 8, E1); empty lists past the ladder."""
+        return [([(f_, e_)] if f_.size else []) + (self._product_modes(b, k) if f_.size else [])
+                for k, (f_, e_) in enumerate(self._state_modes(b))]
 
     def _state_modes(self, b):
         """[(freqs, IR power per mode at G0 = 1)] of N_H0 ... N_H0-3 of basis ``b``; empty past the ladder."""
@@ -5534,9 +5607,9 @@ class Population:
             B = np.zeros((len(self.library), len(self.zs), N_EMITTING, len(self.bands)))
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
-                    for k, (f_, e_) in enumerate(self._state_modes(self.basis(mol, z, shape))):
-                        if f_.size:
-                            B[s, z - self.zmin, k] = e_ @ self._window_matrix(mol, z, shape, f_)
+                    for k, modes in enumerate(self._member_modes(self.basis(mol, z, shape))):
+                        if modes:
+                            B[s, z - self.zmin, k] = sum(e_ @ self._window_matrix(mol, z, shape, f_) for f_, e_ in modes)
             self._arrays[key] = B
         return self._arrays[key]
 
@@ -5548,8 +5621,8 @@ class Population:
             E = np.zeros((len(self.library), len(self.zs), N_EMITTING))
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
-                    for k, (_, e_) in enumerate(self._state_modes(self.basis(mol, z, shape))):
-                        E[s, z - self.zmin, k] = float(np.sum(e_))
+                    for k, modes in enumerate(self._member_modes(self.basis(mol, z, shape))):
+                        E[s, z - self.zmin, k] = sum(float(np.sum(e_)) for _, e_ in modes)
             self._arrays[key] = E
         return self._arrays[key]
 
@@ -6801,7 +6874,8 @@ class Population:
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
                     b = self.basis(mol, z, shape)
-                    S[s, z - self.zmin] = self._line_spectrum(mol, z, shape, b.freqs_cm, b.emitted, nu, fwhm_cm, shift_cm)
+                    S[s, z - self.zmin] = sum(self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm)
+                                              for f_, e_ in self._member_modes(b)[0])
             self._arrays[key] = S
         return self._arrays[key]
 
@@ -6821,10 +6895,11 @@ class Population:
             rows, index = [], []
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
-                    for k, (f_, e_) in enumerate(self._state_modes(self.basis(mol, z, shape))):
-                        if f_.size:
-                            rows.append(spectral_fit.shaped_spectrum(f_, e_, nu, band_shape) if band_shape is not None
-                                        else self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm))
+                    for k, modes in enumerate(self._member_modes(self.basis(mol, z, shape))):
+                        if modes:
+                            rows.append(sum(spectral_fit.shaped_spectrum(f_, e_, nu, band_shape) if band_shape is not None
+                                            else self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm)
+                                            for f_, e_ in modes))
                             index.append((s, z - self.zmin, k))
             s_, slot, k_ = np.array(index, dtype=np.int64).reshape(-1, 3).T
             self._arrays[key] = StateSpectra(np.array(rows).reshape(-1, nu.size), s_, slot, k_, len(self.library))
@@ -6844,7 +6919,7 @@ class Population:
         """Band power per molecule of charge z [cm^-1 s^-1], one value per band."""
         mol = self._own(mol)
         b = self.basis(mol, z, self._shape(env))
-        return env.g0 * (b.emitted @ self._window_matrix(mol, z, self._shape(env), b.freqs_cm))
+        return env.g0 * sum(e_ @ self._window_matrix(mol, z, self._shape(env), f_) for f_, e_ in self._member_modes(b)[0])
 
     def _interp_g0(self, table, g0, shape=None):
         """Log-log interpolation of rate tables (..., nodes) at ``g0``, the nodes ``g0_nodes(shape)`` (K_H_G0_GRID without a
@@ -7702,7 +7777,9 @@ class Population:
 
             def emitted(z, which, idx, mol=mol, kmap=kmap):
                 """IR per deposit [cm^-1] of row idx of the state z's response, at each N_H."""
-                e = np.array([float(np.sum(em)) for em, *_ in self._response(mol, z, which)[1][idx][:N_EMITTING]])
+                ladder, resp = self._response(mol, z, which)
+                e = np.array([sum(float(np.sum(e_)) for _, e_ in _response_modes(ladder, resp, idx, k))
+                              for k in range(len(resp[idx][:N_EMITTING]))])
                 ok = (kmap >= 0) & (kmap < e.size)
                 return np.where(ok, e[np.clip(kmap, 0, max(e.size - 1, 0))] if e.size else 0.0, 0.0)
 
