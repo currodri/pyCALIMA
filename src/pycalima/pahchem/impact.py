@@ -31,19 +31,21 @@ ln(2 m c^2 beta^2 gamma^2 / I) - beta^2, with ln I = int f ln W / int f.
 Bethe needs no other input. Its validity at low speed is set by the measured
 stopping of polystyrene, an aromatic CH polymer (``low_speed_correction``).
 
-df/dW is a UV cross section of the PAH (``uv_model``, one of ``photo.UV_CROSS_SECTIONS``:
-Li & Draine 2001 by default; the population passes its photons', ``Params.uv_cross_section``,
-pahchem audit m6) below ``join_ev`` and the Henke et al. (1993) atomic C and H
-photoabsorption above it. It obeys the Thomas-Reiche-Kuhn sum rule
-int f dW = 6 N_C + N_H to 0-4% for C24-C96 (7% at C14) with Li & Draine, and to 0-3% for
-C24-C216 at charges -1 to +3 (2-5% at C14) with the Octopus library (``tests/test_pahchem_impact.py``).
+df/dW is a UV cross section of the PAH (``uv_model``, one of ``photo.UV_CROSS_SECTIONS``, a required argument since
+clean-up topic 7, B1: the population passes its photons', ``Params.uv_cross_section``, pahchem audit m6, by default the
+Octopus library, joined to the atoms at OCTOPUS_JOIN_EV = 130 eV) below ``join_ev`` and the Henke et al. (1993) atomic
+C and H photoabsorption above it. It obeys the Thomas-Reiche-Kuhn sum rule int f dW = 6 N_C + N_H to 0-3% for C24-C216
+at charges -1 to +3 (2-5% at C14) with the Octopus library, and to 0-4% for C24-C96 (7% at C14) with Li & Draine
+(``tests/test_pahchem_impact.py``). On the Octopus library Bethe's I is 61-63 eV for C24-C96, 10-14 % below
+polystyrene's 68.7 eV, which puts the stopping +4 % above PSTAR's at 1 MeV/u (G1: within 7 % from 3e5 eV/u; clean-up
+topic 7, B4).
 
 Energies are in eV and cross sections in cm^2.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import numpy as np
@@ -126,7 +128,7 @@ def henke_sigma(element: str, energy_ev) -> np.ndarray:
     return np.where((w >= E[0]) & (w <= E[-1]), out, 0.0)
 
 
-def oscillator_strength(nc: int, nh: int, charge: int, energy_ev, uv_model: str = "li_draine") -> np.ndarray:
+def oscillator_strength(nc: int, nh: int, charge: int, energy_ev, uv_model: str) -> np.ndarray:
     """df/dW [eV^-1] of C_{nc}H_{nh} at charge Z: ``photo.sigma_uv`` of ``uv_model`` below ``join_ev(uv_model)``,
     N_C sigma_C + N_H sigma_H (Henke) above."""
     w = np.asarray(energy_ev, dtype=float)
@@ -143,7 +145,7 @@ def w_grid(n: int = 1200, w_min: float = 0.5, w_max: float = 3.0e4) -> np.ndarra
     return np.geomspace(w_min, w_max, n)
 
 
-def mean_excitation_energy(nc: int, nh: int, charge: int = 0, w=None, uv_model: str = "li_draine") -> float:
+def mean_excitation_energy(nc: int, nh: int, charge: int = 0, w=None, *, uv_model: str) -> float:
     """Bethe's I [eV]: ln I = int f ln W dW / int f dW."""
     w = w_grid() if w is None else w
     f = oscillator_strength(nc, nh, charge, w, uv_model)
@@ -212,6 +214,9 @@ class Collisions:
     #: (Projectile, T [eV]) of ``collisions``, so ``deposition`` can tell the close collisions below the IP that
     #: cannot ionise; None for hand-made collisions (every close collision then ionises)
     kinematics: tuple | None = None
+    #: the share of the valence ionisations (W below the K onset) kept, the rest exciting at E* = W instead
+    #: (``Params.electron_ionisation = "beb_hf"``: sigma_BEB / sigma_model, ``population.beb_ion_share``); None: all
+    ion_share: float | None = None
 
     @property
     def total(self) -> float:
@@ -262,7 +267,7 @@ def collisions(proj: Projectile, t_ev: float, df_dw, w, correction: float = 1.0,
     if proj.is_electron and ip_ev is not None and t < BE_SCALING_MAX_EV:
         pre = pre * t / (t + ip_ev + w)
         b = np.maximum(w, ip_ev)
-        u = np.where(w >= K_EDGE_EV, U_OVER_B_K_SHELL, U_OVER_B_VALENCE) * b
+        u = np.where(w >= K_RESONANCE_EV, U_OVER_B_K_SHELL, U_OVER_B_VALENCE) * b
         ion_scale = (t + ip_ev + w) / (t + b + u)
     distant = pre / w * _distant_log(proj, t, beta2, gamma, w)
     n, e = _close_number_and_loss(proj, t, beta2, q_max, w)
@@ -378,7 +383,7 @@ def low_speed_correction(proj: Projectile, t_ev: float) -> float:
 
 
 def impact_collisions(proj: Projectile, t_ev: float, nc: int, nh: int, charge: int = 0,
-                      ip_ev: float | None = None, w=None, uv_model: str = "li_draine") -> Collisions:
+                      ip_ev: float | None = None, w=None, *, uv_model: str) -> Collisions:
     """``collisions`` on C_{nc}H_{nh} (``oscillator_strength`` of ``uv_model``), with the low-speed correction and (for
     slow electrons, given ``ip_ev``) the binary-encounter scaling applied."""
     w = w_grid() if w is None else w
@@ -388,16 +393,22 @@ def impact_collisions(proj: Projectile, t_ev: float, nc: int, nh: int, charge: i
 
 # --- what a collision leaves behind -----------------------------------------
 
-#: carbon K edge [eV] (Henke+93): the absorption edge, where the collisions' K vacancies start (every ionisation above it
-#: takes dz = +2 here); not population.K_IONISATION_EV (291.0 eV, the neutral's 1s ionisation energy, below which the
-#: photoabsorptions' 1s -> pi* "stay" branch removes one charge). Clean-up topic 7 aligns the two
-K_EDGE_EV = 284.2
+#: carbon K absorption onset [eV] (Henke+93's edge): where the collisions' C 1s vacancies start. Where the 1s electron
+#: leaves (``deposition``'s ``k_escape``, population.kshell_escape: above E_K(z) = population.K_IONISATION_EV + IP(z) -
+#: IP(0), and in the Coulomb window below it as Params.coulomb_escape says) Auger decay follows, dz = +2; where it stays
+#: (the 1s -> pi* resonances) the decay removes one charge, dz = +1, as the photoabsorptions do
+#: (``population.kshell_branching``; Huo+22). Clean-up topic 7 (E1) aligned the two: before, every
+#: collision above 284.2 eV took dz = +2. Named K_EDGE_EV until then (kept as an alias)
+K_RESONANCE_EV = 284.2
+K_EDGE_EV = K_RESONANCE_EV
 #: Mean excitation of the doubly charged ion after a carbon K hole relaxes by KVV Auger decay, above its ground state:
 #: "an average excitation of about 17.3 eV" over the benzene Auger spectrum (Huo+23, EPJD 77, 181, Sect. 3, citing
 #: Carniato+20); the spectrum's peak alone gives ~14 eV (1s IE 290.42 eV, peak ~252 eV, dication ground state 24.65 eV;
 #: Jayadev+23); Lange+25 quote ~20 eV. No PAH Auger spectrum exists. One value for the collisions here and for the
 #: photoabsorptions of ``population`` (2026-11-03; before, 27 eV above the neutral less IP1 + IP2, clipped at 0).
 K_AUGER_EXCITATION_EV = 17.3
+#: ``deposition``'s named partitions; a float (the share below 13.6 eV) or "hrodmarsson25" is "measured" with that share
+#: (``photo.photoelectron_energy``'s ``partition``; clean-up topic 7, C1)
 PARTITIONS = ("measured", "uniform", "none", "all")
 
 
@@ -407,8 +418,7 @@ class Deposition:
 
     ``rates[dz]`` [input units per eV] on the bin centres ``e`` (width
     ``de``), for a charge change dz = 0, +1, +2. ``overflow[dz]`` is the part
-    with E* beyond the grid. Per unit flux the units are cm^2 eV^-1; after
-    ``impact_rates``, s^-1 eV^-1 per molecule.
+    with E* beyond the grid. Per unit flux the units are cm^2 eV^-1.
     """
 
     e: np.ndarray
@@ -424,14 +434,6 @@ class Deposition:
         """Internal energy deposited per unit time (in the grid) [eV x input units]."""
         return float(sum((self.rates[k] * self.e).sum() * self.de for k in self.rates))
 
-    def __add__(self, other: "Deposition") -> "Deposition":
-        return Deposition(self.e, self.de, {k: self.rates[k] + other.rates[k] for k in self.rates},
-                          {k: self.overflow[k] + other.overflow[k] for k in self.overflow})
-
-    def scaled(self, s: float) -> "Deposition":
-        return Deposition(self.e, self.de, {k: s * v for k, v in self.rates.items()},
-                          {k: s * v for k, v in self.overflow.items()})
-
 
 def _trapezoid_weights(x):
     w = np.zeros_like(x)
@@ -441,8 +443,9 @@ def _trapezoid_weights(x):
     return w
 
 
-def deposition(coll: Collisions, ip_ev: float, ip2_ev: float, yield_, e_max: float = 200.0,
-               de: float = 0.25, partition: str = "measured", reference_ev=None, hole=None) -> Deposition:
+def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
+               de: float = 0.25, partition: str | float = "measured", reference_ev=None, hole=None,
+               k_escape=None) -> Deposition:
     """Map collisions on oscillators W to (charge change, internal energy E*).
 
     - **Distant collisions** have the outcome of a photon of energy W.
@@ -452,8 +455,10 @@ def deposition(coll: Collisions, ip_ev: float, ip2_ev: float, yield_, e_max: flo
         The ion keeps E* of W - IP minus the electron's energy:
 
         - ``partition="measured"`` (the default since 2026-11-04): the mean hole of a photoionisation at W,
-          ``photo.photoelectron_energy`` (``reference_ev`` as there), as the population's photons leave it
-          (``Params.ionisation_heating``);
+          ``photo.photoelectron_energy`` (``reference_ev`` as there) with its share ``photo.PHOTOELECTRON_PARTITION``,
+          as the population's photons leave it (``Params.ionisation_heating``); a float or "hrodmarsson25": the same
+          with that share (``photo.photoelectron_energy``'s ``partition``), as ``Params.photoelectron_partition`` passes
+          it (clean-up topic 7, C1; before, every collision path took 0.46 whatever the parameter);
         - ``"uniform"``: E* uniform on [0, W - IP] (the default before: ~(W - IP) / 2, against a ~6 eV hole);
         - ``"none"``: E* = 0, Montillaud+13's convention for photons;
         - ``"all"``: E* = W - IP.
@@ -462,20 +467,34 @@ def deposition(coll: Collisions, ip_ev: float, ip2_ev: float, yield_, e_max: flo
         replaces the partition: an anion's photodetachment hole (``population.impact_ladder``; pahchem audit m7, an anion
         took the neutral's ~(1 - 0.46...0.58)(W - EA) until 2026-11-05).
       - Otherwise E* = W.
-    - **Close collisions** whose recoil Q exceeds IP ionise, and the hole is kept: E* = max(W, IP) - IP. On an oscillator
-      W < IP only the share n(IP) / n(W) does (``close_ionising``); the rest excite the molecule by their mean Q (dz = 0,
-      without Kim's ionisation scaling). Every close collision ionised until 2026-11-05 (pahchem audit C1).
-    - **W above the carbon K edge**, either kind: Auger decay gives dz = +2 with
-      E* = K_AUGER_EXCITATION_EV. (``ip2_ev`` is no longer used: it set the K hole's energy before 2026-11-03.)
+    - **Close collisions** whose recoil Q exceeds IP ionise. On an oscillator W >= IP below the K onset the ion keeps the
+      hole a distant collision (a photon) at that W leaves, from the same partition or ``hole`` (clean-up topic 7, G-1,
+      the user's decision D1(b); before, the ion kept all of W - IP, ~2x the photon's E* above 20-40 eV); no measurement
+      of the hole after a binary collision on a PAH exists (open, not yet in UNRESOLVED). On an oscillator W < IP only
+      the share n(IP) / n(W) ionises (``close_ionising``), with E* = 0; the rest excite the molecule by their mean Q (dz = 0,
+      without Kim's ionisation scaling). Every close collision ionised until 2026-11-05 (pahchem audit C1). Inner shells
+      (W above the K onset) keep their own outcome, below.
+    - ``coll.ion_share`` f (``Params.electron_ionisation = "beb_hf"``): f of the valence ionisations above stay, the
+      rest excite at E* = W (dz = 0); the K shell is unchanged. Two known approximations of this scaling rule (clean-up
+      topic 7, review finding 7, kept): f is sigma_BEB / (valence + K) (``population.beb_ion_share``) but applied to the
+      valence ionisations only, so at keV the ionisation is sigma_BEB + (1 - f) sigma_K (a few % high at 5 keV); and
+      the moved close collisions are booked at E* = W, not at their recoil Q (> W), so they lose Q - W from the
+      energy book.
+    - **W above the carbon K onset** (K_RESONANCE_EV), either kind: Auger decay gives dz = +2 with
+      E* = K_AUGER_EXCITATION_EV when the 1s electron leaves, or dz = +1 (the 1s -> pi* "stay" branch) when it stays:
+      ``k_escape``, a callable of W, is the probability that it leaves, as the photoabsorptions take it
+      (``population.kshell_escape``); None: 1, every K vacancy dz = +2, as before clean-up topic 7 (E1). (The second IP, which set the K hole's energy before 2026-11-03, left the signature
+      in clean-up topic 7, B3.)
 
     """
-    if partition not in PARTITIONS:
-        raise ValueError(f"partition must be one of {PARTITIONS}, not {partition!r}")
+    if isinstance(partition, str) and partition not in PARTITIONS + ("hrodmarsson25",):
+        raise ValueError(f"partition must be one of {PARTITIONS}, a float or 'hrodmarsson25', not {partition!r}")
     w = coll.w
     tw = _trapezoid_weights(w)
     edges = np.arange(0.0, e_max + 0.5 * de, de)
     centres = 0.5 * (edges[1:] + edges[:-1])
-    k_shell = w >= K_EDGE_EV
+    k_shell = w >= K_RESONANCE_EV
+    pe = np.where(k_shell, 1.0 if k_escape is None else np.clip(np.asarray(k_escape(w), dtype=float), 0.0, 1.0), 0.0)
     y_all = np.asarray(yield_(w), dtype=float)
     if not np.all(np.isfinite(y_all)) or np.any(y_all < -1e-12) or np.any(y_all > 1.0 + 1e-12):
         raise ValueError("photoionisation yield outside [0, 1] beyond round-off")
@@ -491,9 +510,15 @@ def deposition(coll: Collisions, ip_ev: float, ip2_ev: float, yield_, e_max: flo
     r0, o0 = hist(w, np.where(k_shell, 0.0, d * (1.0 - y)))
     rx, ox = hist(q_exc, np.where(k_shell, 0.0, coll.close * tw * (1.0 - share)))   # close excitations below the IP
     r0, o0 = r0 + rx, o0 + ox
-    r1, o1 = hist(np.maximum(w, ip_ev) - ip_ev, np.where(k_shell, 0.0, c * share))
+    above = (w >= ip_ev) & ~k_shell
+    r1, o1 = hist(np.zeros_like(w), np.where(above | k_shell, 0.0, c * share))   # W < IP: E* = 0
     x = np.clip(w - ip_ev, 0.0, None)
-    q = di * y
+    q = di * y + np.where(above, c * share, 0.0)          # the close ionisations take the distant hole (D1)
+    if coll.ion_share is not None:                        # (1 - f) of the valence ionisations excite at E* = W
+        f = float(coll.ion_share)
+        rm, om = hist(w, (1.0 - f) * (q + np.where(above | k_shell, 0.0, c * share)))
+        r0, o0 = r0 + rm, o0 + om
+        r1, o1, q = f * r1, f * o1, f * q
     if partition == "uniform" and hole is None:
         span = np.where(x > 0, x, 1.0)
         overlap = np.clip(np.minimum(edges[1:][None, :], x[:, None]) - edges[:-1][None, :], 0.0, de)
@@ -502,42 +527,49 @@ def deposition(coll: Collisions, ip_ev: float, ip2_ev: float, yield_, e_max: flo
     else:
         if hole is not None:
             xe = np.asarray(hole(w), dtype=float)
-        elif partition == "measured":
-            xe = photo.photoelectron_energy(w, ip_ev, reference_ev=reference_ev)[1]
+        elif partition not in ("all", "none"):           # "measured", a share, or "hrodmarsson25"
+            pe_share = photo.PHOTOELECTRON_PARTITION if partition == "measured" else partition
+            xe = photo.photoelectron_energy(w, ip_ev, pe_share, reference_ev=reference_ev)[1]
         else:
             xe = x if partition == "all" else np.zeros_like(x)
         rr, oo = hist(xe, q)
         r1, o1 = r1 + rr, o1 + oo
-    r2, o2 = hist(np.full_like(w, K_AUGER_EXCITATION_EV), np.where(k_shell, di + c, 0.0))
+    rs, os_ = hist(np.full_like(w, K_AUGER_EXCITATION_EV), np.where(k_shell, (di + c) * (1.0 - pe), 0.0))
+    r1, o1 = r1 + rs, o1 + os_
+    r2, o2 = hist(np.full_like(w, K_AUGER_EXCITATION_EV), np.where(k_shell, (di + c) * pe, 0.0))
     return Deposition(centres, de, {0: r0, 1: r1, 2: r2}, {0: o0, 1: o1, 2: o2})
 
 
-def impact_rates(nc: int, nh: int, charge: int, ip_ev: float, ip2_ev: float, spectra, yield_,
-                 t_grid=None, w=None, uv_model: str = "li_draine", **kwargs) -> dict:
-    """{projectile name: Deposition [s^-1 eV^-1 per molecule]} for ``spectra``.
+#: BEB(HF) electron-impact ionisation cross sections computed for these (name, N_C, N_H)
+#: (``beb_hf_<name>_sigma.csv``, ``diagnostics/pahchem/beb_hf_pah.py``; Kim & Rudd 1994 on Hartree-Fock orbitals)
+BEB_HF_MOLECULES = (("naphthalene_cc-pvdz", 10, 8), ("anthracene_cc-pvdz", 14, 10), ("pyrene_cc-pvdz", 16, 10),
+                    ("tetracene_cc-pvdz", 18, 12), ("pentacene_cc-pvdz", 22, 14), ("coronene_cc-pvdz", 24, 12),
+                    ("hexacene_cc-pvdz", 26, 16), ("circumcoronene_6-31g", 54, 18))
 
-    ``spectra``: [(Projectile, j(T))] with j in particles eV^-1 s^-1 cm^-2 sr^-1
-    (``cosmic_rays.projectile_spectra``), integrated as 4 pi int j D dT.
-    Single collisions per passage are assumed; ``passage_multiplicity`` says
-    where that fails. ``uv_model``: ``oscillator_strength``'s. ``kwargs`` go to ``deposition``.
-    """
-    w = w_grid() if w is None else w
-    df = oscillator_strength(nc, nh, charge, w, uv_model)
-    out = {}
-    for proj, j in spectra:
-        t = (np.geomspace(max(T_MIN_PER_U_EV * proj.nucleons, 1.0e5), 1.0e12 * proj.nucleons, 120)
-             if not proj.is_electron else np.geomspace(1.0e3, 1.0e12, 160)) if t_grid is None else t_grid
-        jt = np.asarray(j(t), dtype=float)
-        tw = _trapezoid_weights(np.log(t)) * t * jt * 4.0 * np.pi
-        acc = None
-        for ti, wt in zip(t, tw):
-            if wt <= 0.0:
-                continue
-            c = collisions(proj, ti, df, w, correction=low_speed_correction(proj, ti), ip_ev=ip_ev)
-            dep = deposition(c, ip_ev, ip2_ev, yield_, **kwargs).scaled(wt)
-            acc = dep if acc is None else acc + dep
-        out[proj.name] = acc
-    return out
+
+@lru_cache(maxsize=None)
+def _beb_hf_fit():
+    """(T [eV], a(T), b(T)) of ln sigma_BEB = a + b ln(4 N_C + N_H) fitted over BEB_HF_MOLECULES at each T of their
+    tables (where every molecule ionises)."""
+    from pycalima import _paths
+
+    rows = [np.loadtxt(_paths.get_external_data_path("pahchem", f"beb_hf_{n}_sigma.csv"), delimiter=",", comments="#")
+            for n, _, _ in BEB_HF_MOLECULES]
+    t = rows[0][:, 0]
+    sig = np.array([np.interp(t, r[:, 0], r[:, 1]) for r in rows])
+    ok = np.all(sig > 0.0, axis=0)
+    x = np.log([4.0 * nc + nh for _, nc, nh in BEB_HF_MOLECULES])
+    b, a = np.polyfit(x, np.log(sig[:, ok]), 1)
+    return t[ok], a, b
+
+
+def beb_hf_sigma(nc: int, nh: int, t_ev) -> np.ndarray:
+    """sigma_ion [A^2] of C_{nc}H_{nh} by electrons of T [eV] from the BEB(HF) size fit (``_beb_hf_fit``; 8 molecules,
+    N_C 10-54: within a few % of each), log-interpolated in T, held at the table's ends (lowest T: no extrapolation
+    towards the threshold, ``population.beb_ion_share`` keeps the model there)."""
+    t, a, b = _beb_hf_fit()
+    lt = np.log(np.clip(np.asarray(t_ev, dtype=float), t[0], t[-1]))
+    return np.exp(np.interp(lt, np.log(t), a + b * np.log(4.0 * nc + nh)))
 
 
 def disc_radius_cm(nc: int) -> float:
@@ -550,7 +582,7 @@ DISC_THICKNESS_CM = 4.31e-8
 
 
 def passage_multiplicity(coll: Collisions, nc: int) -> float:
-    """Mean number of collisions per passage, averaged over isotropic passages.
+    """Mean number of collisions per passage, averaged over isotropic passages (a diagnostic, used by the tests only).
 
     That is sigma_tot / <sigma_g> with <sigma_g> = S/4 for the disc (Cauchy).
     Above ~0.3, several collisions in one passage add their energy, and the
@@ -583,7 +615,7 @@ class Passages:
     collisions: float
 
 
-def passage_outcomes(coll: Collisions, nc: int, ip_ev: float, ip2_ev: float, yield_, de: float = 1.0,
+def passage_outcomes(coll: Collisions, nc: int, ip_ev: float, yield_, de: float = 1.0,
                      e_max: float = 512.0, dz_max: int = 15, n_theta: int = 24, tol: float = 1e-12, chain=None,
                      **kwargs) -> Passages:
     """Several collisions in one passage, summed.
@@ -597,13 +629,13 @@ def passage_outcomes(coll: Collisions, nc: int, ip_ev: float, ip2_ev: float, yie
     the mean over the n-fold sums; bin centres before 2026-11-03, de/2 low per
     extra collision).
 
-    ``chain`` = [(Collisions, IP, IP2, yield) with 0, 1, ... charges added]: a collision after k ionisations takes the
+    ``chain`` = [(Collisions, IP, yield[, hole[, k_escape]]) with 0, 1, ... charges added]: a collision after k ionisations takes the
     k-th entry (the last for every k beyond), so the k-th ionisation costs IP(z + k) (``_poisson_chain``); None: every
     collision is ``coll``'s, at ``ip_ev``. The sums are truncated to the grid, and the mass that leaves it goes to
     ``beyond``. The mixture over theta is then exact up to ``tol``. No circular FFT wrap is involved, so arbitrarily
     large nu (slow heavy nuclei) is fine. ``collisions`` is the first state's 4 pi sigma_tot.
     """
-    chain = [(coll, ip_ev, ip2_ev, yield_)] if chain is None else chain
+    chain = [(coll, ip_ev, yield_)] if chain is None else chain
     kernels, s_max, s_first, e = _chain_kernels(chain, dz_max, e_max, de, **kwargs)
     r_disc, d = disc_radius_cm(nc), DISC_THICKNESS_CM
     th = (np.arange(n_theta) + 0.5) * (0.5 * np.pi / n_theta)
@@ -731,10 +763,11 @@ def _poisson_chain(kernels, nu, w, tol, dz_n):
 
 def _chain_kernels(chain, dz_max, e_max, de, **kwargs):
     """(kernels for ``_poisson_chain``, the largest total cross section [cm^2], the first state's, the grid E_k): one
-    collision's ``deposition`` at each state of ``chain`` = [(Collisions, IP, IP2, yield[, hole]) at 0, 1, ... charges
-    added], on the grid of ``_edge_split``."""
-    split = [_edge_split(deposition(c, ip, ip2, y, e_max=e_max, de=de, hole=h[0] if h else None, **kwargs), dz_max)
-             for c, ip, ip2, y, *h in chain]
+    collision's ``deposition`` at each state of ``chain`` = [(Collisions, IP, yield[, hole[, k_escape]]) at 0, 1, ...
+    charges added] (``deposition``'s ``hole`` and ``k_escape``), on the grid of ``_edge_split``."""
+    split = [_edge_split(deposition(c, ip, y, e_max=e_max, de=de, hole=h[0] if h else None,
+                                    k_escape=h[1] if len(h) > 1 else None, **kwargs), dz_max)
+             for c, ip, y, *h in chain]
     sig = [float(p.sum() + lost) for p, lost, _ in split]
     s_max = max(sig)
     kernels = [(p / s if s > 0.0 else np.zeros_like(p), s / s_max if s_max > 0.0 else 0.0)
@@ -759,7 +792,7 @@ def _escape_paths(nc: int, n: int = 24):
     return ww.ravel(), np.minimum(rim, 0.5 * d / mm).ravel()
 
 
-def escape_outcomes(coll: Collisions, nc: int, ip_ev: float, ip2_ev: float, yield_, de: float = 0.5,
+def escape_outcomes(coll: Collisions, nc: int, ip_ev: float, yield_, de: float = 0.5,
                     e_max: float = 320.0, dz_max: int = 6, tol: float = 1e-12, chain=None, **kwargs):
     """What an electron leaving the molecule from inside (an outgoing photo- or Auger electron) does to it on the way:
     (P[dz, k] the probability of ending with dz more charges and internal energy E* = k ``de``, k = 0 ... e_max / de, the
@@ -768,7 +801,7 @@ def escape_outcomes(coll: Collisions, nc: int, ip_ev: float, ip2_ev: float, yiel
     ``_edge_split``, at the charges added so far (``chain`` as for ``passage_outcomes``); no collision sits at E* = 0.
     The collision's own mass off the grid is in the mixture's beyond (it was counted twice before 2026-11-05, pahchem
     audit m11)."""
-    chain = [(coll, ip_ev, ip2_ev, yield_)] if chain is None else chain
+    chain = [(coll, ip_ev, yield_)] if chain is None else chain
     kernels, s_max, s_first, _ = _chain_kernels(chain, dz_max, e_max, de, **kwargs)
     w, L = _escape_paths(int(nc))
     per_sigma = L / (np.pi * disc_radius_cm(nc) ** 2 * DISC_THICKNESS_CM)
@@ -845,25 +878,43 @@ class FragmentationChain:
     before each loss, are neglected: k_diss >> k_IR there. A mixture of
     outcomes at one E is represented by its mean residual energy. The daughters
     keep the parent's modes and rates, an assumption that matters once many H
-    are gone.
+    are gone; with ``nh`` (or ``species.nh``) the H channels close once the H are
+    spent (clean-up topic 7, H4), so the H loss is at most N_H. Without it they
+    stay open, as before. The carbon loss is not capped.
     """
 
     def __init__(self, species, channels, e_max_ev: float = 512.0, de_ev: float = 0.05,
-                 e_cascade_ev: float = 40.0, de_cm: float = 100.0):
+                 e_cascade_ev: float = 40.0, de_cm: float = 100.0, nh: int | None = None):
         from pycalima.pahchem import dos, energy_me
 
         self.channels = tuple(channels)
+        self.nh = getattr(species, "nh", None) if nh is None else int(nh)
         self.e = np.arange(0.0, e_max_ev + 0.5 * de_ev, de_ev)
         freqs = species.freqs_cm
-        k = np.array([rrkm_whitten_rabinovitch(freqs, c, self.e) for c in self.channels])
+        self._k = np.array([rrkm_whitten_rabinovitch(freqs, c, self.e) for c in self.channels])
+        hc = np.array([c.hydrogen for c in self.channels])
+        # enabled[c, h]: channel c open to the daughter that has lost h H (all open without a known N_H)
+        self._enabled = (np.ones((hc.size, 1), dtype=bool) if self.nh is None
+                         else (np.arange(self.nh + 1)[None, :] + hc[:, None]) <= self.nh)
+        cm = energy_me.CascadeModel(freqs, species.einstein_a, e_max_cm=e_cascade_ev * dos.CM_PER_EV, de_cm=de_cm)
+        ec = cm.energy_cm / dos.CM_PER_EV
+        sets = {}
+        for h in range(self._enabled.shape[1]):
+            key = tuple(self._enabled[:, h])
+            if key not in sets:
+                if not any(key):
+                    sets[key] = np.zeros_like(self.e)
+                    continue
+                y = cm.photon_yields({c.name: np.interp(ec, self.e, kc)
+                                      for c, kc, on in zip(self.channels, self._k, key) if on})
+                p_diss = np.clip(sum(y.values()), 0.0, 1.0)
+                sets[key] = np.where(self.e <= ec[-1], np.interp(self.e, ec, p_diss), 1.0)
+        self._p_diss_h = np.array([sets[tuple(self._enabled[:, h])] for h in range(self._enabled.shape[1])])
+        self.p_diss = self._p_diss_h[0]
+        k = self._k
         k_tot = k.sum(axis=0)
         with np.errstate(divide="ignore", invalid="ignore"):
             self.branching = np.where(k_tot > 0, k / k_tot, 0.0)
-        cm = energy_me.CascadeModel(freqs, species.einstein_a, e_max_cm=e_cascade_ev * dos.CM_PER_EV, de_cm=de_cm)
-        ec = cm.energy_cm / dos.CM_PER_EV
-        y = cm.photon_yields({c.name: np.interp(ec, self.e, kc) for c, kc in zip(self.channels, k)})
-        p_diss = np.clip(sum(y.values()), 0.0, 1.0)
-        self.p_diss = np.where(self.e <= ec[-1], np.interp(self.e, ec, p_diss), 1.0)
         _, log_rho = dos.whitten_rabinovitch(freqs, np.maximum(self.e, 1e-3) * dos.CM_PER_EV)
         with np.errstate(divide="ignore", invalid="ignore"):
             kt_ev = 1.0 / (np.gradient(log_rho, self.e * dos.CM_PER_EV) * dos.CM_PER_EV)
@@ -871,23 +922,37 @@ class FragmentationChain:
         self.carbon, self.hydrogen, self.radiated = self._solve()
 
     def _solve(self):
+        """X(h, E) for every daughter h (H lost so far, 0 ... N_H) at once, upward in E; the parent's is h = 0. A channel
+        that would take more H than are left is closed, and the others share its branching (clean-up topic 7, H4: until
+        then the H channels stayed open after the last H, and C(E) paid for phantom H at >= 100 eV)."""
         n = self.e.size
         de = self.e[1] - self.e[0]
-        out = np.zeros((3, n))
+        en = self._enabled
+        m = en.shape[1]
+        hc = np.array([c.hydrogen for c in self.channels]) if self.nh is not None else np.zeros(len(self.channels), int)
+        hi = np.minimum(np.arange(m)[None, :] + hc[:, None], m - 1)            # [c, h]: the daughter's state
+        kk = self._k[:, None, :] * en[:, :, None]                                 # [c, h, E]
+        ks = kk.sum(axis=0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            b = np.where(ks > 0, kk / np.where(ks > 0, ks, 1.0), 0.0)
+        out = np.zeros((3, m, n))
         x = np.array([[c.carbon for c in self.channels], [c.hydrogen for c in self.channels],
                       [0.0 for _ in self.channels]], dtype=float)
         e0 = np.array([c.e0_ev for c in self.channels])
         for i in range(n):
-            out[2, i] = (1.0 - self.p_diss[i]) * self.e[i]
-            if self.p_diss[i] <= 0.0:
+            p = self._p_diss_h[:, i]
+            out[2, :, i] = (1.0 - p) * self.e[i]
+            if not np.any(p > 0.0):
                 continue
             rest = self.e[i] - e0 - self.kt_ev[i]
             j = np.clip(np.floor(rest / de).astype(int), 0, i - 1 if i > 0 else 0)
+            j1 = np.minimum(j + 1, i - 1 if i > 0 else 0)
             frac = np.clip(rest / de - j, 0.0, 1.0)
-            later = out[:, j] * (1.0 - frac) + out[:, np.minimum(j + 1, i - 1 if i > 0 else 0)] * frac
-            later = np.where(rest >= 0.0, later, 0.0)
-            out[:, i] += self.p_diss[i] * ((x + later) * self.branching[:, i]).sum(axis=1)
-        return out[0], out[1], out[2]
+            later = (out[:, hi, j[:, None]] * (1.0 - frac)[None, :, None]
+                     + out[:, hi, j1[:, None]] * frac[None, :, None])                    # [q, c, h]
+            later = np.where((rest >= 0.0)[None, :, None], later, 0.0)
+            out[:, :, i] += p[None, :] * ((x[:, :, None] + later) * b[None, :, :, i]).sum(axis=1)
+        return out[0, 0], out[1, 0], out[2, 0]
 
     def lost(self, energy_ev):
         """(carbon, hydrogen) expected loss after a deposit E* [eV]."""
@@ -897,6 +962,84 @@ class FragmentationChain:
     def residual(self, energy_ev):
         """Internal energy radiated by the last daughter after a deposit E* [eV]."""
         return np.interp(np.asarray(energy_ev, dtype=float), self.e, self.radiated)
+
+
+class MemberChain:
+    """``FragmentationChain``'s recursion on a graph of members (clean-up topic 7-R, phase 2; the engine of the
+    population's "hybrid" routing, ``population.passage_hybrid_chain``).
+
+    Member m (a hydrogenation state at a charge) opens channel c with ``enabled[c, m]``; c then takes its x_c atoms and
+    leads to member ``dest[c, m]``, at rate k_c(E) ``scale[c, m]`` (``k[c]`` on ``e``, the member's path degeneracy in
+    ``scale``). With the member's survival 1 - p_m(E) (``p_diss[m]``: no loss before the IR cools it) and kinetic release
+    kT_m(E) (``kt[m]``)::
+
+        X(m, E) = p_m(E) sum_c b_cm(E) [x_c + X(dest_cm, E - E0_c - kT_m(E))],   b_cm = k_c s_cm / sum_c' k_c' s_c'm
+
+    for the carbon C and hydrogen H lost; a ``terminal`` channel ends the chain (no X after it). Besides, the
+    probability that the molecule is destroyed, i.e. loses at least one C or takes a terminal channel (the bare
+    skeleton's "fold": the PAH gone, with no carbon lost),
+
+        P_dest(m, E) = p_m(E) sum_c b_cm(E) [1 if x_c^C > 0 or c terminal else P_dest(dest_cm, E - E0_c - kT_m(E))],
+
+    and ``p_first``: member 0's probability that its first loss is one of the ``first`` channels, p_0 sum_first b_c0,
+    with ``c_first`` its carbon, p_0 sum_first b_c0 x_c^C.
+    ``FragmentationChain`` is the case of one charge, its H ladder (dest = h + x_c^H) and one survival per channel set;
+    its daughters keep the parent's rates, here the caller chooses them member by member. Solved upward on ``e``
+    (uniform), as ``FragmentationChain._solve`` (a mixture of outcomes at one E by its mean residual energy)."""
+
+    def __init__(self, e, channels, k, scale, enabled, dest, p_diss, kt, terminal=None, first=None):
+        self.e = np.asarray(e, dtype=float)
+        self.channels = tuple(channels)
+        nc_, n = len(self.channels), self.e.size
+        k = np.asarray(k, dtype=float)
+        scale, enabled, dest = (np.asarray(scale, dtype=float), np.asarray(enabled, dtype=bool),
+                                np.asarray(dest, dtype=int))
+        p_diss, kt = np.asarray(p_diss, dtype=float), np.asarray(kt, dtype=float)
+        m = enabled.shape[1]
+        if (k.shape != (nc_, n) or scale.shape != (nc_, m) or dest.shape != (nc_, m) or p_diss.shape != (m, n)
+                or kt.shape != (m, n)):
+            raise ValueError("MemberChain: k [c, E], scale, enabled, dest [c, m], p_diss and kt [m, E] disagree")
+        if np.any((dest < 0) | (dest >= m)) or np.any(k < 0.0) or np.any(scale < 0.0):
+            raise ValueError("MemberChain: dest outside the members, or negative rates")
+        if np.any((p_diss < 0.0) | (p_diss > 1.0)):
+            raise ValueError("MemberChain: p_diss outside [0, 1]")
+        term = np.zeros(nc_, bool) if terminal is None else np.asarray(terminal, dtype=bool)
+        first = np.zeros(nc_, bool) if first is None else np.asarray(first, dtype=bool)
+        se = scale * enabled                                                       # [c, m]
+        k0 = k * se[:, :1]                                                         # member 0's [c, E]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            k0s = k0.sum(axis=0)
+            k0s = np.where(k0s > 0, k0s, np.inf)
+        carbon = np.array([c.carbon for c in self.channels], dtype=float)
+        self.p_first = p_diss[0] * k0[first].sum(axis=0) / k0s
+        self.c_first = p_diss[0] * (carbon[first, None] * k0[first]).sum(axis=0) / k0s
+        de = self.e[1] - self.e[0]
+        e0 = np.array([c.e0_ev for c in self.channels])
+        gone = (carbon > 0) | term                                                 # a C lost, or a terminal channel
+        x = np.array([carbon, [c.hydrogen for c in self.channels], gone.astype(float)])     # [q, c]
+        follow = np.array([np.ones(nc_), np.ones(nc_), (~gone).astype(float)])             # P_dest stops there
+        out = np.zeros((3, m, n))
+        for i in range(n):
+            p = p_diss[:, i]
+            if not np.any(p > 0.0):
+                continue
+            rest = self.e[i] - e0[:, None] - kt[None, :, i]                          # [c, m]
+            j = np.clip(np.floor(rest / de).astype(int), 0, i - 1 if i > 0 else 0)
+            j1 = np.minimum(j + 1, i - 1 if i > 0 else 0)
+            frac = np.clip(rest / de - j, 0.0, 1.0)
+            later = out[:, dest, j] * (1.0 - frac)[None] + out[:, dest, j1] * frac[None]   # [q, c, m]
+            later = np.where(((rest >= 0.0) & ~term[:, None] & enabled)[None], later, 0.0)
+            kk = k[:, i, None] * se                                                # [c, m]
+            ks = kk.sum(axis=0)
+            b = np.where(ks > 0, kk / np.where(ks > 0, ks, 1.0), 0.0)
+            out[:, :, i] = p[None, :] * ((x[:, :, None] + follow[:, :, None] * later) * b[None]).sum(axis=1)
+        self.carbon, self.hydrogen, self.p_destroyed = out[0, 0].copy(), out[1, 0].copy(), out[2, 0].copy()
+        self.n_members = m                      # member 0's curves only are kept (a light object for worker processes)
+
+    def lost(self, energy_ev):
+        """(carbon, hydrogen) expected loss of member 0 after a deposit E* [eV]."""
+        E = np.asarray(energy_ev, dtype=float)
+        return np.interp(E, self.e, self.carbon), np.interp(E, self.e, self.hydrogen)
 
 
 #: Chabot+20 Fig. 7 (C60, after Qian+13 and Martin+08): the internal energy [eV] at which multifragmentation and fission
@@ -971,22 +1114,24 @@ def multifragmentation_energy(nc: int, charge) -> np.ndarray:
     return np.where(np.asarray(charge, dtype=float) / nc * 60.0 < q0, np.inf, e)
 
 
-def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, ip2_ev: float, spectra, yield_,
-                     n_t: int = 48, w=None, t_grid=None, focus: bool = False, ladder=None, uv_model: str = "li_draine",
-                     **kwargs) -> dict:
+def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, spectra, yield_,
+                     n_t: int = 48, w=None, t_grid=None, focus: bool | str = False, ladder=None, *, uv_model: str,
+                     ion_share=None, **kwargs) -> dict:
     """{projectile name: Passages} with rates per molecule: P [s^-1 eV^-1], and beyond,
     passages and collisions [s^-1], from int j(T) Passages(T) dT.
 
-    ``spectra``: [(Projectile, j(T))] as for ``impact_rates``; ``kwargs`` go to
+    ``spectra``: [(Projectile, j(T))] with j in particles eV^-1 s^-1 cm^-2 sr^-1 (``cosmic_rays.projectile_spectra``),
+    integrated as 4 pi int j Passages dT; ``kwargs`` go to
     ``passage_outcomes``. ``t_grid``: {projectile name: kinetic energies [eV]} instead of
     the cosmic rays' (electrons 1 keV-1 PeV, nuclei from T_MIN_PER_U_EV per nucleon).
-    ``focus``: the Coulomb focusing of thermal particles on a charged PAH (``coulomb_focus``).
-    ``ladder`` = [(IP, IP2, yield[, hole]) with 0, 1, ... charges added]: the collisions after k ionisations are on
+    ``focus``: the focusing of thermal particles on the PAH (``coulomb_focus``), one of FOCUS_MODELS or True for its
+    default; False: none.
+    ``ladder`` = [(IP, yield[, hole[, k_escape]]) with 0, 1, ... charges added]: the collisions after k ionisations are on
     charge ``charge`` + k's oscillator strengths, IP and yield (``passage_outcomes``' chain); None: all at ``charge``.
-    ``uv_model``: ``oscillator_strength``'s.
+    ``uv_model``: ``oscillator_strength``'s. ``ion_share``: (Projectile, T) -> ``Collisions.ion_share`` (None: all kept).
     """
     w = w_grid() if w is None else w
-    ladder = [(ip_ev, ip2_ev, yield_)] if ladder is None else ladder
+    ladder = [(ip_ev, yield_)] if ladder is None else ladder
     dfs = [oscillator_strength(nc, nh, charge + k, w, uv_model) for k in range(len(ladder))]
     out = {}
     for proj, j in spectra:
@@ -996,16 +1141,22 @@ def passage_spectrum(nc: int, nh: int, charge: int, ip_ev: float, ip2_ev: float,
             t = np.geomspace(1.0e3, 1.0e12, n_t)
         else:
             t = np.geomspace(T_MIN_PER_U_EV * proj.nucleons, 1.0e11 * proj.nucleons, n_t)
-        g, t_hit = coulomb_focus(proj, charge, nc, t) if focus else (np.ones_like(t), t)
+        g, t_hit = (coulomb_focus(proj, charge, nc, t, *(() if focus is True else (focus,))) if focus
+                    else (np.ones_like(t), t))
         wt = _trapezoid_weights(np.log(t)) * t * np.asarray(j(t), dtype=float) * g
         acc = None
         for ti, wi in zip(t_hit, wt):
             if wi <= 0.0:
                 continue
+            if ti <= 0.0:                  # in below the Coulomb barrier (``coulomb_focus``): no collision
+                continue
             corr = low_speed_correction(proj, ti)
-            chain = [(collisions(proj, ti, df, w, correction=corr, ip_ev=ip), ip, ip2, y, *h)
-                     for df, (ip, ip2, y, *h) in zip(dfs, ladder, strict=True)]
-            ps = passage_outcomes(chain[0][0], nc, ip_ev, ip2_ev, yield_, chain=chain, **kwargs)
+            f = None if ion_share is None else ion_share(proj, ti)
+            chain = [(collisions(proj, ti, df, w, correction=corr, ip_ev=ip), ip, y, *h)
+                     for df, (ip, y, *h) in zip(dfs, ladder, strict=True)]
+            if f is not None:
+                chain = [(replace(c, ion_share=f), *rest) for c, *rest in chain]
+            ps = passage_outcomes(chain[0][0], nc, ip_ev, yield_, chain=chain, **kwargs)
             ps = Passages(ps.e, ps.de, wi * ps.P, wi * ps.beyond, wi * ps.passages, wi * ps.collisions)
             acc = ps if acc is None else Passages(ps.e, ps.de, acc.P + ps.P, acc.beyond + ps.beyond,
                                                   acc.passages + ps.passages, acc.collisions + ps.collisions)
@@ -1025,14 +1176,60 @@ def maxwellian_flux(proj: Projectile, temperature_k: float, density: float):
     return j
 
 
-def coulomb_focus(proj: Projectile, charge: int, nc: int, t_ev):
-    """(g, T at impact) of a projectile reaching a PAH of ``charge``: classically, through the potential U = q Z e^2 / R on
-    Micelotta's disc (R = 0.9 sqrt(N_C) A; q = -1 for electrons, z for nuclei), the passage rate scales by g = 1 - U / T
-    (> 1 attracted, 0 below a repulsive barrier) and the particle arrives with T - U. Matters for thermal particles only:
-    U = 2.7 eV for an electron on C24+, T ~ 8.6 eV at 1e5 K."""
+#: ``coulomb_focus``'s forms: Draine & Sutin (1987)'s energy-resolved Coulomb plus image potential (the default since
+#: clean-up topic 7, I1, the user's D4(b)), and the Coulomb potential alone (before; kept for comparison)
+FOCUS_MODELS = ("ds87", "classical")
+
+
+def ds87_cross_section(eps, nu: float) -> np.ndarray:
+    """Draine & Sutin (1987)'s reduced cross section sigma~(eps, nu) = sigma / (pi a^2) of a point charge q reaching a
+    conducting sphere of radius a and charge nu q, through the Coulomb and image potential
+    phi(x) = nu / x - 1 / (2 x^2 (x^2 - 1)) (their eq. 2.4; x = r / a, energies in q^2 e^2 / a): the largest (b / a)^2
+    whose orbit reaches x = 1, the minimum over x > 1 of x^2 (1 - phi(x) / eps), 0 where it is negative.
+    eps = T a / (q^2 e^2), T the energy at infinity.
+
+    x^2 (1 - phi / eps) is convex on x > 1 (its second derivative 2 + (3 x^2 + 1) / (eps (x^2 - 1)^3) > 0), so its
+    minimum is the root of the derivative, found by bisection in ln(x - 1). The Maxwellian flux average
+    int u e^-u sigma~(u tau) du is DS87's J~(tau, nu) itself; ``J_function_DS87``'s fits (their eqs. 3.3-3.6) are
+    exact at nu = 0 and 1-4 % off elsewhere at tau >~ 0.03 (more where repulsive and tau << nu, where J~ ~ e^(-nu/tau))."""
+    eps = np.asarray(eps, dtype=float)
+    lo = np.full_like(eps, np.log(1e-12))
+    hi = np.log(1.0 + (abs(nu) + 1.0) / (2.0 * eps) + 1.0)
+    for _ in range(100):
+        mid = 0.5 * (lo + hi)
+        x = 1.0 + np.exp(mid)
+        rising = 2.0 * eps * x - nu - x / (x * x - 1.0) ** 2 >= 0.0
+        lo, hi = np.where(rising, lo, mid), np.where(rising, mid, hi)
+    x = 1.0 + np.exp(0.5 * (lo + hi))
+    return np.clip(x * x - nu * x / eps + 1.0 / (2.0 * eps * (x * x - 1.0)), 0.0, None)
+
+
+def coulomb_focus(proj: Projectile, charge: int, nc: int, t_ev, focus: str = "ds87"):
+    """(g, T at impact) of a projectile of kinetic energy T at infinity reaching a PAH of ``charge``, on Micelotta's disc
+    radius R = 0.9 sqrt(N_C) A, the one ``chemistry.electron_capture`` takes. g scales the passage rate:
+
+    - ``focus="ds87"`` (the default since clean-up topic 7, I1; the user's D4(b)): ``ds87_cross_section`` at
+      eps = T R / (q^2 e^2), nu = Z / q (q = -1 for electrons, z for nuclei), the Coulomb focusing and the projectile's
+      image potential on a conducting sphere, as ``electron_capture``'s J~ for the same electrons. Its flux average is
+      J~: on C24H12 at 1e4 K 14.9, 3.4, 1.9, 1.7x the classical g for Z = -1, 0, +1, +2; 1.2-1.3x at 1e6 K.
+    - ``"classical"`` (before): the Coulomb potential U = q Z e^2 / R alone, g = 1 - U / T (> 1 attracted, 0 below a
+      repulsive barrier).
+
+    Either way the projectile arrives with T - U (the image potential diverges at a conducting surface; its energy
+    there is not followed), at least 0: below the Coulomb barrier, where only the image attraction lets it in, it
+    arrives with nothing to give (E* 0). Matters for thermal particles only: U = 2.7 eV for an electron on C24+,
+    T ~ 8.6 eV at 1e5 K."""
+    if focus not in FOCUS_MODELS:
+        raise ValueError(f"focus must be one of {FOCUS_MODELS}, not {focus!r}")
     t = np.asarray(t_ev, dtype=float)
-    u = (-1.0 if proj.is_electron else float(proj.z)) * float(charge) * E2_EV_CM / disc_radius_cm(nc)
-    return np.clip(1.0 - u / t, 0.0, None), np.maximum(t - u, 0.0)
+    q = -1.0 if proj.is_electron else float(proj.z)
+    e2_r = E2_EV_CM / disc_radius_cm(nc)
+    u = q * float(charge) * e2_r
+    if focus == "classical" or q == 0.0:
+        g = np.clip(1.0 - u / t, 0.0, None)
+    else:
+        g = ds87_cross_section(t / (q * q * e2_r), float(charge) / q)
+    return g, np.maximum(t - u, 0.0)
 
 
 # --- thermal ions: electronic friction and elastic collisions (Micelotta, Jones & Tielens 2010a, b) -------------------
@@ -1056,11 +1253,14 @@ FRICTION_FILE = "gerrits2020_friction_lda.csv"
 #: {element: (Z, mass [amu])}: the thermal ions of ``chemistry.IONS`` and the PAH's atoms
 ATOMS = {"H": (1, 1.008), "He": (2, 4.0026), "C": (6, 12.011), "N": (7, 14.007), "O": (8, 15.999), "Ne": (10, 20.180),
          "Na": (11, 22.990), "Mg": (12, 24.305), "Si": (14, 28.086), "S": (16, 32.06), "Fe": (26, 55.845)}
-#: {target: the energy [eV] an elastic collision must give the PAH's atom to remove it}. C: Stockett+15 (J. Phys. Chem.
-#: Lett. 6, 4504), the MD energy transfer at their measured He + PAH+ thresholds (anthracene, pyrene, coronene),
-#: 23.3 +- 0.3 eV (their MD alone 27.0; Postma+14 MD of anthracene 27; graphene 23.6); Micelotta+10a (MJT) took 7.5
+#: {target: the energy [eV] an elastic collision must give the PAH's atom to remove it} (``Params.knockout_t0``
+#: "stockett15"). C: Stockett+15 (J. Phys. Chem. Lett. 6, 4504), a semi-empirical displacement energy on cations, the MD
+#: energy transfer at their measured He + PAH+ thresholds (anthracene, pyrene, coronene), 23.3 +- 0.3 eV (their MD alone
+#: 27.0; Postma+14 MD of anthracene 27; graphene 23.6); Micelotta+10a (MJT) took 7.5
 #: (4.5-15) eV. H: 9 eV, Chen+14 (J. Chem. Phys. 140, 224306) after Postma+14's MD (not checked in Postma's tables)
 KNOCKOUT_T0_EV = {"C": 23.3, "H": 9.0}
+#: ``Params.knockout_t0`` -> the thresholds: "micelotta10" is MJT10a's 7.5 eV for both targets (clean-up topic 7, M1)
+KNOCKOUT_T0_MODELS = {"stockett15": KNOCKOUT_T0_EV, "micelotta10": {"C": 7.5, "H": 7.5}}
 #: Ziegler+85's exponent m(epsilon) of the power-law cross section (MJT eq. 13) is fitted from epsilon_1 = 1e-9 up
 ZIEGLER_EPS1 = 1.0e-9
 ZIEGLER_M = (-2.432, -0.1509, 2.648, -2.742, 1.215, -0.1665)
@@ -1173,7 +1373,7 @@ def knock_on(element: str, t_ev, t0_ev: float, target: str = "C"):
 
 def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: float = 1.0, charge: int = 0,
                          ion_charge: int = 1, nh: int = 0, n_t: int = 48, de: float = 1.0, e_max: float = 512.0,
-                         dz_max: int = 15, t0_ev: dict = KNOCKOUT_T0_EV):
+                         dz_max: int = 15, t0_ev: dict = KNOCKOUT_T0_EV, focus: str = "ds87"):
     """(Passages, {target: knock-outs [s^-1]}) per molecule of a thermal gas of ions of ``element`` and charge
     ``ion_charge`` at ``temperature_k`` and ``density`` [cm^-3] on C_{nc}H_{nh} of ``charge``.
 
@@ -1190,7 +1390,7 @@ def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: f
       it). The molecule's shadowing of its own atoms is not followed: Chen+14's Monte Carlo puts whole-molecule cross
       sections at 0.44 (H) and 0.74 (He) of the atoms' sum, for their own per-atom cross section.
 
-    Maxwellian fluxes (``maxwellian_flux``) Coulomb-focused on the charged PAH (``coulomb_focus``). ``P[dz, k]`` and
+    Maxwellian fluxes (``maxwellian_flux``) focused on the PAH (``coulomb_focus`` with ``focus``). ``P[dz, k]`` and
     ``e`` are as for ``passage_outcomes``: each chord's deposit is split between the grid points E_k = k de about it,
     keeping its mean, and those beyond ``e_max`` go to ``beyond``.
     """
@@ -1205,7 +1405,7 @@ def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: f
     P = np.zeros((dz_max + 1, n_bins + 1))
     beyond = passages = 0.0
     t = np.geomspace(1e-2 * kt, 40.0 * kt, n_t)
-    g, t_hit = coulomb_focus(proj, charge, nc, t)
+    g, t_hit = coulomb_focus(proj, charge, nc, t, focus)
     wt = _trapezoid_weights(np.log(t)) * t * j(t) * g
     # the elastic stopping below threshold per C atom of the column: the targets' per-atom values, by their numbers
     below = sum((knock_on(element, t_hit, t0_ev[x], x)[1] * counts[x] / nc for x in targets), np.zeros_like(t))
@@ -1219,7 +1419,12 @@ def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: f
         passages += float(r.sum())
         k = np.floor(dep / de).astype(int)
         inside = k < n_bins
-        beyond += float(r[~inside].sum())
+        # a deposit in the top bin's cell [e_max, e_max + de) keeps its share on the top node, as on a longer grid
+        # (clean-up topic 7, review finding 4: until then all of it went beyond, +2-6 % of beyond at 1e7 K)
+        edge = k == n_bins
+        f_edge = dep[edge] / de - n_bins
+        P[0, n_bins] += float((r[edge] * (1.0 - f_edge)).sum())
+        beyond += float(r[~inside & ~edge].sum()) + float((r[edge] * f_edge).sum())
         frac = dep[inside] / de - k[inside]
         P[0] += np.bincount(k[inside], r[inside] * (1.0 - frac), n_bins + 1)
         P[0] += np.bincount(k[inside] + 1, r[inside] * frac, n_bins + 1)
@@ -1230,7 +1435,7 @@ def thermal_ion_passages(nc: int, element: str, temperature_k: float, density: f
         m1, m2 = ATOMS[element][1], ATOMS[x][1]
         e0 = max(t0_ev[x] * (m1 + m2) ** 2 / (4.0 * m1 * m2) + u_ev, 0.0)
         tk = e0 + kt * np.concatenate([[0.0], np.geomspace(1e-4, 40.0, 95)])
-        gk, tk_hit = coulomb_focus(proj, charge, nc, tk)
+        gk, tk_hit = coulomb_focus(proj, charge, nc, tk, focus)
         sigma, _ = knock_on(element, tk_hit, t0_ev[x], x)
         knockouts[x] = float(counts[x] * np.sum(_trapezoid_weights(tk) * 4.0 * np.pi * j(tk) * gk * sigma))
     return Passages(e, de, P / de, beyond, passages, passages), knockouts
@@ -1240,6 +1445,8 @@ def destruction_rates(spectrum: dict, nc: int, nh: int, charge: int, chain: Frag
                       coulomb: str = "cold_and_hot", law=None) -> dict:
     """Per projectile: the rates [s^-1 per molecule] of what passages do to C_{nc}H_{nh}^Z. A comparison path with its
     own definition of destruction (``FragmentationChain``; not ``Population.destruction_rates``'s).
+    Its criterion is Micelotta+11's: a molecule is destroyed when it explodes, goes beyond the grid or loses N_C / 3 of
+    its carbon; ``Population`` counts every loss event (clean-up topic 7, H1).
 
     ``spectrum`` is a ``passage_spectrum`` result. The keys are:
 

@@ -127,6 +127,9 @@ class Params:
     # Population always strips N_H0-1 ... N_H0-3, i.e. "stripped", whatever this says
     modes: str = "parent"
     # photophysics
+    # sigma_scale: a sensitivity factor on the photons' cross sections. The collisions (cosmic rays, hot gas, the C 1s
+    # electrons) do not take it: scaling df/dW would break the Thomas-Reiche-Kuhn sum rule that fixes Bethe's I
+    # (impact), so sensitivity runs with it vary the photons only (clean-up topic 7, C3; the user's D14)
     sigma_scale: float = 1.0
     # UV absorption (``photo.sigma_uv``): our Octopus TD-DFT library (``uvlib``; the default since 2026-11-01, with the neutrals' bands
     # shifted up 0.4 eV, a calibration to measured band positions: mean -0.03 eV, RMS 0.18 eV on 7 bands in pyrene, ovalene and
@@ -197,20 +200,62 @@ class Params:
     # photoelectric heating and the group tables (clean-up topic 3, A3: before, photoelectric_heating's argument did not
     # reach the deposits). Opt-in: "hrodmarsson25", the share by excess energy of nine C13-C20 molecules
     # (photo.PARTITION_EXCESS, 0.86 at 0.5 eV to 0.48 at 6 eV), or Hrodmarsson+25's own linear law, 0.55 (a float).
-    # It does not reach the collisional deposits: population.escape_table (the C 1s electrons' collisions),
-    # cr_passages and hot_passages call impact with partition "measured" (0.46) whatever this is, so with 0.55 or
-    # "hrodmarsson25" the valence photoelectrons and the collisions' holes use different shares (clean-up topic 3, R3;
-    # left to topic 7, impact)
+    # It reaches the collisional deposits too since clean-up topic 7 (C1): population.escape_table (the C 1s electrons'
+    # collisions), cr_passages and hot_passages pass it to impact.deposition, and it is in their cache keys. Until then
+    # they took 0.46 whatever this was (clean-up topic 3, R3)
     photoelectron_partition: float | str = photo.PHOTOELECTRON_PARTITION
     # population only: cosmic-ray passages (impact.passage_spectrum of cosmic_rays.standard_spectra, per unit
     # Environment.zeta_cr) in the charge chain (+dz steps) and as deposits (E* on population.HEAT_NODES_EV, the state's own
-    # with dz = 0). Every charge state is then live, so it costs bases the photons alone would not need; False: an
-    # Environment with zeta_cr > 0 raises
-    cosmic_rays: bool = False
+    # with dz = 0), with the CR-induced UV field (cr_uv, clean-up topic 7, J1). Every charge state is then live in the
+    # cells with zeta_cr > 0, so they cost bases the photons alone would not need; at zeta_cr = 0 nothing changes (F-2).
+    # Default True since clean-up topic 7 (L1, the user's D8); False: an Environment with zeta_cr > 0 raises
+    cosmic_rays: bool = True
+    # population only: every charge state of the ladder live in every cell, whatever the field and the passages
+    # (Population._live). gsd.pah_kernels needs one state set across all its bases; it adds no process and changes no
+    # rate (a state the cell does not reach keeps f = 0). Until clean-up topic 7 (F-2) Params.cosmic_rays did this in
+    # every cell, which the kernels relied on (the user's choice of 2026-12-18, option (b))
+    all_charges_live: bool = False
     # population only: thermal electrons of the gas at Environment.temperature_k and n_e pass through the PAHs
-    # (impact.passage_spectrum of impact.maxwellian_flux, Coulomb-focused), as cosmic rays do: charge steps, heat, the
-    # passages beyond. Opt-in (hot, shocked gas; 2026-11-04): it makes every charge live
+    # (impact.passage_spectrum of impact.maxwellian_flux, focused by Draine & Sutin 1987's image potential,
+    # impact.ds87_cross_section, clean-up topic 7 I1), as cosmic rays do: charge steps, heat, the passages beyond; with
+    # Environment.ions, the thermal ions too. Opt-in (hot, shocked gas; 2026-11-04): every charge is live in the cells
+    # with T > 0 and particles (clean-up topic 7, F-2; before, in every cell)
     hot_gas: bool = False
+    # population with hot_gas: the energy an elastic collision of a thermal ion must give a C or H atom to knock it out
+    # (impact.thermal_ion_passages' t0_ev): "stockett15" (the default, impact.KNOCKOUT_T0_EV: C 23.3 eV, Stockett+15's
+    # semi-empirical displacement energy on cations, their MD alone 27.0; H 9 eV after Chen+14 and Postma+14, not
+    # checked) or "micelotta10" (Micelotta+10a's 7.5 eV for C and H: ~1e3x more knock-outs at 3e4 K, 21x at 1e5 K;
+    # clean-up topic 7, M1, the user's D11)
+    knockout_t0: str = "stockett15"
+    # population with cosmic_rays or hot_gas: the electrons' ionisations. "model" (the default): the Bethe collisions'
+    # own (impact.deposition), 1.16-1.54x BEB(HF) at 30 eV-5 keV, more for larger PAHs (G2, clean-up topic 7, K1);
+    # "beb_hf": the valence ionisations scaled to sigma_BEB / sigma_model of the neutral (population.beb_ion_share, BEB
+    # from a size fit to eight computed PAHs, impact.beb_hf_sigma), the rest exciting at E* = W; held at 1 where the
+    # model is below BEB (near the threshold). Opt-in (the user's D6(b); K2)
+    electron_ionisation: str = "model"
+    # population with cosmic_rays or hot_gas: which deposits of a passage destroy the molecule (into "cr_beyond" /
+    # "hot_beyond"). "grid_top" (the default, the routing before clean-up topic 7; the holding position D2b(i)): only the
+    # products beyond the E* grid (320 eV) or CR_DZ_MAX charges, N_C carbon each. It underestimates destruction above
+    # ~50 eV: a product inside the grid is one cascade with one loss (a 300 eV coronene loses one H2). The routing of
+    # large deposits is under study (UNRESOLVED U49, the user's decision of 2026-12-18: a literature study before a
+    # default). Opt-ins: "fragmentation_chain" (H2, D2b(iv)): a product with E* >= population.PASSAGE_FC_MIN_EV (30 eV)
+    # with probability min(1, C_FC(E*)) and min(N_C, C_FC) carbon, C_FC impact.FragmentationChain's expected carbon loss
+    # on population.passage_fc_channels, Micelotta+10b's comparison set (C2 at 4.6 eV), not topic 6's barriers
+    # (c2h2_peri 7.86 / 7.05 eV, the bare skeleton's Leger+89 channels; with those, C24++ gives 0.28x (CR) and 0.10x
+    # (hot electrons) Chabot's events, topic 7 A3(ii)-bis); "chabot20" (D2b(ii)): every product with
+    # E* >= impact.multifragmentation_energy(N_C, its charge), N_C carbon; "hybrid" (clean-up topic 7-R, phase 2): the
+    # population's own loss chain per product charge (population.passage_hybrid_chain: H, H2, C2H2 by structure and
+    # charge, proton emission, then the bare skeleton's Leger+89 channels and fold; impact.MemberChain; a fold is
+    # destroyed with 0 C), then multifragmentation "H first", smoothed: from E' = E* - (the chain's H shell) =
+    # population.PASSAGE_MF_EV_PER_C N_C to PASSAGE_MF_WINDOW times that, P -> 1 and Chabot+20 eq. 12's carbon
+    # (population.passage_hybrid), net of the first event the population books itself (population.passage_destruction)
+    passage_multifragmentation: str = "grid_top"
+    # population, "hybrid" only: a C2H2+ charge-separation channel for products at q >= 2 (population.
+    # charge_separation_barrier: the larger of Huo+22's coronene dissociation-energy law, a lower bound, and Holm+11's
+    # barrier law, which vanishes near q = 2.2 sqrt(N_C), just above the top charge; coronene 7.0 / 4.54 / 3.95 eV at
+    # q 2 / 3 / 4; the neutral fragment's C2H2 transition state). Confidence C for the form, D beyond N_C 24 and q > 5
+    # (U51); False: none (clean-up topic 7-R, phase 2)
+    passage_charge_separation: bool = False
     # population only: C2H2 loss of PAHs with catacondensed end rings (a quartet of edge H), the loss of their first carbon:
     # RRKM (E0 [eV], dS(1000 K) [J/K/mol]) of Ling & Lifshitz 1998 Table 2 (anthracene+: 4.50 eV, +12.8 eu, a loose
     # transition state, path degeneracy 1 for its two end rings; phenanthrene+ 3.99 eV, +12.3 eu, x19-52 faster at a
@@ -411,7 +456,8 @@ class Environment:
     field_powerlaw: float | None = None       # F_nu ~ nu^-alpha from field_e_min_ev to field_e_max_ev instead of a star (population);
     #                                           field_e_min_ev > 13.6: X-rays only, and g0 is their energy flux in Habing units
     zeta_cr: float = 0.0                      # primary cosmic-ray ionisation rate per H [s^-1], RAMSES-RTZ's input, an input like
-    #                                           n_e (population with Params.cosmic_rays; cosmic_rays.standard_spectra)
+    #                                           n_e (population with Params.cosmic_rays; cosmic_rays.standard_spectra), with
+    #                                           RTZ's zeta(H2) = 2 zeta_H (cosmic_rays.H2_PER_H; Glassgold & Langer give 2.3)
     field_cr_uv: str | None = None            # the cosmic-ray-induced field of pahchem.cr_uv (a source name) instead of a star;
     #                                           g0 is then zeta(H2) / 1e-16 (cr_uv.scale; build with cr_uv.environment)
     cr_uv_x_h2: float = 0.5                   # n(H2) / n_H of that field (cr_uv.X_H2_REF)

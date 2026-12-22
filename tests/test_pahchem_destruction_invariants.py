@@ -74,6 +74,36 @@ def test_destruction_books_close(branch, g0):
     assert np.all(d["events"] > 0.0)
 
 
+@pytest.mark.parametrize("branch", ["charge_averaged", "joint"])
+@pytest.mark.parametrize("routing", ["fragmentation_chain", "grid_top", "hybrid"])
+def test_destruction_books_close_with_passages(branch, routing):
+    """G-book7 (clean-up topic 7, H3): with cosmic rays (zeta 1e-16) and thermal electrons and protons (1e5 K), the books
+    close with the beyond passages' carbon c_b in place of N_C (cr_beyond + hot_beyond): events to 1e-12 as in G-book,
+    and c_b (the carbon left over by the other parts) between 0 and N_C (cr_beyond + hot_beyond), equal to it under
+    "grid_top" (every beyond passage leaves the grid) and, on the charge-averaged chain, to ``_beyond_carbon``, all to
+    1e-12; the beyond passages are non-zero."""
+    key = ("passages", branch, routing)
+    if key not in _CACHE:
+        p = Params(hot_gas=True, passage_multifragmentation=routing)
+        if branch == "joint":
+            p = replace(p, hydrogen_chain="joint", superh_levels=0)
+        _CACHE[key] = P.Population(_raw(NAMES[1:3]), WINDOWS, params=p)
+    pop = _CACHE[key]
+    env = Environment("hot", 1.0, 1.0, 1.0, 1e5, 40000, ions=(("H+", 1.0),), zeta_cr=1e-16)
+    d = pop.destruction_rates(env)
+    events, carbon = _books(pop, d)
+    np.testing.assert_allclose(d["events"], events, rtol=1e-12, atol=0.0)
+    beyond = d["cr_beyond"] + d["hot_beyond"]
+    nc = np.array([m.nc for m in pop.library], float)
+    c_b = d["carbon"] - (carbon - nc * beyond)
+    assert np.all(beyond > 0.0) and np.all(c_b >= -1e-12 * d["carbon"])
+    assert np.all(c_b <= nc * beyond + 1e-12 * d["carbon"])
+    if routing == "grid_top":
+        np.testing.assert_allclose(c_b, nc * beyond, rtol=0.0, atol=1e-12 * d["carbon"].max())
+    if branch == "charge_averaged":
+        np.testing.assert_allclose(c_b, pop._beyond_carbon(env), rtol=0.0, atol=1e-12 * d["carbon"].max())
+
+
 @pytest.mark.parametrize("g0", G0S)
 def test_destruction_key_set_is_frozen(g0):
     """G-keys: both branches return the frozen keys and the bare skeleton's channels (``bare_channels``) only, the same

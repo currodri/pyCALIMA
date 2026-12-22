@@ -435,7 +435,7 @@ def test_cosmic_rays_ionise_in_the_dark_and_deposit_what_their_passages_leave():
     mol = next(m for m in _library() if m.nc <= 24)
     dark = lambda zeta: Environment("dark", 1e-2, 1e3, 1e-6, 20.0, None, optical_isrf=0.0, zeta_cr=zeta)  # noqa: E731
     with pytest.raises(ValueError, match="cosmic_rays"):
-        population.Population([mol], WINDOWS).charge_matrix(dark(1e-16))
+        population.Population([mol], WINDOWS, params=Params(cosmic_rays=False)).charge_matrix(dark(1e-16))
     pop = population.Population([mol], WINDOWS, params=Params(cosmic_rays=True))
     zs = np.array(pop.zs, dtype=float)
     zbar = [float(pop.charge_matrix(dark(z))[0] @ zs) for z in (0.0, 1e-16, 1e-15)]
@@ -464,7 +464,9 @@ def test_a_dark_cloud_at_g0_zero_is_the_limit_of_a_dim_one():
     """G0 = 0 (cosmic rays only): every photon rate is 0, the limit of ``_interp_g0``'s continuation below the k_H table,
     so the fission default's proton emission (which reads those tables in every charge solve) solves there too, and the
     charge meets that of G0 -> 0, linearly (single photons). Before 2026-11-26 it raised (check_dense_cloud_charge.py's
-    G0 = 0 cross-check)."""
+    G0 = 0 cross-check). Since clean-up topic 7 (J1) the cell holds the CR-induced UV field (G0 2 here), so the dim
+    cells are a sum of it and G0 x Draine: the gap is linear from G0 1e-6 down to a round-off floor of ~1e-8 (2e-8 at
+    G0 1e-10, from 1e-8 and 1e-10 before)."""
     from pycalima.pahchem.baseline import Params
 
     assert Params().fission
@@ -473,7 +475,7 @@ def test_a_dark_cloud_at_g0_zero_is_the_limit_of_a_dim_one():
     dark = lambda g0: Environment("dark", g0, 1e3, 1e-6, 20.0, None, optical_isrf=0.0, zeta_cr=1e-16)  # noqa: E731
     f = pop.charge_matrix(dark(0.0))
     assert np.isfinite(f).all() and f.sum() == pytest.approx(1.0)
-    gap = [np.abs(pop.charge_matrix(dark(g0)) - f).max() for g0 in (1e-8, 1e-10)]
+    gap = [np.abs(pop.charge_matrix(dark(g0)) - f).max() for g0 in (1e-6, 1e-8)]
     assert gap[0] > 0.0 and gap[1] == pytest.approx(1e-2 * gap[0], rel=1e-2)
     tab = np.ones((2, population.K_H_G0_GRID.size))
     assert np.array_equal(pop._interp_g0(tab, 0.0), [0.0, 0.0])
@@ -642,7 +644,7 @@ def test_hot_gas_electrons_ionise_and_strip_only_where_the_gas_is_hot():
     zs = np.array(on.zs, dtype=float)
     assert on.charge_matrix(hot(1e6))[0] @ zs > off.charge_matrix(hot(1e6))[0] @ zs + 0.5
     assert on.destruction_rates(hot(1e6))["events"][0] > off.destruction_rates(hot(1e6))["events"][0]
-    k_node, beyond, power = population.hot_passages(on.library[0], 0, on.p, 100.0)
+    k_node, beyond, power = population.hot_passages(on.library[0], 0, on.p, 100.0)[:3]
     assert k_node[1:].sum() < 1e-30 and power < 1e-28
     d, bare = on.destruction_rates(hot(1e6)), on.destruction_rates(hot(1e6, ()))
     assert d["knockout"][0] > 0.0 and bare["knockout"][0] == 0.0 and off.destruction_rates(hot(1e6))["knockout"][0] == 0.0
@@ -651,7 +653,8 @@ def test_hot_gas_electrons_ionise_and_strip_only_where_the_gas_is_hot():
     assert with_ions["knockout_h"].max() > 0.0 and not without["knockout_h"].any()
     dlh = on._deposit_losses(hot(1e6))[0]
     assert np.all(dlh >= on._deposit_losses(hot(1e6, ()), f=on.charge_matrix(hot(1e6)))[0] - 1e-30)
-    kn, b, pw, ko = population.hot_ion_passages(on.library[0], 0, 1e6, "He+")
+    *hi, ko = population.hot_ion_passages(on.library[0], 0, 1e6, "He+")
+    kn, b, pw = hi[:3]
     assert kn[1:].sum() == 0.0 and pw > 0.0 and set(ko) == {"C", "H"}
     # the collisional cooling (pahchem audit M2): what the passages take from the gas, none without hot gas
     x = np.ones(1)
@@ -1321,8 +1324,10 @@ def test_the_joint_chain_adds_up_over_the_bands_of_a_field():
     from pycalima.pahchem.baseline import Params
 
     mol = min((m for m in _library() if m.ea_ev is not None), key=lambda m: m.nc)
-    # every charge live (cosmic rays at zeta = 0 add nothing else), so that every band's network has the same states
-    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint", cosmic_rays=True))
+    # every charge live, so that every band's network has the same states (the cosmic-ray flag did that whatever zeta
+    # until clean-up topic 7, F-2; now only cells with passages have every charge live)
+    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint"))
+    pop._live = lambda shape: pop.present.copy()
     E = population.E_PH
 
     def env(lo, hi):
@@ -1514,7 +1519,9 @@ def test_escape_tables_are_keyed_by_what_they_read_and_kept_on_disk(tmp_path, mo
 
 def test_hot_passages_are_kept_on_disk_and_shared(tmp_path, monkeypatch):
     """``prepare_hot`` stores the thermal electrons' and ions' passages under ``_hot_key``; a population differing in
-    what they do not read (capture_scale), in a process that has none, reads them back unchanged."""
+    what they do not read (capture_scale), in a process that has none, reads them back unchanged. The memory entries
+    are keyed on Params (electrons and ions alike, review finding 3), so the second population holds its own entries,
+    filled from the disk without a rebuild."""
     from dataclasses import replace
 
     from pycalima.pahchem.baseline import Params
@@ -1530,9 +1537,11 @@ def test_hot_passages_are_kept_on_disk_and_shared(tmp_path, monkeypatch):
     monkeypatch.setattr(population, "_build_hot", lambda job: pytest.fail("rebuilt a stored passage"))
     second = population.Population([mol], WINDOWS, params=replace(p, capture_scale=0.5), cache_dir=tmp_path)
     second.prepare_hot(1e6, workers=1, ions=("He+",))
-    for (kind, z, t, x), v in ref.items():
-        w = second.library[0]._cache[(kind, z, t, second.p if kind == "hot" else x)]
-        assert all(np.array_equal(a, b) for a, b in zip(v[:3], w[:3])) and (kind == "hot" or v[3] == w[3])
+    assert all(k[-1] == p for k in ref)
+    for k, v in ref.items():
+        w = second.library[0]._cache[(*k[:-1], second.p)]
+        (nv, kv), (nw, kw) = ((v, None), (w, None)) if k[0] == "hot" else (v, w)   # ions: (PassageNodes, knock-outs)
+        assert all(np.array_equal(a, b) for a, b in zip(nv, nw)) and kv == kw
 
 
 def test_bare_event_yields_agree_wherever_two_grid_tops_both_reach():

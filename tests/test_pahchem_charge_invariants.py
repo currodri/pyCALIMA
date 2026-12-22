@@ -251,28 +251,40 @@ def test_autodetachment_obeys_detailed_balance_at_500_k():
 @pytest.mark.parametrize("temperature_k", [10.0, 100.0, 300.0, 1e3])
 def test_hot_gas_capture_stop_factors_are_one_in_cold_gas(temperature_k):
     """``capture_stop_factors``: in cold gas every arrival is below the stopping peak, so the factors on the capture
-    rate and energy are 1 (to 1e-12) for z = 0, 1, 2 to 300 K, and for z = 0, 1 to 1e3 K: ``Params.hot_gas`` changes
-    nothing there. The dication's P_stop peaks at its lowest energies (C24H12++: 1.33 eV), so at 1e3 K its tail above
-    the peak is already capped (rate factor 1 - 8e-8, energy 1 - 4e-6), a hot-gas question for clean-up topic 7."""
+    rate and energy are 1 (to 1e-12) for z = 0, 1, 2 to 1e3 K: ``Params.hot_gas`` changes nothing there. (Until
+    clean-up topic 7, D-1, the dication's tail was already capped at 1e3 K, rate factor 1 - 8e-8.)"""
     mol = P.extend_ladder(P.calibrate_thresholds(_raw())[0])
     p = Params(hot_gas=True)
-    for z in ((0, 1, 2) if temperature_k <= 300.0 else (0, 1)):
+    for z in (0, 1, 2):
         r = P.capture_stop_factors(mol, z, temperature_k, p, P.capture_stopping(mol, z, p))
         assert np.allclose(r, 1.0, rtol=0.0, atol=1e-12), (z, r)
 
 
-@pytest.mark.xfail(strict=True, reason="clean-up topic 7: capture_stop_factors takes P_stop's argmax on a grid from 1 eV "
-                   "as the stopping peak, which for z >= 2 sits at the grid's bottom (topic 4 review R1)")
 @pytest.mark.parametrize("temperature_k", [3e3, 1e4])
 @pytest.mark.parametrize("z", [2, 3])
 def test_hot_gas_capture_stop_factors_of_multiply_charged_states_are_one_below_1e4_k(z, temperature_k):
-    """What the singly charged states do (factors 1 to 1e-2 at <= 1e4 K, arrivals below a ~20 eV stopping peak) should
-    hold for z = 2, 3. It does not: C24H12 z = 2 gives (0.904, 0.848, 0.443) at 1e4 K, z = 3 (0.902, 0.876, 0.327). A fix
-    (a peak above the low-energy branch, or WD01's rule) turns this into a pass: then drop the marker."""
+    """What the singly charged states do (factors 1 to 1e-2 at <= 1e4 K, arrivals below a ~20 eV stopping peak) holds
+    for z = 2, 3 since clean-up topic 7 (D-1: the peak at the neutral's impact energy, t0 + U). Before, C24H12 z = 2
+    gave (0.904, 0.848, 0.443) at 1e4 K and z = 3 (0.902, 0.876, 0.327), a strict xfail."""
     mol = P.extend_ladder(P.calibrate_thresholds(_raw())[0])
     p = Params(hot_gas=True)
     r = P.capture_stop_factors(mol, z, temperature_k, p, P.capture_stopping(mol, z, p))
     assert np.allclose(r, 1.0, rtol=0.0, atol=1e-2), r
+
+
+@pytest.mark.parametrize("temperature_k", [3e3, 1e4])
+def test_capture_stop_peak_rule_leaves_singly_charged_states_alone(temperature_k):
+    """G-C13 (clean-up topic 7, D-1): at <= 1e4 K the peak rule max(argmax, t0 + U) leaves the neutral where the argmax
+    alone put it, to 1e-12, and the cation to 1e-6: its peak moves from 17.8 to 20.4 eV (C24H12), which only the
+    Maxwellian tail above ~18 eV feels (9e-8 of the factors at 1e4 K). A neutral P_stop peaked at the grid's bottom gives
+    the argmax rule."""
+    mol = P.extend_ladder(P.calibrate_thresholds(_raw())[0])
+    p = Params(hot_gas=True)
+    floor = np.eye(P.CAPTURE_STOP_EV.size)[0]
+    for z, tol in ((0, 1e-12), (1, 1e-6)):
+        ps = P.capture_stopping(mol, z, p)
+        new, old = P.capture_stop_factors(mol, z, temperature_k, p, ps), P.capture_stop_factors(mol, z, temperature_k, p, ps, floor)
+        np.testing.assert_allclose(new, old, rtol=tol, atol=0.0)
 
 
 # -- the redirect past an emission-limited top (A2, UNRESOLVED C11) ---------------------------------------------------

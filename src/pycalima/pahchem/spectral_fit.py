@@ -263,9 +263,7 @@ def molecule_table(pop, env, nu_cm, index=None):
     """``ModeTable`` of the molecules ``index`` (all if None) at ``env``: each column one molecule, the modes of
     its charge and hydrogenation states weighted by ``Population.emission_weights`` and G0, and those of the deposits
     the bases do not hold (``Population.deposit_modes``) (``molecule_spectra`` without the band shape)."""
-    from pycalima.pahchem.population import field_shape
-
-    fs = field_shape(env)
+    fs = pop.cell_shape(env)             # the cell's shape as the population reads it (cosmic rays' UV, passages)
     W = pop.emission_weights(env)
     dep = pop.deposit_modes(env)
     idx = range(len(pop.library)) if index is None else index

@@ -17,19 +17,40 @@ def test_heays17_spectrum_is_a_cumulative_with_its_lyman_alpha_step():
 
 
 def test_field_counts_every_photon_once_on_the_population_grid():
-    """``cr_uv.field`` on E_PH: int F sigma_abs dE = zeta(H2) x(H2) times the photons generated at 1-13.6 eV, exactly;
-    linear in zeta(H2) and x(H2); nothing above 13.6 eV; Lyman alpha in one node."""
+    """``cr_uv.field`` on E_PH: int F sigma_abs dE = zeta(H2) x(H2) times the photons generated at 1-13.6 eV, exactly,
+    on the trapezoid every rate takes (``flux_on``; clean-up topic 7, J3: it saw 7.1 % fewer); linear in zeta(H2) and
+    x(H2); nothing above 13.6 eV; Lyman alpha in one node."""
     E = population.E_PH
-    lam, cum = cr_uv.heays17()
-    for zeta, x in ((1e-16, 0.5), (3e-17, 0.2)):
-        f = cr_uv.field(zeta, x, energy_ev=E)
-        generated = zeta * x * (np.interp(cr_uv.HC_EV_NM / E[0], lam, cum) - np.interp(cr_uv.HC_EV_NM / 13.6, lam, cum))
-        assert np.trapezoid(f.photon_flux * cr_uv.dust_absorption_per_h(E), E) == pytest.approx(generated, rel=1e-10)
-        assert not f.photon_flux[E > 13.6].any()
+    for source in cr_uv.SOURCES:
+        lam, cum = cr_uv.SOURCES[source]()
+        for zeta, x in ((1e-16, 0.5), (3e-17, 0.2)):
+            f = cr_uv.field(zeta, x, source, energy_ev=E)
+            generated = zeta * x * (np.interp(cr_uv.HC_EV_NM / E[0], lam, cum)
+                                    - np.interp(cr_uv.HC_EV_NM / 13.6, lam, cum))
+            assert np.trapezoid(f.flux_on(E) * cr_uv.dust_absorption_per_h(E), E) == pytest.approx(generated, rel=1e-10)
+            assert not f.photon_flux[E > 13.6].any()
     a, b = cr_uv.field(1e-16, 0.5, energy_ev=E), cr_uv.field(2e-16, 0.25, energy_ev=E)
     np.testing.assert_allclose(a.photon_flux, b.photon_flux, rtol=1e-12)
     i = int(np.argmin(np.abs(E - cr_uv.HC_EV_NM / 121.567)))
     assert a.photon_flux[i] > 5.0 * max(a.photon_flux[i - 2], a.photon_flux[i + 2])
+
+
+def test_photon_budgets_of_the_sources():
+    """G-CRUV (iii) (J4): photons per primary H2 ionisation, Heays+17 0.3627 (their "0.36"), CRISpy's escaping lines
+    1.217 (``extract_crispy_cr_uv``); Phi = int F dE at zeta(H2) = 1e-17, x(H2) = 0.5 on E_PH: 2225 and 6077 photons
+    cm^-2 s^-1, against Prasad & Tarafdar 83's 794, Cecchi-Pestellini & Aiello 92's ~1760 and Padovani+24's 457 (per
+    total zeta; definitions differ) [2nd/read]. Recorded to 1 %."""
+    E = population.E_PH
+    for source, n, phi in (("heays17", 0.3627, 2225.0), ("crispy", 1.217, 6077.0)):
+        assert cr_uv.SOURCES[source]()[1][-1] == pytest.approx(n, rel=0.01)
+        assert np.trapezoid(cr_uv.field(1e-17, 0.5, source, energy_ev=E).flux_on(E), E) == pytest.approx(phi, rel=0.01)
+
+
+def test_dust_absorption_matches_reference():
+    """J3: the dust is Draine's (2003) R_V = 3.1 table (Princeton kext_albedo_WD_MW_3.1_60_D03.all) as Heays+17 took
+    it, C_ext (1 - albedo) per H; read from that table at 7, 10.2 and 12 eV (2026-12-17), log-log interpolated as here."""
+    ref = np.array([5.7111e-22, 9.5730e-22, 1.4005e-21])
+    np.testing.assert_allclose(cr_uv.dust_absorption_per_h(np.array([7.0, 10.2, 12.0])), ref, rtol=1e-4, atol=0.0)
 
 
 def test_primary_scale_and_the_cr_uv_environment():
