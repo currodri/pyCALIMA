@@ -945,7 +945,7 @@ def _escape_key(mol, z, params):
     w = impact.w_grid()
     for v in (mol.nc, mol.nh, z, tuple(sorted(mol.ionisation_ev.items())), photoelectron_reference(mol, params),
               ESCAPE_T_GRID, ESCAPE_DE, ESCAPE_DZ_MAX, HEAT_NODES_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION,
-              photo.uv_model_key(params.uv_cross_section), params.photoelectron_partition, _collision_constants(),
+              photo.uv_model_key(params.uv_cross_section, params.nir_ions), params.photoelectron_partition, _collision_constants(),
               *_ion_share_key(mol, params)):
         _feed(h, v)
     for ip, y, hole, esc in impact_ladder(mol, z, params, ESCAPE_DZ_MAX):   # every state its collisions ionise through
@@ -1714,7 +1714,7 @@ def _hot_key(mol, z, params, temperature_k, ion):
         return h.hexdigest()[:20]
     w = impact.w_grid()
     for v in (tuple(sorted(mol.ionisation_ev.items())), photoelectron_reference(mol, params), HOT_T_SPAN, HOT_N_T,
-              photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section),
+              photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section, params.nir_ions),
               params.photoelectron_partition, _collision_constants(), *_ion_share_key(mol, params)):
         _feed(h, v)
     for ip, y, hole, esc in impact_ladder(mol, z, params, d):           # every state the passages ionise through
@@ -1742,7 +1742,7 @@ def _cr_key(mol, z, params, protons):
     w = impact.w_grid()
     for v in (mol.nc, mol.nh, z, tuple(sorted(mol.ionisation_ev.items())), protons, cosmic_rays.STANDARD_COLUMN,
               photoelectron_reference(mol, params), CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV, HEAT_NODES_EV,
-              photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section),
+              photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION, photo.uv_model_key(params.uv_cross_section, params.nir_ions),
               params.photoelectron_partition, _collision_constants(), _cr_constants(), *_ion_share_key(mol, params),
               *_routing_key(mol, z, params)):
         _feed(h, v)
@@ -1934,7 +1934,8 @@ def _detach_ea(mol, z, params):
 
 def state_sigma(mol, z, params, energy_ev=E_PH):
     """``absorption_sigma`` of charge z of ``mol`` under ``params``."""
-    return absorption_sigma(mol.nc, z, energy_ev, params.uv_cross_section, params.sigma_scale, _detach_ea(mol, z, params))
+    return absorption_sigma(mol.nc, z, energy_ev, photo.uv_model_key(params.uv_cross_section, params.nir_ions),
+                            params.sigma_scale, _detach_ea(mol, z, params))
 
 
 def valence_sigma(mol, z, params, shape):
@@ -2057,7 +2058,7 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
     grid = np.asarray(energy_ev, dtype=float)
     f_att = attachment_fraction(mol, params)
     ref = photoelectron_reference(mol, params)
-    key = ("detach_stat", params.ir_scale, params.stretch_scale, params.sigma_scale, photo.uv_model_key(params.uv_cross_section), float(grain_cm), grid.tobytes(), bool(valence),
+    key = ("detach_stat", params.ir_scale, params.stretch_scale, params.sigma_scale, photo.uv_model_key(params.uv_cross_section, params.nir_ions), float(grain_cm), grid.tobytes(), bool(valence),
            f_att, ref, params.photoelectron_partition)
     if key not in mol._cache:
         from pycalima.models.dust_charge.shared_physics import photodetachment_cross_section_vec
@@ -2067,7 +2068,8 @@ def statistical_detachment(mol, params=Params(), grain_cm=10.0, energy_ev=E_PH, 
         lyman = E_PH_FUV[-1]
         lo = grid <= lyman
         E = np.append(grid[lo], lyman)                    # with 13.6 eV, where the EUV ramp starts
-        sigma = absorption_sigma(mol.nc, -1, E, params.uv_cross_section, params.sigma_scale, ea)
+        sigma = absorption_sigma(mol.nc, -1, E, photo.uv_model_key(params.uv_cross_section, params.nir_ions),
+                                 params.sigma_scale, ea)
         y_p = np.divide(photodetachment_cross_section_vec(E, ea, -1), sigma, out=np.zeros_like(E), where=sigma > 0)
         # not kept after: its arrays are ~0.5 MB a molecule (0.4 GB for v4.00), and the result is cached by grid
         at = Attachment(mol.species[0], mol.species[-1], ea, chemistry.disc_radius_cm(mol.nc),
@@ -2779,7 +2781,7 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
                 h_odd=tuple(params.h_odd), h2=tuple(params.h2), threshold_ev=float(state_threshold(mol, z)), extras=tuple(extras),
                 ionising_heat=bool(params.ionising_photons_heat),
                 # the UV cross section, always (the key leaves Li & Draine's out: ``_key_inputs``)
-                uv_cross_section=photo.uv_model_key(params.uv_cross_section),
+                uv_cross_section=photo.uv_model_key(params.uv_cross_section, params.nir_ions),
                 # the anion's absorption raised to its photodetachment (``absorption_sigma``; enters the key only then)
                 **({"detach_ea": _detach_ea(mol, z, params)} if _detach_ea(mol, z, params) is not None else {}),
                 # only then does the electron's share enter the basis (and its key)
@@ -4542,6 +4544,7 @@ class Population:
             raise ValueError(f"superh_levels must be an integer >= 0, not {params.superh_levels!r}")
         if params.hydrogen_chain == "joint":
             _check_superh(params)
+        photo.uv_model_key("li_draine", params.nir_ions)              # raises on an unknown nir_ions
         if params.superh_emission not in ("parent", "ch_split"):
             raise ValueError(f"superh_emission must be 'parent' or 'ch_split', not {params.superh_emission!r}")
         if params.superh_emission == "ch_split" and params.hydrogen_chain != "joint":
@@ -4684,7 +4687,7 @@ class Population:
                         continue
                     i = z - self.zmin
                     if live[s, i - 1]:
-                        sigma = photo.sigma_uv(mol.nc, z - 1, E_PH, self.p.uv_cross_section) * self.p.sigma_scale
+                        sigma = photo.sigma_uv(mol.nc, z - 1, E_PH, photo.uv_model_key(self.p.uv_cross_section, self.p.nir_ions)) * self.p.sigma_scale
                         shifts = ([self._threshold_shift(mol, m, z - 1) for m in range(mol.nh + K + 1)]
                                   if self._joint_on() else [])
                         y = _shifted_yield(mol, z - 1, self.p, min([0.0, *shifts]))

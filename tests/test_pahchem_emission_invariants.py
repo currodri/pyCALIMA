@@ -372,3 +372,24 @@ def test_spectra_take_a_band_shape():
     S = pop.hydrogenation_state_spectra(pop._shape(env), nu, band_shape=shape)
     ref = env.g0 * S.combine(pop.emission_weights(env)) + pop.deposit_spectra(env, nu, band_shape=shape)
     np.testing.assert_allclose(got, ref, rtol=1e-12)
+
+
+@pytest.mark.parametrize("nir", ["dl07", "cut_1p1"])
+def test_nir_ions_change_the_ions_below_their_edge_only(nir):
+    """J1 (D6): the ions' cross section >= 0 and the default's above 1.8 eV ("dl07") or 1.12 eV ("cut_1p1"), zero below
+    1.12 eV under "cut_1p1"; neutrals unchanged; the choice enters the cache key."""
+    from pycalima.pahchem import photo
+
+    E = np.linspace(0.3, 13.6, 4000)
+    edge = photo.NIR_DL07_EV if nir == "dl07" else photo.NIR_CUT_EV
+    key0, key1 = photo.uv_model_key("octopus_library"), photo.uv_model_key("octopus_library", nir)
+    assert key0 != key1
+    for nc in (24, 54):
+        assert np.array_equal(photo.sigma_uv(nc, 0, E, key1), photo.sigma_uv(nc, 0, E, key0))
+        for z in (-1, 1, 2):
+            s0, s1 = photo.sigma_uv(nc, z, E, key0), photo.sigma_uv(nc, z, E, key1)
+            assert np.all(s1 >= 0.0) and np.array_equal(s1[E >= edge], s0[E >= edge])
+            if nir == "cut_1p1":
+                assert np.all(s1[E < edge] == 0.0)
+    with pytest.raises(ValueError):
+        photo.uv_model_key("octopus_library", "none")

@@ -451,27 +451,63 @@ def sigma_malloci_molecule(name, charge, energy_ev, nc=None) -> np.ndarray:
     return scale * np.interp(np.asarray(energy_ev, dtype=float), e, s, left=0.0, right=0.0)
 
 
+#: ``Params.nir_ions``: the ions' absorption below 1.8 eV (clean-up topic 8, J1; the user's D6). "octopus": the UV model's
+#: own (the default); "dl07": DL07's Mattioda-based near-IR law below NIR_DL07_EV (``sigma_nir_dl07``); "cut_1p1": none
+#: below NIR_CUT_EV, where no ion of N_C <= 24 is measured (Mattioda+05's Ar-matrix range starts at 0.7-2.5 um, its
+#: tables at 1.12 eV). Neutrals keep the model's under every choice
+NIR_IONS = ("octopus", "dl07", "cut_1p1")
+NIR_DL07_EV, NIR_CUT_EV = 1.8, 1.12
+#: DL07 Table 1, the ions' near-IR Drude terms: (lambda_j [um], gamma_j, sigma_int,j [cm per C]); the negative j = 5 term
+#: at 1.905 um is dropped, as DL07 allow ("negligible" except for T_eff <~ 1500 K stars or T >~ 1500 K PAHs)
+NIR_DL07_DRUDE = ((1.050, 0.055, 2.0e4 * 1e-20), (1.260, 0.11, 0.078 * 1e-20))
+
+
+def sigma_nir_dl07(nc, energy_ev) -> np.ndarray:
+    """DL07's near-IR absorption of PAH ions [cm^2]: N_C x (their eq. 2 continuum, 3.5e-19 x 10^(-1.45/x) exp(-0.1 x^2),
+    x = 1/(lambda/um), plus the Drude terms of NIR_DL07_DRUDE in their eq. 1), from Mattioda+05a."""
+    lam = 1.239841984 / np.maximum(np.asarray(energy_ev, dtype=float), 1e-6)          # um
+    x = 1.0 / lam
+    out = 3.5e-19 * 10.0 ** (-1.45 / x) * np.exp(-0.1 * x**2)
+    for lj, g, s_int in NIR_DL07_DRUDE:
+        out = out + (2.0 / np.pi) * g * lj * 1e-4 * s_int / ((lam / lj - lj / lam) ** 2 + g**2)
+    return nc * out
+
+
 def sigma_uv(nc, charge, energy_ev, model="octopus_library") -> np.ndarray:
     """The UV absorption cross section [cm^2] of ``model`` (``UV_CROSS_SECTIONS``; ``Params.uv_cross_section``). A name that carries
-    its anchor file's fingerprint (``uv_model_key``: ``octopus_library@<hash>``, as the basis workers receive it) is accepted."""
-    model = str(model).split("@")[0]
+    its anchor file's fingerprint (``uv_model_key``: ``octopus_library@<hash>``, as the basis workers receive it) is accepted,
+    and a "+nir_<choice>" suffix (``uv_model_key``'s ``nir_ions``) replaces the ions' absorption below 1.8 eV (NIR_IONS)."""
+    model, _, nir = str(model).partition("+nir_")
+    model = model.split("@")[0]
     if model == "malloci_average":
-        return sigma_malloci_average(nc, charge, energy_ev)
-    if model == "li_draine":
-        return sigma_li_draine(nc, charge, energy_ev)
-    if model in UV_CROSS_SECTIONS:
+        sigma = sigma_malloci_average(nc, charge, energy_ev)
+    elif model == "li_draine":
+        sigma = sigma_li_draine(nc, charge, energy_ev)
+    elif model in UV_CROSS_SECTIONS:
         from pycalima.pahchem import uvlib
-        return uvlib.sigma_library(nc, charge, energy_ev, positions="tdlda" if "tdlda" in model else "shifted",
-                                   structure="compact" if "compact" in model else "mixed")
-    raise ValueError(f"uv_cross_section must be one of {UV_CROSS_SECTIONS}, not {model!r}")
+        sigma = uvlib.sigma_library(nc, charge, energy_ev, positions="tdlda" if "tdlda" in model else "shifted",
+                                    structure="compact" if "compact" in model else "mixed")
+    else:
+        raise ValueError(f"uv_cross_section must be one of {UV_CROSS_SECTIONS}, not {model!r}")
+    if not nir or nir == "octopus" or charge == 0:
+        return sigma
+    E = np.asarray(energy_ev, dtype=float)
+    if nir == "dl07":
+        return np.where(E < NIR_DL07_EV, sigma_nir_dl07(nc, E), sigma)
+    if nir == "cut_1p1":
+        return np.where(E < NIR_CUT_EV, 0.0, sigma)
+    raise ValueError(f"nir_ions must be one of {NIR_IONS}, not {nir!r}")
 
 
-def uv_model_key(model) -> str:
-    """``model`` as it enters cache keys: the name, and for ``octopus_library*`` the anchor file's fingerprint too."""
+def uv_model_key(model, nir_ions="octopus") -> str:
+    """``model`` as it enters cache keys: the name, for ``octopus_library*`` the anchor file's fingerprint too, and
+    "+nir_<nir_ions>" unless ``nir_ions`` is "octopus" (``sigma_uv``; clean-up topic 8, J1)."""
+    if nir_ions not in NIR_IONS:
+        raise ValueError(f"nir_ions must be one of {NIR_IONS}, not {nir_ions!r}")
     if str(model).startswith("octopus_library"):
         from pycalima.pahchem import uvlib
-        return f"{model}@{uvlib.fingerprint()}"
-    return model
+        model = f"{model}@{uvlib.fingerprint()}"
+    return model if nir_ions == "octopus" else f"{model}+nir_{nir_ions}"
 
 
 def yield_jochims1996(energy_ev, ip_ev) -> np.ndarray:

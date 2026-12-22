@@ -143,6 +143,10 @@ class Params:
     # HBC, TD-LDA -0.43 / 0.46 eV (clean-up topic 2, D1); "octopus_library_tdlda" keeps TD-LDA's positions), Berne+22's Malloci+07 average per C at 5-30 eV with Li & Draine outside ("malloci_average", the default from 2026-10-26),
     # or "li_draine" everywhere (before); these two are deprecated (DEPRECATED_UV_CROSS_SECTIONS)
     uv_cross_section: str = "octopus_library"
+    # population only: the ions' absorption below 1.8 eV (``photo.NIR_IONS``; clean-up topic 8, J1, the user's D6): "octopus"
+    # (the default, the UV model's own), "dl07" (DL07's Mattioda-based near-IR law, an opt-in bracket) or "cut_1p1" (none
+    # below 1.12 eV, an opt-in bracket); keyed into ``photo.uv_model_key``
+    nir_ions: str = "octopus"
     ir_scale: float = 1.0                    # ad hoc sensitivity factor on every IR Einstein A (scaled_einstein_a); not an RF proxy
     yield_model: str = "jochims"             # or "lepage": Le Page+01's law in Montillaud+13's eV form (both models; Population ramps it to unity above 13.6 eV; until clean-up topic 3 C2 Population took eq. 14 as printed, photo.yield_lepage2001(form="lepage01"))
     yield_cation: str = "wenzel"             # Z = +1 where Wenzel+20 applies (N_C >= 32, IP2 < 11.3); or "jochims"
