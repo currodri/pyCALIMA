@@ -8,24 +8,27 @@ into results/plots/pahchem/cleanup_2026-12/07-energetic-particles/ (clean-up top
    (Kim & Rudd on our Hartree-Fock orbitals), the dipole model (the default) and its BEB-scaled form
    (``Params.electron_ionisation = "beb_hf"``), with the published BEB peaks.
 3. estar.png: the E* distribution per passage of cosmic-ray protons, electrons, C-O and Fe-Ni nuclei (Padovani's L
-   spectrum) on C24H12 and C54H18, with the destruction thresholds: Chabot's multifragmentation line at q = 1, 2,
-   FragmentationChain's C_FC = 1 and the population's 320 eV grid top.
+   spectrum) on C24H12 and C54H18, with the routings' thresholds: the 320 eV grid top (the default routing's only
+   destruction threshold), where the hybrid's multifragmentation ramp opens (E' = 1.3 N_C, opt-in) and Chabot's line at
+   q = 1, 2 (opt-in).
 4. cr_vs_zeta.png: per neutral molecule against zeta_H, the direct passages' ionisation and deposited E*, the CR-UV
    field's and the starlight's ionisation and absorbed photon power (which includes what photoelectrons carry away, so
-   it is an upper bound on their internal energy, not like for like with the passages' E*; review finding 8) in the dark (G0 1e-3) and diffuse (G0 1.7) cells; destruction events in the dark cell with and
-   without the CR-UV field.
+   it is an upper bound on their internal energy, not like for like with the passages' E*) in the dark (G0 1e-3) and
+   diffuse (G0 1.7) cells; destruction events in the dark cell with and without the CR-UV field.
 5. cr_uv.png: the CR-UV spectrum of the sources (heays17, crispy), the ionisation of C24H12 / C54H18 in it against zeta,
    and the photon flux Phi against the literature.
 6. hot_gas.png: hot gas (n_H = n_e = 1, Micelotta's ions, G0 1) at 3e4-1e8 K: <Z>, the carbon-loss lifetime N_C / carbon
    and 1 / events against Micelotta+10b's Table 2 fits (electrons + ions), and pahchem / Micelotta (check_hot_gas_micelotta's
-   cell; ``--hot`` picks the molecules, C216H36 is for megatron).
+   cell; ``--hot`` picks the molecules), at the default routing.
+7. routing.png: the probability that a passage's product is destroyed and the carbon it loses, against E*, for C24H12
+   and C96H24 at charge +2, under the default routing (grid_top: the population's own first event only) and the opt-in
+   routings (fragmentation_chain, chabot20, hybrid, hybrid with the C2H2+ charge-separation channel).
 
-"Before" curves (figures 3, 4) come from a run of this script on an older tree with ``--save``, passed back with
-``--before``. Fields are cut at 13.6 eV; figures 1-5 run on the laptop (C24H12, C54H18; about 10 minutes,
+Fields are cut at 13.6 eV; figures 1-5 and 7 run on the laptop (C24H12, C54H18; about 10 minutes,
 ``CALIMA_WORKERS=2``).
 
     python diagnostics/pahchem/docs_figures/07_energetic_particles.py [--outdir DIR] [--only N ...]
-        [--save NPZ] [--before NPZ --before-label TEXT] [--data-only] [--hot 50 100 200] [--workers N]
+        [--save NPZ] [--data-only] [--hot 50 100 200] [--workers N]
 """
 import argparse
 from dataclasses import replace
@@ -39,7 +42,7 @@ from pycalima.pahchem import cr_uv, impact, photo
 from pycalima.pahchem import population as P
 from pycalima.pahchem.baseline import Environment, Params
 
-OUTDIR = Path.home() / "Documents/GitHub/pyCALIMA/results/plots/pahchem/cleanup_2026-12/07-energetic-particles"
+OUTDIR = Path(__file__).resolve().parents[3] / "docs/_static/pah_photophysics/07-energetic-particles"
 COL = ["#1f4e79", "#c0392b", "#e69f00", "#2e8b57", "#7f7f7f", "#8e44ad", "k"]
 NAMES = ("C24H12 (18)", "C54H18 (37)")
 LABELS = (r"C$_{24}$H$_{12}$", r"C$_{54}$H$_{18}$")
@@ -177,6 +180,7 @@ def fig_beb(d, outdir):
         ax.set_xlim(10, 5000)
         ax.set_xlabel(r"$T$ [eV]")
         ax.set_title(lab)
+        ax.set_ylim(-5, 195)
         ticks(ax)
         ax.legend(frameon=False, fontsize=7.5)
     axes[0].set_ylabel(r"$\sigma_{\rm ion}$ [$10^{-16}$ cm$^2$]")
@@ -187,18 +191,13 @@ def fig_beb(d, outdir):
 FIG3_PROJ = (("H", "p"), ("e", r"e$^-$"), ("C-O", "C-O"), ("Fe-Ni", "Fe-Ni"))
 
 
-def chain_c(nc, nh, formula, e):
-    """FragmentationChain's expected C loss C_FC(E*) of the neutral (C2 channel as check_cr_impact; H4's nh)."""
-    from pycalima.pahchem.molecule import PAHSpecies
-
-    sp = PAHSpecies.from_states_file(_paths.get_model_data_dir() / "PAH_states" / f"{formula}_0.dat")
-    ch = [impact.Channel("H", 4.41, 12.0, nh, 3050.0, 0, 1), impact.Channel("H2", 4.58, 40.0, 2.0, 3050.0, 0, 2),
-          impact.Channel("C2", 4.6, 41.84, 1.0, 1600.0, 2, 0)]
-    try:
-        fc = impact.FragmentationChain(sp, ch, e_max_ev=float(e[-1]), de_ev=0.5, nh=nh)
-    except TypeError:                                                   # trees before H4
-        fc = impact.FragmentationChain(sp, ch, e_max_ev=float(e[-1]), de_ev=0.5)
-    return fc.lost(e)[0]
+def hybrid_ramp_opening(mol, q, params):
+    """E* [eV] where the hybrid's multifragmentation ramp opens (E' = E* minus the chain's H shell reaches 1.3 N_C) and
+    where it is full (3 times that), for the product of charge q."""
+    ch = P.passage_hybrid_chain(mol, q, params)
+    ep = np.maximum.accumulate(np.maximum(ch.e - ch.hydrogen * (params.h_even[0] + P.PASSAGE_MF_H_KE_EV), 0.0))
+    e1 = P.PASSAGE_MF_EV_PER_C * mol.nc
+    return tuple(float(ch.e[np.argmax(ep > f * e1)]) if ep[-1] > f * e1 else np.inf for f in (1.0, P.PASSAGE_MF_WINDOW))
 
 
 def data_estar(pop):
@@ -215,38 +214,34 @@ def data_estar(pop):
         for k, _ in FIG3_PROJ:
             v = ps[k]
             out[f"estar/{mol.nc}/{k}"] = np.array([v.e, v.P.sum(axis=0) / v.passages])
+        out[f"ramp/{mol.nc}"] = np.array(hybrid_ramp_opening(mol, 0, replace(p, passage_multifragmentation="hybrid")))
     return out
 
 
-def fig_estar(d, before, blabel, outdir):
+def fig_estar(d, outdir):
     import matplotlib.pyplot as plt
 
-    e_fc = np.arange(0.0, 400.0, 0.5)
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
-    for ax, nc, nh, formula, lab in ((axes[0], 24, 12, STATES[0], LABELS[0]), (axes[1], 54, 18, STATES[1], LABELS[1])):
+    for ax, nc, lab in ((axes[0], 24, LABELS[0]), (axes[1], 54, LABELS[1])):
         for i, (k, name) in enumerate(FIG3_PROJ):
             e, p = d[f"estar/{nc}/{k}"]
             ax.plot(e[1:], p[1:], "-", color=COL[i], lw=1.4, label=name)
-            if before is not None and f"estar/{nc}/{k}" in before:
-                eb, pb = before[f"estar/{nc}/{k}"]
-                ax.plot(eb[1:], pb[1:], ":", color=COL[i], lw=1.2)
         for q, ls in ((1, "-."), (2, "--")):
             em = float(impact.multifragmentation_energy(nc, q))
             if np.isfinite(em):                                         # none below Q/N_C = 3/60
-                ax.axvline(em, color=COL[5], ls=ls, lw=0.9, label=f"Chabot line, q = {q}")
-        c = chain_c(nc, nh, formula, e_fc)
-        e1 = float(np.interp(1.0, c, e_fc)) if c.max() >= 1.0 else np.nan
-        ax.axvline(e1, color=COL[3], ls="--", lw=0.9, label=r"$C_{\rm FC}=1$")
+                ax.axvline(em, color=COL[5], ls=ls, lw=0.9, label=f"Chabot line, q = {q} (opt-in)")
+        e_open, e_full = d[f"ramp/{nc}"]
+        ax.axvspan(e_open, min(e_full, 1e4), color=COL[3], alpha=0.15, lw=0, label="hybrid ramp (opt-in)")
         ax.axvline(P.CR_E_MAX_EV, color="k", ls="-", lw=0.7, label="grid top (320 eV)")
         ax.set_xscale("log")
         ax.set_yscale("log")
         ax.set_xlim(1, 1000)
         ax.set_ylim(1e-9, 1)
         ax.set_xlabel(r"$E^*$ [eV]")
-        ax.set_title(f"{lab}, L spectrum" + ("" if before is None else f" (dotted: {blabel})"))
+        ax.set_title(f"{lab}, L spectrum")
         ticks(ax)
     axes[0].set_ylabel(r"$dP/dE^*$ per passage [eV$^{-1}$]")
-    axes[0].legend(frameon=False, fontsize=8, loc="upper right")
+    axes[0].legend(frameon=False, fontsize=7, loc="lower left", ncol=2)
     save(fig, outdir / "estar.png")
 
 
@@ -306,7 +301,7 @@ def data_cr_vs_zeta(pop):
     return out
 
 
-def fig_cr_vs_zeta(d, before, blabel, outdir):
+def fig_cr_vs_zeta(d, outdir):
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.3))
@@ -317,17 +312,12 @@ def fig_cr_vs_zeta(d, before, blabel, outdir):
         for ax, direct, uv, sd, sf in ((axes[0], ion, uv_ion, star[0], star[2]), (axes[1], heat, uv_heat, star[1], star[3])):
             ax.plot(ZETAS, direct, ls, color=COL[0], lw=1.6, label=f"direct passages, {lab}")
             ax.plot(ZETAS, uv, ls, color=COL[1], lw=1.6, label=f"CR-UV field, {lab}")
-            if before is not None and f"zeta/{nc}" in before:
-                b = before[f"zeta/{nc}"]
-                ax.plot(ZETAS, b[0] if ax is axes[0] else b[1], ls, color=COL[0], lw=0.8, alpha=0.6)
             ax.axhline(sd, color=COL[4], ls=ls, lw=0.9, label=f"starlight, dark cell, {lab}")
             ax.axhline(sf, color=COL[2], ls=ls, lw=0.9, label=f"starlight, diffuse cell, {lab}")
         ax = axes[2]
-        ax.plot(ZETAS, d["events"][:, s], ls, color=COL[1], lw=1.6, label=f"with CR-UV (J1), {lab}")
+        ax.plot(ZETAS, d["events"][:, s], ls, color=COL[1], lw=1.6, label=f"with CR-UV, {lab}")
         ax.plot(ZETAS, d["events_no_cr_uv"][:, s], ls, color=COL[0], lw=1.6, label=f"without CR-UV, {lab}")
         ax.axhline(d["events_no_cr"][s], color=COL[4], ls=ls, lw=0.9, label=rf"$\zeta = 0$, {lab}")
-        if before is not None and "events" in before:
-            ax.plot(ZETAS, before["events"][:, s], ls, color=COL[3], lw=1.0, label=f"{blabel}, {lab}")
     for ax, yl in zip(axes, (r"ionisations per neutral [s$^{-1}$]", r"E$^*$ (passages) / absorbed power (photons) [eV s$^{-1}$]",
                              r"destruction events, dark cell [s$^{-1}$]")):
         ax.set_xscale("log")
@@ -338,8 +328,6 @@ def fig_cr_vs_zeta(d, before, blabel, outdir):
     axes[0].legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(0.0, -0.16), ncol=4)
     axes[2].legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(0.0, -0.16), ncol=2)
     axes[2].set_ylim(1e-20, 1e-13)
-    if before is not None:
-        axes[0].set_title(f"thin: direct, {blabel}", fontsize=9)
     save(fig, outdir / "cr_vs_zeta.png")
 
 
@@ -347,8 +335,6 @@ def fig_cr_vs_zeta(d, before, blabel, outdir):
 #: Phi [photons cm^-2 s^-1] in the literature (plan c09): Prasad & Tarafdar 83, Cecchi-Pestellini & Aiello 92,
 #: Padovani+24 eq. 26 (per total zeta, R_V 3.1), all at zeta(H2) = 1e-17
 PHI_LIT = (("PT83", 794.0), ("CPA92", 1760.0), ("Padovani+24", 457.0))
-#: heays17 on E_PH before J3 (flux_on's halving at the zeros between lines), recorded
-PHI_BEFORE_J3 = 2034.0
 
 
 def data_cr_uv(pop):
@@ -384,9 +370,9 @@ def fig_cr_uv(d, outdir):
     axes[1].set_yscale("log")
     axes[1].set_xlabel(r"$\zeta_{\rm H}$ [s$^{-1}$]")
     axes[1].set_ylabel(r"photoionisations per neutral [s$^{-1}$]")
-    bars = [("heays17, before J3", PHI_BEFORE_J3)] + [(src, float(d[f"phi/{src}"][0])) for src in srcs] + list(PHI_LIT)
+    bars = [(src, float(d[f"phi/{src}"][0])) for src in srcs] + list(PHI_LIT)
     x = np.arange(len(bars))
-    axes[2].bar(x, [b[1] for b in bars], color=[COL[4]] + COL[:len(srcs)] + [COL[5]] * len(PHI_LIT))
+    axes[2].bar(x, [b[1] for b in bars], color=COL[:len(srcs)] + [COL[5]] * len(PHI_LIT))
     axes[2].set_xticks(x, [b[0] for b in bars], rotation=35, ha="right", fontsize=9)
     axes[2].set_ylabel(r"$\Phi$ [photons cm$^{-2}$ s$^{-1}$], $\zeta({\rm H_2}) = 10^{-17}$")
     for xi, (_, v) in zip(x, bars):
@@ -428,7 +414,7 @@ def data_hot(ncs, workers):
     return out
 
 
-def fig_hot(d, before, blabel, outdir):
+def fig_hot(d, outdir):
     import matplotlib.pyplot as plt
 
     M = _micelotta()
@@ -445,11 +431,6 @@ def fig_hot(d, before, blabel, outdir):
         axes[1].plot(T, 1.0 / events / M.YR, "s--", color=c, ms=3, lw=1.2, label=f"{lab}: 1/events")
         axes[1].plot(T, nc / mic / M.YR, ":", color=c, lw=1.6, label=f"{lab}: Micelotta+10b (e + ions)")
         axes[2].plot(T, carbon / mic, "o-", color=c, ms=3, lw=1.6, label=lab)
-        if before is not None and f"hot/{nc}" in before:
-            zb, cb, eb = before[f"hot/{nc}"]
-            axes[0].plot(T, zb, "x", color=c, ms=5)
-            axes[1].plot(T, nc / cb / M.YR, "x", color=c, ms=5)
-            axes[2].plot(T, cb / mic, "x", color=c, ms=5)
     axes[2].axhline(1.0, color=COL[4], lw=0.8)
     for ax, yl in zip(axes, (r"$\langle Z \rangle$", r"lifetime at $n_{\rm H} = n_e = 1$ cm$^{-3}$ [yr]",
                              r"carbon loss, pahchem / Micelotta+10b")):
@@ -459,27 +440,87 @@ def fig_hot(d, before, blabel, outdir):
         ticks(ax)
     axes[1].set_yscale("log")
     axes[2].set_yscale("log")
-    axes[0].legend(frameon=False, fontsize=8, title=None if before is None else f"crosses: {blabel}",
-                   title_fontsize=8)
+    axes[0].legend(frameon=False, fontsize=8)
     axes[1].legend(frameon=False, fontsize=7)
     save(fig, outdir / "hot_gas.png")
+
+
+# -- figure 7 ------------------------------------------------------------------------------------------------------
+ROUTE_MOLS = (("C24H12 (18)", r"C$_{24}$H$_{12}$"), ("C96H24 (108)", r"C$_{96}$H$_{24}$"))
+ROUTE_Q = 2
+ROUTE_E = np.arange(0.0, 320.5, 0.5)
+ROUTINGS = (("grid_top", "grid_top (default)"), ("fragmentation_chain", "fragmentation_chain"), ("chabot20", "chabot20"),
+            ("hybrid", "hybrid"), ("hybrid_cs", r"hybrid + C$_2$H$_2^+$ separation"))
+
+
+def data_routing():
+    """P_dest(E*) and the carbon lost of a product of charge +2, per routing (the routed P, C of ``passage_destruction``
+    for the opt-ins; for grid_top the population's own first event, the hybrid chain's p_first, 2 C each)."""
+    f = _paths.get_model_data_dir() / "pahchem_pahdb_index"
+    by = {m.name: m for m in P.library_v400(cache_dir=f)}
+    out = {"route/e": ROUTE_E}
+    for name, _ in ROUTE_MOLS:
+        mol = by[name]
+        for key, _ in ROUTINGS:
+            p = replace(Params(), passage_multifragmentation="hybrid" if key.startswith("hybrid") else key,
+                        passage_charge_separation=key == "hybrid_cs")
+            if key == "grid_top":
+                ch = P.passage_hybrid_chain(mol, ROUTE_Q, replace(p, passage_multifragmentation="hybrid"))
+                pc = np.interp(ROUTE_E, ch.e, ch.p_first)
+                c = 2.0 * pc
+            elif key.startswith("hybrid"):
+                pc, c, _, _ = P.passage_hybrid(mol, ROUTE_Q, p, ROUTE_E)
+            else:
+                pr, cr_ = P.passage_destruction(mol, ROUTE_Q, p, ROUTE_E, 1)
+                pc, c = pr[0], cr_[0]
+            out[f"route/{mol.nc}/{key}"] = np.array([pc, c])
+        ch = P.passage_hybrid_chain(mol, ROUTE_Q, replace(Params(), passage_multifragmentation="hybrid"))
+        out[f"route/{mol.nc}/ramp"] = np.array(hybrid_ramp_opening(mol, ROUTE_Q, replace(Params(), passage_multifragmentation="hybrid")))
+        print("routing", name, flush=True)
+    return out
+
+
+def fig_routing(d, outdir):
+    import matplotlib.pyplot as plt
+
+    e = d["route/e"]
+    fig, axes = plt.subplots(2, 2, figsize=(10.5, 7.2), sharex=True)
+    cols = dict(zip((k for k, _ in ROUTINGS), (COL[4], COL[2], COL[5], COL[0], COL[1])))
+    for j, (name, lab) in enumerate(ROUTE_MOLS):
+        nc = int(name[1:3] if name[1:3].isdigit() else name[1:2])
+        for key, klab in ROUTINGS:
+            pc, c = d[f"route/{nc}/{key}"]
+            ls = "-" if key in ("grid_top", "hybrid") else "--"
+            axes[0, j].plot(e, pc, ls, color=cols[key], lw=1.6, label=klab)
+            axes[1, j].plot(e, c, ls, color=cols[key], lw=1.6)
+        e_open, e_full = d[f"route/{nc}/ramp"]
+        for ax in axes[:, j]:
+            ax.axvspan(e_open, min(e_full, 1e4), color=COL[0], alpha=0.1, lw=0)
+            ax.axvline(P.CR_E_MAX_EV, color="k", lw=0.7)
+            ax.set_xlim(0, 330)
+            ticks(ax)
+        axes[0, j].set_title(rf"{lab}$^{{2+}}$")
+        axes[1, j].set_xlabel(r"$E^*$ [eV]")
+        axes[1, j].set_ylim(0, nc)
+        axes[0, j].set_ylim(-0.03, 1.05)
+    axes[0, 0].set_ylabel("probability of destruction")
+    axes[1, 0].set_ylabel("carbon atoms lost")
+    axes[0, 0].legend(frameon=False, fontsize=8, loc="lower right", bbox_to_anchor=(1.0, 0.45))
+    save(fig, outdir / "routing.png")
 
 
 # -- main ----------------------------------------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--outdir", default=str(OUTDIR))
-    ap.add_argument("--only", nargs="*", type=int, default=[1, 2, 3, 4, 5])
+    ap.add_argument("--only", nargs="*", type=int, default=[1, 2, 3, 4, 5, 7])
     ap.add_argument("--save", help="write the computed arrays to this npz")
-    ap.add_argument("--before", help="an npz written by --save on an older tree")
-    ap.add_argument("--before-label", default="before")
     ap.add_argument("--data-only", action="store_true")
     ap.add_argument("--hot", nargs="*", type=int, default=[50, 100, 200], help="figure 6's N_C (50, 100, 200)")
     ap.add_argument("--workers", type=int, default=2)
     a = ap.parse_args()
     outdir = Path(a.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    before = dict(np.load(a.before, allow_pickle=True)) if a.before else None
     d = {}
     pop = molecules(Params(cosmic_rays=True)) if {3, 4, 5} & set(a.only) else None
     if 1 in a.only:
@@ -494,6 +535,8 @@ def main():
         d.update(data_cr_uv(pop))
     if 6 in a.only:
         d.update(data_hot(a.hot, a.workers))
+    if 7 in a.only:
+        d.update(data_routing())
     if a.save:
         np.savez(a.save, **d)
     if a.data_only:
@@ -504,13 +547,15 @@ def main():
     if 2 in a.only:
         fig_beb(d, outdir)
     if 3 in a.only:
-        fig_estar(d, before, a.before_label, outdir)
+        fig_estar(d, outdir)
     if 4 in a.only:
-        fig_cr_vs_zeta(d, before, a.before_label, outdir)
+        fig_cr_vs_zeta(d, outdir)
     if 5 in a.only:
         fig_cr_uv(d, outdir)
     if 6 in a.only:
-        fig_hot(d, before, a.before_label, outdir)
+        fig_hot(d, outdir)
+    if 7 in a.only:
+        fig_routing(d, outdir)
 
 
 if __name__ == "__main__":

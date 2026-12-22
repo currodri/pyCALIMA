@@ -14,9 +14,14 @@ gives the details.
   in pyrene, ovalene and HBC (mean $-0.03$ eV, rms 0.18 eV); the ions are not shifted. A per-molecule shift
   from hybrid-functional spectra did not reproduce the measurements, so the choice between this and TD-LDA's
   own positions rests on three molecules. ({doc}`absorption`)
-- **Electron-impact ionisation (dz = +1).** Either adopt the binary-encounter
-  Bethe (BEB) cross section, or scale the Li & Draine dipole strength.
-  ({doc}`energetic-particles`)
+- **Electron-impact ionisation.** The default is the dipole (Bethe) model, which lies 1.16 to 1.54 times above
+  our own binary-encounter Bethe (BEB) cross section with Hartree-Fock orbitals over 30 eV to 5 keV, more for larger
+  PAHs. BEB with Hartree-Fock orbitals is itself 11 to 12 % below BEB on better orbitals (Appl. Sci. 15, 9562), and
+  theories spread by 10 to 20 %. No laboratory absolute cross section of any PAH exists, so the model is not
+  tested against data. `electron_ionisation = "beb_hf"` is the opt-in alternative. The default is to be revisited
+  against C$_{60}$ (Foltin et al. 1998; Matt et al. 1996): the dipole model stays if it lies within 25 % of the
+  measurement at 100 to 1000 eV. What would settle it is that measurement, and an absolute cross section of
+  a PAH. ({doc}`energetic-particles`)
 - **EUV yields of multiply charged ions.** The default is a unit yield above max(20 eV, threshold) for every
   charge. No yield of a PAH dication or higher ion is measured, and the cations' 0.8 to 0.98 at 18 to 20 eV
   (Zhen et al. 2016, Wenzel et al. 2020) are branching ratios, so upper bounds. Continuing each law to its own end
@@ -36,9 +41,28 @@ gives the details.
 - **PAHdb v4.00 frequency scale factors.** The data carry 0.9794 / 0.9691 / 0.9597 (Bauschlicher et al. 2018),
   while Ricca et al. (2025, section 2.1) print 0.964 / 0.979 / 0.975. The frequencies are used as written, so
   the band positions follow the data. ({doc}`molecules-cascade`)
-- **Hot gas.** It is off by default. The per-bin sputtering tables computed
-  through pahchem are not built yet. ({doc}`energetic-particles`)
-
+- **Routing of large energy deposits (cosmic rays and hot gas).** The default, `passage_multifragmentation =
+  "grid_top"`, destroys a molecule only for deposits above 320 eV or past 15 charges, and each such passage
+  destroys it once with all its carbon. Below that, one deposit is one cascade and one loss, so the default
+  underestimates destruction above about 50 eV (a 300 eV coronene loses one H$_2$ in it). The opt-in `"hybrid"`
+  (the molecule's own channels, then multifragmentation) is not validated. Its C$_2$H$_2$ route decides the result at 20
+  to 60 eV, and no C$_2$H$_2$ setting reproduces the coronene$^{2+}$ band at both 20 and 40 eV. A DFT study of
+  the C$_2$H$_2$ route of coronene cations is running. What would settle it is that result, and measured
+  carbon-loss yields of PAH ions above about 50 eV. ({doc}`energetic-particles`)
+- **Hot gas.** It is opt-in. In ionised gas at $3\times10^4$ to $10^5$ K the population strips PAHs of their
+  hydrogen, and the bare skeleton then loses carbon (C$_3$ loss below $N_{\rm C}$ = 66, folding above), which gives
+  C$_{54}$H$_{18}$ about 600 times Micelotta et al.'s (2010b) carbon loss at $3\times10^4$ K. The excess is
+  collisional, not photonic. Which collision channel dominates has not been broken down. From about $10^6$ K the carbon loss
+  is above theirs again (C$_{54}$H$_{18}$ 3 to 19 times, C$_{96}$H$_{24}$ 12 to 80 times), probably through explosions
+  at the top charge. A measured or computed
+  carbon-loss rate of a bare or nearly bare PAH in a hot-electron or ion bath at $10^4$ to $10^5$ K would settle
+  it. The per-bin sputtering tables computed through pahchem are not built yet. ({doc}`energetic-particles`)
+- **Cosmic-ray-induced UV: primary or total ionisation.** The field is Heays et al.'s (2017) emission per
+  primary ionisation of H$_2$. Padovani et al. (2024, Appendix A) say that the excitation weights Heays et al. use
+  (Gredel et al. 1989) are per total ionisation, primaries and secondaries. If so the field is low by
+  $\zeta_{\rm tot}/\zeta_{\rm prim}$, 1.75 to 1.94 in CRISpy at $10^{20}$ to $10^{22}$ cm$^{-2}$. The photon
+  flux is also about 5 times Padovani et al.'s own (their eq. 26, per total ionisation), whose flux definition may
+  differ. Gredel et al. (1989) itself would settle it. ({doc}`energetic-particles`)
 ## Physics resting on extrapolations
 
 - **Cation recombination beyond $N_{\rm C}$ = 16.** The sticking of electrons on cations rests on four photo-ion rates
@@ -186,8 +210,34 @@ gives the details.
   is a boundary for hot ions. The top of larger PAHs is the grain law's emission term, an extrapolation. A measured
   or calculated highest charge of a PAH of 54 or more carbon atoms (coronene's larger relatives, a fullerene above C₆₀) would
   settle it. ({doc}`destruction`)
-- **Cosmic rays.** The secondary electrons are not included, and the
-  cosmic-ray-induced UV is Heays et al. (2017)'s. ({doc}`energetic-particles`)
+- **Multifragmentation of large PAHs.** The hybrid routing lets a deposit break the bare skeleton from
+  $E^* - E_{\rm H}$ = 1.3 $N_{\rm C}$ eV (the onset of C$_{60}^+$; that of C$_{60}^{4+}$ is half of it, Martin et al. 2008), over a factor 3 in energy (C$_{60}$'s
+  transition spans 80 to 240 eV), after the hydrogen has gone first. The best-supported picture (Zhen et al. 2014;
+  simulations of C$_{60}$ and C$_{240}$) rests on one measured size, C$_{60}$, and is extrapolated. No PAH of 40 or more
+  carbon atoms has data above about 40 eV. The mean energy per bond (7.4 eV, C$_{60}$'s) is 5 to 6 eV for coronene
+  in Chabot et al.'s (2020) fits. Carbon-loss and fragment-size measurements of a PAH of 54 or more carbon atoms at
+  50 to 300 eV of internal energy would settle it. ({doc}`energetic-particles`)
+- **The C$_2$H$_2^+$ charge-separation barrier at high charge.** The opt-in channel (`passage_charge_separation`) uses
+  the larger of Huo et al.'s (2022) coronene dissociation energies (7.0 and 3.8 eV at $q$ = 2 and 3, which are
+  products minus parent and so lower bounds on a barrier) and our fit to Holm et al.'s (2011) barriers for proton emission,
+  which vanishes near $q = 2.2\sqrt{N_{\rm C}}$, just above the top charge. The only published computed
+  C$_2$H$_2^+$ transition states are for naphthalene at $q$ = 3 to 5 (Holm et al. 2011), up to 2.4 eV below the
+  proton law. The channel still speeds the carbon loss of PAHs of 100 or more carbon atoms in hot gas by
+  4 to 11 times at $10^6$ K. Computed barriers of C$_2$H$_2^+$ emission from coronene and larger ions at $q$ = 3
+  to 8 would settle it. ({doc}`energetic-particles`)
+- **The hole left by a close collision.** An ionising close collision on a valence oscillator leaves the hole a
+  photon of the same energy would. A binary-encounter split of the energy (Kim & Rudd 1994) would put less of it
+  into the ion. It is not implemented. Measured yields of doubly charged and
+  fragment ions from electron impact on a PAH would show which holds. ({doc}`energetic-particles`)
+- **Charge-beyond passages on large PAHs.** Passages that take a molecule more than 15 charges, or past its top,
+  are 74 % of the passages of C$_{216}$ in the cosmic-ray dark cell, and 38 % of C$_{96}$'s. They count as
+  events, with all the carbon. For emission-limited molecules the carbon booked in the chain may be low. How
+  such a molecule shares its excess charge between emission and fragmentation is not measured.
+  ({doc}`energetic-particles`)
+- **Cosmic rays.** The secondary electrons that the primary ionisation produces (about 30 eV each) are not
+  included, which leaves out about a factor 2 of the ionisation and the heat. CRISpy's secondary spectrum
+  would add them. The heavy nuclei are normalised to add 0.51 of the protons' ionisation (Padovani et al. 2009), with the
+  abundances of the Particle Data Group, which hold at 10.6 GeV per nucleon and are carried to every energy. ({doc}`energetic-particles`)
 - **H on intact and super-hydrogenated anions.** Nothing is measured. Demarais et al. (2012) saw associative detachment on
   dehydrogenated anions only, and no association product. The joint chain therefore gives such anions no H uptake
   (`anion_h_addition = "none"`); the neutral's rate ("as_neutral") or 7 % of it ("scaled") are brackets, and in shielded
@@ -255,3 +305,9 @@ gives the details.
 - EUV ionisation yields of PAH ions above +1, and absolute C 1s ion yields; measured Auger spectra of a PAH.
 - The products of dissociative recombination of PAH cations.
 - Photoelectron spectra of PAH cations, and photodetachment yields of anions.
+- Absolute electron-impact ionisation cross sections of PAHs, and of C$_{60}$ from threshold to 1000 eV (Foltin et al.
+  1998), to test the dipole model.
+- Carbon-loss and fragment-size yields of PAH ions of 40 or more carbon atoms at 50 to 300 eV, and barriers of
+  C$_2$H$_2^+$ emission from large PAH ions.
+- Carbon-loss rates of a bare PAH in a hot gas, and the ionisation-state distribution of PAHs in ionised gas at
+  $10^4$ to $10^5$ K.
