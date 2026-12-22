@@ -1,5 +1,5 @@
 # Heays, Bosman & van Dishoeck 2017, A&A 602, A105 (arXiv:1701.04459), Fig. 32, lower panel: the cumulative number of
-# ultraviolet photons generated per primary cosmic-ray ionisation of H2, P(lambda) of Gredel et al. (1989) integrated
+# ultraviolet photons generated per (total) cosmic-ray ionisation of H2, P(lambda) of Gredel et al. (1989) integrated
 # from short wavelengths (para-H2, 1 km/s lines). The paper's P(lambda) is not distributed as a file (2026-11-04).
 # Digitised from the raster figure on p. 52 of the arXiv PDF rendered at 600 dpi (diagnostics/pahchem/
 # digitise_heays17_fig32.py): mean row of the curve's pixels per column; x calibrated on the 100-250 nm ticks and the
