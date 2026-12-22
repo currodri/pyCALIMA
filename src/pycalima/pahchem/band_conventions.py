@@ -18,28 +18,41 @@ The laws, per class of the scaled frequency (``CLASSES``):
 - **Shifts:** chi'_cl x T_cl, where T_cl is the classical temperature of equal vibrational energy,
   E_vib(T) / (s k_B) for the s modes of the state (energy matching). chi'_cl is a classical-MD slope:
 
-  - out-of-plane (solo 860-1000, duo 800-860, trio and quartet 600-800 cm^-1): Mai+25's ML-MD slopes by class and
-    N_C;
-  - CC 6.2 (1500-1800): Mai+25, -0.056 (coronene lab -0.038 / dT_cl/dT 0.70 = -0.054);
-  - 7.7 (1200-1500) and 8.6 (1000-1200): -0.034 and -0.012 (Pech+02 Table 2, coronene, / 0.70);
-  - CH (2600-3300): 0.75 x Mai+25 by N_C (energy matching overshoots Joblin+95's three slopes by x1.2-1.4; the
-    hot-minus-cold totals of Joblin+94 favour x1.0, so the bracket is 0.75-1.0; the 3.3 window does not see it).
+  - out-of-plane (solo 860-1000, duo 800-860, trio and quartet 600-800 cm^-1): slopes fitted by pahchem to Mai+25's
+    public classical-MD spectra at 50/300/600 K, by class and N_C (``mai25_class_laws.py``; Mai+25 publish no slopes;
+    the solo N_C >= 50 bins hold n = 33/52/13 molecules);
+  - CC 6.2 (1500-1800): pahchem's fit to Mai+25, -0.056 (coronene lab -0.038 / dT_cl/dT 0.70 = -0.054);
+  - 7.7 (1200-1500) and 8.6 (1000-1200): -0.034 and -0.012: Pech+02 Table 2 (coronene: -2.4e-2, -8.4e-3) divided by
+    pahchem's dT_cl/dT = 0.70;
+  - CH (2600-3300): 0.75 x the pahchem fit to Mai+25 by N_C (energy matching overshoots Joblin+95 Table 1, four
+    molecules: naphthalene, pyrene, coronene, ovalene, whose peak and half-max slopes differ by up to 25 %, by
+    x1.2-1.4; Joblin+94's hot-minus-cold totals were said to favour x1.0 (not checked in Joblin+94), so the bracket is
+    0.75-1.0; the 3.3 window does not see it).
 
-  Energy matching reproduces the lab slopes (ovalene oop -0.018, ovalene solo -0.0095 against -0.0098, coronene 6.2
-  -0.040 against -0.038) and the plateau below ~200-300 K (Pech+02 Sect. 3.1, Chakraborty+21).
+  Energy matching reproduces the lab slopes (ovalene oop -0.018; ovalene solo -0.0095 against -0.0114, Candian & Sarre
+  15 Table 3 from Joblin+94/95 and Pech+02: 17 % low; coronene 6.2 -0.040 against -0.038). Energy matching is pahchem's
+  own mapping, used to convert classical-MD slopes; the published practice for photo-excited molecules is the lab laws
+  at the microcanonical T(E) (Joblin+95 Fig. 7, Pech+02). The plateau below ~200-300 K is Pech+02 p. 646 and
+  Chakraborty+21 Sect. 5.
   ``t_map=("factor", q)`` replaces T_cl by q x T, the earlier mapping (q = 0.5), kept as a bracket.
-- **Widths** (quantum T, rotation removed): CH pyrene 10.03 + 0.0159 T, pseudo-Voigt eta 0.562 (Demyk+26,
-  CosmicPAH-IRDB); 6.2 1.00 + 0.0230 T, 7.7 0.56 + 0.0083 T and 8.6 0.66 + 0.0114 T (Pech+02 Table 2); out-of-plane
-  2.6 + chi''_cl T_cl, Lorentzian (2.6 cm^-1 the pyrene duo intercept; chi''_cl Mai+25's width slope by class and
-  N_C; Mackie+22 Fig. 7 gives 5.6 cm^-1 for C96H24 at 8 eV over the whole cascade).
+- **Widths** (quantum T, rotation removed): CH pyrene 10.03 + 0.0159 T, pseudo-Voigt eta 0.562: the CosmicPAH-IRDB
+  record of Demyk+26's pyrene (dataset 22, multi-component with the rotation removed; the 3051 cm^-1 component, its
+  548-673 K piece; re-read in clean-up topic 8, S5). Demyk+26 Table 4 prints 10.0 +- 1.3 + (1.59 +- 0.25)e-2 T and
+  RatioLG 0.61 for the band, fitted over 423-673 K; applied here at >= 840 K, an extrapolation. 6.2 1.00 + 0.0230 T,
+  7.7 0.56 + 0.0083 T and 8.6 0.66 + 0.0114 T (Pech+02 Table 2); out-of-plane 2.6 + chi''_cl T_cl, Lorentzian (2.6
+  cm^-1 the pyrene duo intercept; chi''_cl pahchem's width slope fitted to Mai+25 by class and N_C; Mackie+22's
+  compact-PAH fit to their Fig. 7, 4.7 + 39 E/(3N-6) cm^-1 from anthracene to C22H12, evaluated at C96H24 at 8 eV
+  gives 5.6 cm^-1: a size extrapolation).
 - **Cold positions:** the v4.00 frequencies, with the solo modes moved by ``solo_offset_cm`` = +3 cm^-1
-  (jet-cooled ovalene, Lemmens+21: 884.0 against 881.0; the oop median over their four molecules is +1, range
-  -7..+11). Optional ``cation_solo_offset_cm`` on cation solo modes: Ricca+21's cc-pVTZ C52H18+ puts the band ~10
-  cm^-1 above 6-31G*, the matrix data 4-6 cm^-1; the bracket is +7 +- 3. It is 0 by default: the observed 11.0 band
+  (jet-cooled ovalene: 884.0, Lemmens+21 Table A1, against 881.0, pahchem's v4.00 value; their harmonic column, an
+  older library, gives 892.9; the oop median over their four molecules is +1, range -7..+11). Optional
+  ``cation_solo_offset_cm`` on cation solo modes: Ricca+21's cc-pVTZ C52H18+ puts the band ~9 cm^-1 above 6-31G*
+  (read off their Fig. 11, a paper on the 6.2 um band; 4-31G and cc-pVTZ agree there), the matrix data 4-6 cm^-1;
+  the bracket is +7 +- 3. It is 0 by default: the observed 11.0 band
   (908.6 cm^-1) already sits on the v4.00 cation solos.
 - **Other modes** (< 600, 1800-2600 cm^-1): no shift, Lorentzian FWHM 5 cm^-1 (no law; outside every band window).
 
-Assumed, not sourced: the CH factor 0.75, the neutral laws for ions (Oomens+03's naphthalene+ is within ~30 %), the
+Assumed, not sourced: the CH factor 0.75 (ad hoc, a bracket), the neutral laws for ions (Oomens+03's naphthalene+ is within ~30 %), the
 trio/quartet mean, and Mai+25's N_C bins. Sources and measurements: ``results/pahchem/band_profiles_2026-10-26``
 (README Sects. 5 and 7, conventions.toml).
 """
@@ -59,7 +72,8 @@ N_CLASSES = OTHER + 1
 SOLO = 4
 OOP = (4, 5, 6)
 
-#: Mai+25 N_C bins (lower edges) and the medians of the repo's class fits (classical T; ``mai25_class_laws.log``)
+#: Mai+25 N_C bins (lower edges) and the medians of pahchem's class fits to Mai+25's public classical-MD spectra at
+#: 50/300/600 K (classical T; ``mai25_class_laws.log``): not values Mai+25 publish
 NC_EDGES = (0.0, 30.0, 50.0, 80.0, 130.0)
 MAI_SLOPE = {"ch": (-0.062, -0.065, -0.089, -0.096, -0.108),
              "solo": (-0.022, -0.024, -0.013, -0.011, -0.011), "duo": (-0.026, -0.025, -0.012, -0.006, -0.006),
@@ -73,7 +87,10 @@ FIXED = {"ch": (None, 10.03, 0.0159, 0.562), "cc62": (-0.056, 1.00, 0.0230, 1.0)
          "cc86": (-0.012, 0.66, 0.0114, 1.0)}
 OTHER_FWHM = 5.0
 #: typical emission T on the cascade (photon-weighted, strongest mode, 8 eV): CH ~840 K, CC ~720 K, oop 690 K at
-#: C32 falling to 460 K at C96 (``tdep_profiles.log``); used by the constant ``SOURCED``
+#: C32 falling to 460 K at C96 (``tdep_profiles.log``); used by the constant ``SOURCED``. "oop_large" (550 K) serves every
+#: N_C >= 50, so C96's 460 K is not followed. The emission T depends on the field, which these constants cannot follow:
+#: C24H12 in the NGC 7023 PDR field emits its CH at a mean 1221 K and its oop at 794 K (clean-up topic 8, L11), against
+#: 840 and 690 K here; ``SOURCED_TDEP`` takes the cascade's own
 T_REP = {"ch": 840.0, "cc": 720.0, "oop_small": 690.0, "oop_large": 550.0}
 #: emission-temperature bins of ``SOURCED_TDEP`` [K]
 T_EDGES = np.arange(0.0, 6000.0 + 1.0, 25.0)
@@ -105,8 +122,9 @@ def classical_temperature(freqs_cm, temperature_k):
 
 @dataclass(frozen=True)
 class BandConvention:
-    """A band convention (module docstring). ``kind``: "legacy", "constant" (laws at ``T_REP``) or "tdep";
-    ``t_map``: "energy" (T_cl by energy matching) or ("factor", q) (T_cl = q T)."""
+    """A band convention (module docstring). ``kind``: "legacy", "constant" (laws at ``T_REP``), "tdep" or "pahdb"
+    (``PAHDB400``: no shift, Gaussians of ``PAHDB400_FWHM``, no temperature); ``t_map``: "energy" (T_cl by energy
+    matching) or ("factor", q) (T_cl = q T)."""
 
     name: str
     kind: str = "tdep"
@@ -116,8 +134,8 @@ class BandConvention:
     cation_solo_offset_cm: float = 0.0
 
     def __post_init__(self):
-        if self.kind not in ("legacy", "constant", "tdep"):
-            raise ValueError(f"kind must be 'legacy', 'constant' or 'tdep', not {self.kind!r}")
+        if self.kind not in ("legacy", "constant", "tdep", "pahdb"):
+            raise ValueError(f"kind must be 'legacy', 'constant', 'tdep' or 'pahdb', not {self.kind!r}")
         if not (self.t_map == "energy" or (isinstance(self.t_map, tuple) and len(self.t_map) == 2
                                            and self.t_map[0] == "factor")):
             raise ValueError(f"t_map must be 'energy' or ('factor', q), not {self.t_map!r}")
@@ -166,12 +184,16 @@ class BandConvention:
             eta[m] = e
             if c == SOLO:
                 shift[m] += self.solo_offset_cm + (self.cation_solo_offset_cm if z > 0 else 0.0)
+        # the 0.5 cm^-1 floor is a numerical guard (no law reaches it at T > 0: the smallest intercept is 0.56 cm^-1,
+        # cc77's at 0 K), so that a profile never collapses on a grid
         return shift, np.maximum(fwhm, 0.5), eta
 
     def constant_lines(self, freqs_cm, nc, z):
         """(shift, FWHM, eta) per mode of the constant convention: each class at its ``t_rep`` (``freqs_cm``: all the
-        state's modes, which set T_cl)."""
+        state's modes, which set T_cl); for "pahdb" its fixed Gaussians (``pahdb_lines``)."""
         f = np.asarray(freqs_cm, dtype=float)
+        if self.kind == "pahdb":
+            return pahdb_lines(f)
         if f.size == 0:
             return np.zeros(0), np.zeros(0), np.zeros(0)
         T = np.array([self.t_rep(c, nc) for c in mode_classes(f)])
@@ -180,10 +202,26 @@ class BandConvention:
         return self.lines_at(f, nc, z, T, np.array([tc[t] for t in T.tolist()]))
 
 
+#: PAHdb v4.00's own band profile (Ricca+25 Sect. 6, Table 2; pyPAHdb): no shift, Gaussians of FWHM [cm^-1] 20 below 10
+#: um, 15 at 10-15 um and 10 above 15 um, as (lower frequency edge [cm^-1], FWHM) from the top down
+PAHDB400_FWHM = ((1000.0, 20.0), (1e4 / 15.0, 15.0), (0.0, 10.0))
+
+
+def pahdb_lines(freqs_cm):
+    """(shift, FWHM, eta) per mode of ``PAHDB400``: 0, ``PAHDB400_FWHM`` by wavelength, Gaussian (eta 0)."""
+    f = np.asarray(freqs_cm, dtype=float)
+    fwhm = np.full(f.shape, PAHDB400_FWHM[-1][1])
+    for lo, w in PAHDB400_FWHM[::-1]:
+        fwhm[f >= lo] = w
+    return np.zeros(f.shape), fwhm, np.zeros(f.shape)
+
+
 LEGACY = BandConvention("legacy", kind="legacy")
 SOURCED = BandConvention("sourced", kind="constant")
 SOURCED_TDEP = BandConvention("sourced_tdep", kind="tdep")
-CONVENTIONS = {c.name: c for c in (LEGACY, SOURCED, SOURCED_TDEP)}
+#: PAHdb v4.00's convention (clean-up topic 8, G1): the PDRs4All refit's control, without temperature physics
+PAHDB400 = BandConvention("pahdb400", kind="pahdb")
+CONVENTIONS = {c.name: c for c in (LEGACY, SOURCED, SOURCED_TDEP, PAHDB400)}
 
 
 def get(name_or_convention):
@@ -215,6 +253,10 @@ def window_matrix(freqs_cm, windows_um, local, shift_cm, fwhm_cm, eta):
     The general form of ``population._band_matrix`` (per-mode shift, width and profile): the bands in ``local``
     take off the line's own values at the window edges as a baseline linear in wavelength (F_nu against lambda),
     integrated over nu, as the observed measurement does.
+
+    The profiles run over all nu, so a window (0, inf) in frequency holds less than 1 of a Lorentzian line: its wing
+    below 0 cm^-1, 0.3-0.4 % for modes near 550 cm^-1 at FWHM 15 (clean-up topic 8, L2); over (-inf, inf) the rows
+    sum to 1.
     """
     nu = (np.asarray(freqs_cm, dtype=float) + np.asarray(shift_cm, dtype=float))[:, None]
     w = np.broadcast_to(np.asarray(fwhm_cm, dtype=float), nu.shape[:1])[:, None]
@@ -284,13 +326,19 @@ def class_temperature_shares(freqs_cm, photons_by_bin, bin_temperature_k):
 
 def tdep_window_matrix(convention, freqs_cm, nc, z, windows_um, local, shares):
     """M[i, b] of ``window_matrix`` averaged over each mode's class emission-temperature distribution ``shares``
-    (``freqs_cm``: all the state's modes, which set T_cl)."""
+    (``freqs_cm``: all the state's modes, which set T_cl). A class without shares (a state whose cascade does not emit,
+    which deposits still heat) takes the constant convention's lines (``constant_lines``; clean-up topic 8, B5: before,
+    its modes held no band power at all)."""
     f = np.asarray(freqs_cm, dtype=float)
     cls = mode_classes(f)
     t_cl = convention.t_classical(f, T_MID)
     M = np.zeros((f.size, len(windows_um)))
     for c in np.unique(cls):
         m = cls == c
+        if not np.any(shares[c] > 0.0):
+            sh, fw, et = convention.constant_lines(f, nc, z)
+            M[m] = window_matrix(f[m], windows_um, local, sh[m], fw[m], et[m])
+            continue
         for t in np.flatnonzero(shares[c] > 0.0):
             sh, fw, et = convention.lines_at(f[m], nc, z, T_MID[t], t_cl[t])
             M[m] += shares[c, t] * window_matrix(f[m], windows_um, local, sh, fw, et)
@@ -299,7 +347,8 @@ def tdep_window_matrix(convention, freqs_cm, nc, z, windows_um, local, shares):
 
 def tdep_spectrum(convention, freqs_cm, strength, nc, z, grid_cm, shares, min_share=1e-4):
     """``line_spectrum`` averaged over each mode's class emission-temperature distribution (bins below
-    ``min_share`` of a class are folded into its nearest kept bin, conserving the power)."""
+    ``min_share`` of a class are folded into its nearest kept bin, conserving the power); a class without shares takes
+    the constant convention's lines, as ``tdep_window_matrix``."""
     f = np.asarray(freqs_cm, dtype=float)
     s = np.asarray(strength, dtype=float)
     cls = mode_classes(f)
@@ -310,6 +359,8 @@ def tdep_spectrum(convention, freqs_cm, strength, nc, z, grid_cm, shares, min_sh
         w = shares[c]
         keep = np.flatnonzero(w >= min_share * w.max()) if w.max() > 0 else np.zeros(0, int)
         if keep.size == 0:
+            sh, fw, et = convention.constant_lines(f, nc, z)
+            out += line_spectrum(f[m], s[m], grid_cm, sh[m], fw[m], et[m])
             continue
         ww = np.zeros(keep.size)
         np.add.at(ww, np.abs(np.arange(w.size)[:, None] - keep[None, :]).argmin(axis=1), w)
