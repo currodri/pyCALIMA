@@ -42,6 +42,7 @@ import compare_pdrs4all as C
 from pycalima import _paths
 from pycalima._paths import get_external_data_path
 from pycalima.pahchem import conditions, population
+from pycalima.pahchem.baseline import Params
 
 OOP_WINDOWS = {"12.0": (11.8, 12.25), "13.5": (13.3, 13.8), "14.2": (13.95, 14.45)}
 WINDOWS = {**C.WINDOWS, **OOP_WINDOWS}
@@ -54,18 +55,27 @@ BASIS_CACHE = _paths.get_model_data_dir() / "pahchem_population_basis"
 #: the version stamped in the pickled results of ``run`` and ``scan``; a cache with another (or none) is recomputed. It
 #: mirrors fit_pdrs4all_spectra.RESULT_VERSION (the caches had no key before clean-up topic 4, review R5; 11: the
 #: lab_cold refit of topic 4 C1; 12: associative detachment in the charge-averaged chain, topic 5a D1); bump it when the
-#: population physics changes.
-RESULT_VERSION = 12
+#: population physics changes. 13 (clean-up topic 8, C7): the results also carry the run's ``repr(Params(...))``
+#: (``stamp``), so that a changed Params default recomputes them.
+RESULT_VERSION = 13
 
 
-def load_cache(cache):
-    """The pickled results at ``cache`` if they carry RESULT_VERSION, else None (missing, or stale: then recomputed)."""
+def stamp(params=None):
+    """What a cached result must match: RESULT_VERSION, the basis version and the run's Params (every default in it)."""
+    from pycalima.pahchem.baseline import Params
+
+    return f"{RESULT_VERSION}|{population.BASIS_VERSION}|{Params() if params is None else params!r}"
+
+
+def load_cache(cache, params=None):
+    """The pickled results at ``cache`` if they carry ``stamp(params)``, else None (missing, or stale: then
+    recomputed)."""
     if cache is None or not Path(cache).exists():
         return None
     with open(cache, "rb") as fh:
         res = pickle.load(fh)
-    if not isinstance(res, dict) or res.get("version") != RESULT_VERSION:
-        print(f"[{cache}: version {res.get('version') if isinstance(res, dict) else None}, not {RESULT_VERSION}: recomputing]")
+    if not isinstance(res, dict) or res.get("version") != stamp(params):
+        print(f"[{cache}: version {res.get('version') if isinstance(res, dict) else None}, not {stamp(params)}: recomputing]")
         return None
     return res
 
@@ -134,7 +144,7 @@ def run(min_nc=0, intact_min=0.5, n_boot=200, cache=None, lib_name="m20"):
     pops = {c: population.Population(lib, WINDOWS, local=OOP if c == "local" else (), cache_dir=BASIS_CACHE)
             for c in CONTINUA}
     obs = {c: observed(c) for c in CONTINUA}
-    out = {"version": RESULT_VERSION, "library": [(m.name, m.nc, m.nh, m.edges) for m in lib]}
+    out = {"version": stamp(), "library": [(m.name, m.nc, m.nh, m.edges) for m in lib]}
     for t in C.TEMPLATES:
         envs = conditions.bracketing_environments("orion_bar", t)
         intact = pops["spline"].intact_fractions(envs["most ionising"])
@@ -181,7 +191,7 @@ def scan(n_g0=4, n_nh=3, n_e=4, intact_min=0.5, cache=None, lib_name="m20", para
     mean_nc_carbon is the carbon-weighted N_C (the analogue of an emission-weighted
     one). Bands in ``drop`` are left out of the fit.
     """
-    cached = load_cache(cache)
+    cached = load_cache(cache, params)
     if cached is not None:
         return cached
     from pycalima.pahchem.baseline import Environment
@@ -200,7 +210,7 @@ def scan(n_g0=4, n_nh=3, n_e=4, intact_min=0.5, cache=None, lib_name="m20", para
     nc = np.array([m.nc for m in lib], dtype=float)
     card = conditions.load("orion_bar")
     teff = int(card["region"]["field_teff_k"]["value"])
-    out = {"version": RESULT_VERSION, "library": [(m.name, m.nc, m.nh, m.edges) for m in lib]}
+    out = {"version": stamp(params), "library": [(m.name, m.nc, m.nh, m.edges) for m in lib]}
     for t in C.TEMPLATES:
         e = card[t]
         envs = conditions.bracketing_environments("orion_bar", t)
@@ -263,10 +273,10 @@ def main():
     ap.add_argument("--library", choices=("m20", "v400"), default="m20")
     ap.add_argument("--ip-shift", default="", help="threshold shifts per step, e.g. '-1:0.37,0:0.6,1:0.64,2:0.64'")
     ap.add_argument("--yield-model", choices=("jochims", "lepage"), default="jochims")
-    ap.add_argument("--detachment", choices=("jochims", "unity"), default="jochims")
+    ap.add_argument("--detachment", choices=("valence", "statistical", "jochims", "unity"), default=Params().detachment)
     ap.add_argument("--capture-scale", type=float, default=1.0)
     ap.add_argument("--tag", default="", help="suffix of the scan cache name")
-    ap.add_argument("--capture-model", choices=("bt94", "lab_trend"), default="bt94")
+    ap.add_argument("--capture-model", choices=population.CAPTURE_MODELS, default=Params().capture_model)
     ap.add_argument("--capture-cap", type=float, default=None)
     ap.add_argument("--stretch-scale", default="1", help="Einstein A factor of the CH stretch modes, or 'matrix' (alias 'lab') or 'gas'")
     ap.add_argument("--drop", nargs="*", default=[], help="bands left out of the fit, e.g. 3.3")

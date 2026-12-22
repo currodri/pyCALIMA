@@ -161,7 +161,15 @@ class FamilyEmission:
 
 
 def band_fluxes(grid_cm, spectrum_per_cm, bands=BANDS_UM):
-    """{band: integral of the spectrum over the waveband} on a uniform wavenumber grid."""
-    g = np.asarray(grid_cm)
-    d = g[1] - g[0]
-    return {b: float(spectrum_per_cm[(g >= 1e4 / hi) & (g <= 1e4 / lo)].sum() * d) for b, (lo, hi) in bands.items()}
+    """{band: integral of the spectrum over the waveband} on a uniform wavenumber grid: the trapezoid of the spectrum
+    between the band's edges, the edge cells taken in part (linear between the grid points; clean-up topic 8, C9: an
+    inclusive rectangle before, +-1 % on a 2.5 cm^-1 grid). Legacy convention only: the spectra here have fixed
+    15 cm^-1 Lorentzians shifted -15 cm^-1, and ``BANDS_UM`` are placed after that shift."""
+    g = np.asarray(grid_cm, dtype=float)
+    s = np.asarray(spectrum_per_cm, dtype=float)
+    out = {}
+    for b, (lo, hi) in bands.items():
+        a, c = max(1e4 / hi, g[0]), min(1e4 / lo, g[-1])
+        x = np.concatenate([[a], g[(g > a) & (g < c)], [c]])
+        out[b] = float(np.trapezoid(np.interp(x, g, s), x)) if c > a else 0.0
+    return out
