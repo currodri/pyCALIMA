@@ -251,9 +251,9 @@ class Params:
     # (population.passage_hybrid), net of the first event the population books itself (population.passage_destruction)
     passage_multifragmentation: str = "grid_top"
     # population, "hybrid" only: a C2H2+ charge-separation channel for products at q >= 2 (population.
-    # charge_separation_barrier: the larger of Huo+22's coronene dissociation-energy law, a lower bound, and Holm+11's
-    # barrier law, which vanishes near q = 2.2 sqrt(N_C), just above the top charge; coronene 7.0 / 4.54 / 3.95 eV at
-    # q 2 / 3 / 4; the neutral fragment's C2H2 transition state). Confidence C for the form, D beyond N_C 24 and q > 5
+    # charge_separation_barrier: the larger of Huo+22's coronene dissociation-energy law, a lower bound, and our fit to
+    # Holm+11's proton-emission barriers, which vanishes near q = 2.2 sqrt(N_C), just above the top charge; coronene
+    # 7.0 / 4.54 / 3.95 eV at q 2 / 3 / 4; the neutral fragment's C2H2 transition state). Confidence C for the form, D beyond N_C 24 and q > 5
     # (U51); False: none (clean-up topic 7-R, phase 2)
     passage_charge_separation: bool = False
     # population only: C2H2 loss of PAHs with catacondensed end rings (a quartet of edge H), the loss of their first carbon:

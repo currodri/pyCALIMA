@@ -91,9 +91,10 @@ orbitals).
 No laboratory absolute cross section of any PAH exists, so the test is against theory. Our BEB peaks agree with
 Krishnadas et al.'s (2024) to 1 to 2 % (anthracene 28.5 against 28.1 Å$^2$, pyrene 31.6 against 31.0). Hartree-Fock
 BEB is 11 to 12 % below BEB on better orbitals, and the spread among theories is 10 to 20 %. The dipole model lies
-1.16 to 1.54 times above our BEB between 30 eV and 5 keV, and more for larger PAHs. It is the default because the
-only laboratory data, on C$_{60}$ (Matt et al. 1996; Foltin et al. 1998), have not yet been compared with it
-(see {doc}`open-questions`).
+1.16 to 1.54 times above our BEB between 30 eV and 5 keV, and more for larger PAHs. The nearest laboratory data do
+not separate the two: on benzene, toluene and indene (Bull et al. 2014) both give 0.73 to 0.88 of the measurement at
+100 to 285 eV, and both overshoot C$_{60}$ (Foltin et al. 1998) 2 to 3 times, as every additivity-type theory does.
+The dipole model stays the default (see {doc}`open-questions`).
 
 **The carbon K shell.** A collision above the carbon K onset (284.2 eV) can ionise a 1s electron. The vacancy
 decays by Auger emission, and the step depends on where the 1s electron goes, as for photons
@@ -156,7 +157,12 @@ The cosmic rays and their secondary electrons excite H₂, whose Lyman-Werner ba
 emit UV photons. Following Heays et al. (2017), the photon rate per H nucleus is
 $R(\lambda) = \zeta({\rm H_2})\,x({\rm H_2})\,P(\lambda)$, with $x({\rm H_2}) = n({\rm H_2})/n_{\rm H}$ (0.5 by
 default) and $P(\lambda)$ the photons per ionisation, 0.36 in all, digitised from their Fig. 32 (Gredel et al.
-1989's spectrum). The photons are absorbed close to where they are made, mostly by dust: a molecule sees the $4\pi$
+1989's spectrum). $P(\lambda)$ is per *total* ionisation, primaries and their secondaries: Gredel et al. (1989, p. 290,
+eqs. 4-5) divide the excitations by 1.55 ionisations, the primary and 0.55 secondary ones (Padovani et al. 2024,
+Appendix A, agree). pahchem's $\zeta({\rm H_2}) = 2\zeta_{\rm H}$ is the primary rate, so the source is multiplied
+by $\zeta_{\rm tot}/\zeta_{\rm prim} = 1.75$, CRISpy's value at $10^{21}$ cm$^{-2}$: 0.63 photons per primary
+ionisation, 1.75 times the field before this correction. RAMSES-RTZ's scaling by $2\zeta_{\rm H}(1+\phi_s)$ is the
+same convention. The photons are absorbed close to where they are made, mostly by dust: a molecule sees the $4\pi$
 flux $R/\sigma_{\rm abs}$, with $\sigma_{\rm abs}$ the absorption cross section per H of Draine's (2003) Milky Way
 dust ($R_V$ = 3.1, absorption $C_{\rm ext}(1-{\rm albedo})$).
 
@@ -165,7 +171,7 @@ does not carry the photons above 13.6 eV, H₂'s absorption of its own lines, or
 one in the dust table.
 
 Two sources are available, by name: `"heays17"` (the default) and `"crispy"`, CRISpy's escaping Lyman-Werner
-lines (opt-in), which gives 2.7 times the photons.
+lines (opt-in, already per primary ionisation), which gives 1.6 times the photons.
 
 ```{figure} ../../_static/pah_photophysics/07-energetic-particles/cr_uv.png
 :width: 100%
@@ -177,14 +183,13 @@ Tarafdar (1983), Cecchi-Pestellini & Aiello (1992) and Padovani et al. (2024, pe
 $\zeta({\rm H_2}) = 10^{-17}$ s$^{-1}$ (right).
 ```
 
-The normalisation is not settled. $P(\lambda)$ rests on Gredel et al.'s weights, which Padovani et al. (2024,
-Appendix A) state are per *total* ionisation, primaries plus their secondaries, while Heays et al.'s caption says
-per primary. The field here is per primary. If Gredel et al.'s weights are per total, every CR-UV rate is low by
-$\zeta_{\rm tot}/\zeta_{\rm prim}$, 1.75 to 1.94 in CRISpy at $10^{20}$ to $10^{22}$ cm$^{-2}$. The flux
-$\Phi$ is also about five times the value from Padovani et al.'s eq. 26, and the two may define the flux differently.
+The flux $\Phi$ is about 8.5 times the value from Padovani et al.'s eq. 26 (3893 against 457 photons
+cm$^{-2}$ s$^{-1}$), and the two may define the flux differently. $\zeta_{\rm tot}/\zeta_{\rm prim}$ itself is
+1.75 to 1.94 in CRISpy at $10^{20}$ to $10^{22}$ cm$^{-2}$ (1.55 in Gredel et al.'s pure H₂).
 
 **Compared with the direct passages.** At $\zeta_{\rm H}$ = $10^{-17}$ to $10^{-15}$ s$^{-1}$ the CR-UV field ionises
-a neutral C$_{24}$H$_{12}$ or C$_{54}$H$_{18}$ about 70 to 150 times faster than the direct passages, and above $\zeta_{\rm H} \approx 2\times10^{-16}$ s$^{-1}$ faster than the starlight of a dark cell ($G_0 = 10^{-3}$). The
+a neutral C$_{24}$H$_{12}$ or C$_{54}$H$_{18}$ about 120 to 260 times faster than the direct passages, and above
+$\zeta_{\rm H} \approx 1.5\times10^{-16}$ s$^{-1}$ faster than the starlight of a dark cell ($G_0 = 10^{-3}$). The
 direct passages matter for the charge steps beyond +1 and for the large $E^*$ that destroy the molecule.
 
 ```{figure} ../../_static/pah_photophysics/07-energetic-particles/cr_vs_zeta.png
@@ -347,7 +352,7 @@ Labels: **measured**, **DFT** (a calculation), **model** (a published model), **
 | `photoelectron_partition` | 0.46 (collisions and photons alike) | **measured** on coronene |
 | `Params.electron_ionisation` | `"model"` (dipole); `"beb_hf"` opt-in | 1.16 to 1.54 times BEB(HF); no laboratory PAH data |
 | K-shell collisions | dz = +1 below $E_{\rm K}(z)$, +2 above; 17.3 eV Auger excitation | **measured** (Huo et al. 2022) and **DFT** (benzene) |
-| `field_cr_uv` source | `"heays17"`; `"crispy"` opt-in | **model**; per primary ionisation, **assumption** until Gredel et al. (1989) is checked |
+| `field_cr_uv` source | `"heays17"`; `"crispy"` opt-in | **model**; per total ionisation (Gredel et al. 1989), times $\zeta_{\rm tot}/\zeta_{\rm prim} = 1.75$ (CRISpy) |
 | `cr_uv_x_h2` | 0.5 | the maximum of $n({\rm H_2})/n_{\rm H}$ |
 | `Params.hot_gas` | `False` | opt-in |
 | focusing | Draine & Sutin (1987) | **model** |

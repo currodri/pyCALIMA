@@ -14,14 +14,16 @@ gives the details.
   in pyrene, ovalene and HBC (mean $-0.03$ eV, rms 0.18 eV); the ions are not shifted. A per-molecule shift
   from hybrid-functional spectra did not reproduce the measurements, so the choice between this and TD-LDA's
   own positions rests on three molecules. ({doc}`absorption`)
-- **Electron-impact ionisation.** The default is the dipole (Bethe) model, which lies 1.16 to 1.54 times above
-  our own binary-encounter Bethe (BEB) cross section with Hartree-Fock orbitals over 30 eV to 5 keV, more for larger
-  PAHs. BEB with Hartree-Fock orbitals is itself 11 to 12 % below BEB on better orbitals (Appl. Sci. 15, 9562), and
-  theories spread by 10 to 20 %. No laboratory absolute cross section of any PAH exists, so the model is not
-  tested against data. `electron_ionisation = "beb_hf"` is the opt-in alternative. The default is to be revisited
-  against C$_{60}$ (Foltin et al. 1998; Matt et al. 1996): the dipole model stays if it lies within 25 % of the
-  measurement at 100 to 1000 eV. What would settle it is that measurement, and an absolute cross section of
-  a PAH. ({doc}`energetic-particles`)
+- **Electron-impact ionisation.** The default is the dipole (Bethe) model; `electron_ionisation = "beb_hf"`
+  (binary-encounter Bethe on Hartree-Fock orbitals) is the opt-in alternative. The two differ by 1.16 to 1.54 only
+  for $N_{\rm C} \gtrsim 24$, where no data exist: no absolute cross section of naphthalene or any larger PAH has
+  been measured. The only planar aromatics measured are benzene, toluene and indene (Bull, Lee & Vallance 2014,
+  to 285 eV, ±4 %; peaks 15.05, 18.13 and 22.69 Å$^2$). Against them both models give 0.73 to 0.88 of the
+  measurement at 100 to 285 eV, inside the 25 % check, but both are extrapolated below their library and fit range
+  there and coincide, so the test does not separate them. C$_{60}$ has about 0.64 Å$^2$ per carbon atom at 100 eV
+  (Foltin et al. 1998), against about 2.5 for the small aromatics; both models and every additivity-type theory
+  overshoot it 2 to 3 times, and no quantitative explanation is published. The default stays the dipole model.
+  What would settle it is an absolute cross section of naphthalene or a larger PAH. ({doc}`energetic-particles`)
 - **EUV yields of multiply charged ions.** The default is a unit yield above max(20 eV, threshold) for every
   charge. No yield of a PAH dication or higher ion is measured, and the cations' 0.8 to 0.98 at 18 to 20 eV
   (Zhen et al. 2016, Wenzel et al. 2020) are branching ratios, so upper bounds. Continuing each law to its own end
@@ -57,12 +59,10 @@ gives the details.
   at the top charge. A measured or computed
   carbon-loss rate of a bare or nearly bare PAH in a hot-electron or ion bath at $10^4$ to $10^5$ K would settle
   it. The per-bin sputtering tables computed through pahchem are not built yet. ({doc}`energetic-particles`)
-- **Cosmic-ray-induced UV: primary or total ionisation.** The field is Heays et al.'s (2017) emission per
-  primary ionisation of H$_2$. Padovani et al. (2024, Appendix A) say that the excitation weights Heays et al. use
-  (Gredel et al. 1989) are per total ionisation, primaries and secondaries. If so the field is low by
-  $\zeta_{\rm tot}/\zeta_{\rm prim}$, 1.75 to 1.94 in CRISpy at $10^{20}$ to $10^{22}$ cm$^{-2}$. The photon
-  flux is also about 5 times Padovani et al.'s own (their eq. 26, per total ionisation), whose flux definition may
-  differ. Gredel et al. (1989) itself would settle it. ({doc}`energetic-particles`)
+- **Cosmic-ray-induced UV field strength.** pahchem's default source (Heays et al. 2017, per total ionisation
+  following Gredel et al. 1989), its opt-in `"crispy"` source, and the floor that the grain model's ice
+  photodesorption takes, $10^{-4}$ Habing at $\zeta_{\rm H} = 10^{-16}$ s$^{-1}$ (close to Prasad & Tarafdar 1983), are
+  up to about 12 times apart. The field is to be defined once, when CRISpy joins pyCALIMA. ({doc}`energetic-particles`)
 ## Physics resting on extrapolations
 
 - **Cation recombination beyond $N_{\rm C}$ = 16.** The sticking of electrons on cations rests on four photo-ion rates

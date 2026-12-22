@@ -7,7 +7,11 @@ hexagonal ring centres. Each occupied RHF orbital gives B_i = -eps_i (Koopmans),
 U_i = <phi_i|T|phi_i> and N_i = 2:
 
     sigma_i = S/(t+u+1) [ln t/2 (1 - 1/t^2) + 1 - 1/t - ln t/(t+1)],
-    S = 4 pi a0^2 N (R/B)^2, t = T/B, u = U/B.
+    S = 4 pi a0^2 N (R/B)^2, t = T/B, u = U/B,
+
+Kim & Rudd's eq. (57) with Q = 1, which they allow when the dipole matrix elements
+are not known (p. 3959). Neutral molecules only (Kim & Rudd tentatively suggest
+t + 1 instead of t + u + 1 for open-shell ions, p. 3960).
 
 Checks against the literature (cc-pVDZ, peaks): anthracene 28.5 A^2 and pyrene
 31.6 A^2, against Krishnadas+24 BEB(HF) 28.1 and 31.0 (Table 4). The OVGF-based
