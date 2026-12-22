@@ -76,8 +76,8 @@ def test_xray_only_field_is_scaled_by_its_energy_flux():
 
 
 def test_deposit_response_conserves_energy_and_strips_more_with_the_charge():
-    """One deposit's IR is the deposit; the loss per capture (H, H2, C2H2, protons) grows with the energy it deposits (IP
-    rises with Z)."""
+    """One deposit's IR plus its single-event sinks and floor is the deposit (clean-up topic 8, B2: before, the IR alone
+    was, to 2e-3); the loss per capture (H, H2, C2H2, protons) grows with the energy it deposits (IP rises with Z)."""
     from pycalima.pahchem import dos
 
     mol = _mol()
@@ -87,11 +87,13 @@ def test_deposit_response_conserves_energy_and_strips_more_with_the_charge():
         responses = []
         for which in P.RESPONSE_SETS:                         # a capture; the Auger excitation plus each heat node
             inp = P._response_inputs(mol, z, 100.0, 45.0 * dos.CM_PER_EV, p, which)
-            responses += list(zip(inp[-1], P.deposit_response(*inp)))
+            r = P.deposit_response(*inp)
+            responses += list(zip(inp[-1], r, r.budget))
         rec = responses[0][1]
-        for e, members in responses:
-            for em, *prob in members:
-                assert em.sum() / dos.CM_PER_EV == pytest.approx(e, rel=2e-3)
+        for e, members, books in responses:
+            for (em, *prob), b in zip(members, books):
+                ir = em.sum() + sum(float(np.sum(v)) for v in b["products"].values())
+                assert (ir + b["rf"] + b["bound"] + b["dropped"] + b["floor"]) / dos.CM_PER_EV == pytest.approx(e, rel=1e-12)
                 assert all(0.0 <= x <= 1.0 for x in prob) and sum(prob) <= 1.0 + 1e-9
         probs.append(sum(rec[0][1:]))                          # every loss: H, H2, C2H2, protons (the highest charges)
     assert probs[0] < probs[1] < probs[2]
