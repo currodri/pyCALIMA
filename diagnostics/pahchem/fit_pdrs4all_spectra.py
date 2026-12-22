@@ -311,7 +311,8 @@ def _scan(ctx, t, shape):
         W = pop.emission_weights(env)
         # the deposits the bases do not hold (the product-state ionisation heat, captures at their actual rate, the C 1s
         # Auger excitation) in the same shape
-        P = (g0 * S.combine(W) + pop.deposit_spectra(env, grid.nu, band_shape=shape))[keep].T
+        P = (g0 * S.combine(W) + pop.deposit_spectra(env, grid.nu, band_shape=shape)
+             + pop.deep_spectra(env, grid.nu, band_shape=shape))[keep].T
         fit = spectral_fit.fit_spectrum(y, P, ctx["C_"])
         w = np.zeros(len(lib))
         w[keep] = fit.weights
@@ -322,7 +323,8 @@ def _scan(ctx, t, shape):
                                                                        ctx["emitted"][:, :, 0]) \
             if pop.dehydrogenated_emission else 0.0
         # the fitted PAH component on the unmasked grid (clean-up topic 8, C1)
-        pah_all = w @ (g0 * S_all.combine(W) + pop.deposit_spectra(env, grid_all.nu, band_shape=shape))
+        pah_all = w @ (g0 * S_all.combine(W) + pop.deposit_spectra(env, grid_all.nu, band_shape=shape)
+                       + pop.deep_spectra(env, grid_all.nu, band_shape=shape))
         wf = spectral_fit.window_fluxes(grid_all, pah_all, FP.WINDOWS)
         pah_ali = P[:, aliphatic[keep]] @ fit.weights[aliphatic[keep]]
         band = y - fit.cont

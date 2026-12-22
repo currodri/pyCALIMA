@@ -3631,6 +3631,48 @@ def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, 
     return bc.class_temperature_shares(freqs, X, bc.bin_temperatures(freqs, cm.energy_cm))
 
 
+#: bump when ``deep_state_emission`` changes, so that its stored cascades are rebuilt (keyed with the basis key)
+DEEP_EMIT_VERSION = 1
+
+
+def _deep_emit_inputs(mol, z, shape, de_cm, e_max_cm, params):
+    """``_basis_inputs`` of (mol, z) and "deep": ((freqs, A, N_H), ...) of the states below the ladder, N_H0 - N_EMITTING
+    ... 1 on ``PAHSpecies.stripped`` and N_H = 0 on ``bare_species`` (clean-up topic 8, F1)."""
+    inp = _basis_inputs(mol, z, shape, de_cm, e_max_cm, params)
+    deep = []
+    for n in range(mol.nh - N_EMITTING, -1, -1):
+        s_ = bare_species(mol, z) if n == 0 else mol.species[z].stripped(n)
+        deep.append((np.asarray(s_.freqs_cm, dtype=float), _einstein_a(s_, params), n))
+    return inp | {"deep": tuple(deep)}
+
+
+def _deep_emit_key(inp):
+    return f"d{DEEP_EMIT_VERSION}-{_basis_key(inp)}"
+
+
+def deep_state_emission(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sigma_scale, recomb_ev=0.0,
+                        threshold_ev=0.0, ionising_heat=False, electron_ev=None, uv_cross_section=None, detach_ea=None,
+                        rf_levels=(), deep=(), **_):
+    """((IR power per mode, RF power), ...) [cm^-1 s^-1 at G0 = 1] of the states below the ladder (``_deep_emit_inputs``'
+    "deep", in its order), heated by the deposits of the state's basis (sigma and yield do not depend on N_H), each on
+    its own modes and the same cascade grid as the ladder (``build_state_basis``; clean-up topic 8, F1). Sink-free under
+    every ``loss_products``: their losses take nothing from their IR here (an upper bound on it)."""
+    _, _, _, cm, start, _ = _cascade_start(np.asarray(freqs, dtype=float), einstein_a, nc, z, yield_, shape, de_cm, e_max_cm,
+                                           sigma_scale, recomb_ev, threshold_ev, ionising_heat, electron_ev, uv_cross_section,
+                                           detach_ea, rf_levels)
+    out = []
+    for f_, a_, _ in deep:
+        if cm is None:
+            out.append((np.zeros(len(f_)), 0.0))
+            continue
+        out.append(_ir_and_rf(energy_me.CascadeModel(f_, a_, (cm.n - 1) * cm.de_cm, de_cm, electronic=rf_levels), start))
+    return tuple(out)
+
+
+def _build_deep_emission(inp):
+    return deep_state_emission(**inp)
+
+
 def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_cm, h_even, sigma_scale, recomb_ev=0.0,
                       ladder=(), h_odd=(3.16, 10.0), h2=(4.58, 40.0), threshold_ev=0.0, ionising_heat=False,
                       electron_ev=None, uv_cross_section=None, extras=(), detach_ea=None, parent_odd=False,
@@ -4444,7 +4486,7 @@ class Population:
     """
 
     def __init__(self, library, windows_um, local=(), de_cm=100.0, e_max_ev=21.5, params=Params(), cache_dir=None,
-                 dehydrogenated_emission=True, band_convention="legacy"):
+                 dehydrogenated_emission=True, band_convention="legacy", deep_emission=False):
         from pycalima.pahchem import band_conventions
 
         self.band_convention = band_conventions.get(band_convention)
@@ -4493,6 +4535,9 @@ class Population:
         # True: N_H0 ... N_H0-3 emit in proportion to the hydrogenation chain (``emission_weights``); False: the
         # intact molecule alone, as before 2026-10-25 (its callers then filter on ``intact_fractions``)
         self.dehydrogenated_emission = bool(dehydrogenated_emission)
+        # True: the states below the ladder emit too (``deep_weights``, ``deep_state_emission``; clean-up topic 8, F1).
+        # Opt-in: the bare C24 skeleton that then dominates coronene in diffuse gas gives 6.2/11.2 of 9-32 (A3(ii))
+        self.deep_emission = bool(deep_emission)
         self.local = tuple(local)
         self.bands = tuple(self.windows)
         self.de_cm, self.e_max_cm = float(de_cm), e_max_ev * dos.CM_PER_EV
@@ -5792,11 +5837,13 @@ class Population:
         In: "absorbed" (the photons, G0 sum_Z O(Z) A(Z) on E_PH, ``_pe_stack``; O ``_charge_occupancy``), "capture_ke"
         (the captured electrons' kinetic energy, ``recombination_cooling``'s rates on O) and "heat_in" (the "heat"
         deposits: charge transfer of thermal ions, cosmic-ray and hot-gas passages). Out: "ir_bases", "ir_deposits" (the
-        products' IR included with sequential products), "rf_bases", "rf_deposits" (B7), "pe" (photoelectrons on O),
+        products' IR included with sequential products), "ir_deep" and "rf_deep" (the states below the ladder, F1:
+        ``deep_weights``, sink-free), "rf_bases", "rf_deposits" (B7), "pe" (photoelectrons on O),
         "bound" (E0 + KER of the single-event losses, bases and deposits), "dropped" (product energy not re-emitted:
         "cold" products, C2H2 loss, protons, past SEQ_N_MAX), "floor" (B8: what stays in cascade bins that cannot emit:
         C24H12 z 0 and +2 keep 0.07-0.3 % per deposit, their 87.8 cm^-1 modes being IR-inactive), "nonemitting" (what the
-        states no member emits absorb, bases and deposits), "ionisation_stored" (the ionisation energy the photo-ups and
+        states no member emits absorb: since F1 the deposits landing below the ladder, and the bases only without
+        ``dehydrogenated_emission``), "ionisation_stored" (the ionisation energy the photo-ups and
         photodetachments store less what the captures release in the molecule: nonzero where charge transfer, mutual
         neutralisation or associative detachment change the charge). "closure" is in - out.
         Outside the books: "multiphoton" (``loss_power``'s multiphoton loss energy less the bases' single-event sinks:
@@ -5825,6 +5872,18 @@ class Population:
                     book = self._basis_book(b, k)
                     for t in terms:
                         bk[t][s] += env.g0 * W[s, i, k] * book[t]
+        D = self.deep_weights(env)
+        deep_ir, deep_rf = np.zeros(n), np.zeros(n)
+        for s, z, deep, r in self._deep_states(shape):          # F1: the states below the ladder, sink-free
+            b = self.basis(self.library[s], z, shape)
+            for j, (e_, rf_) in enumerate(r):
+                w = env.g0 * D[s][z - self.zmin, j]
+                if w > 0.0:
+                    ir_j = float(np.sum(e_))
+                    bk["input"][s] += w * (b.absorbed + b.recombination)
+                    deep_ir[s] += w * ir_j
+                    deep_rf[s] += w * rf_
+                    bk["floor"][s] += w * (b.absorbed + b.recombination - ir_j - rf_)
         dep = self._deposit_book(env)
         h0 = W.sum(axis=1)[:, 0]
         heat = np.zeros(n)
@@ -5848,10 +5907,12 @@ class Population:
                     stored[s] += float(state_threshold(mol, z)) * (env.g0 * k_up[s, i] * O[s, i] - cap[s, i + 1] * O[s, i + 1])
         out["ionisation_stored"] = stored * dos.CM_PER_EV
         out |= {"ir_bases": bk["ir"], "ir_deposits": dep["ir"], "rf_bases": bk["rf"], "rf_deposits": dep["rf"],
+                "ir_deep": deep_ir, "rf_deep": deep_rf,
                 "bound": bk["bound"] + dep["bound"], "dropped": bk["dropped"] + dep["dropped"],
                 "floor": bk["floor"] + dep["floor"], "nonemitting": (inp_states - bk["input"]) + dep["nonemitting"]}
         out["closure"] = (out["absorbed"] + out["capture_ke"] + out["heat_in"]
-                          - sum(out[t] for t in ("ir_bases", "ir_deposits", "rf_bases", "rf_deposits", "pe", "bound",
+                          - sum(out[t] for t in ("ir_bases", "ir_deposits", "ir_deep", "rf_bases", "rf_deposits", "rf_deep",
+                                                 "pe", "bound",
                                                  "dropped", "floor", "nonemitting", "ionisation_stored")))
         lp = self.loss_power(env)
         out["multiphoton"] = np.einsum("szk,szk->s", W, lp["sink"]) - (bk["bound"] + bk["dropped"])
@@ -5864,6 +5925,7 @@ class Population:
         their absorbed power at the bases (clean-up topic 8, B4; ``energy_budget`` books it); each molecule once."""
         shape = self._shape(env)
         O = self._charge_occupancy(env)
+        D = self.deep_weights(env)
         new = []
         for s, mol in enumerate(self.library):
             if s in self._nonemit_warned:
@@ -5872,7 +5934,7 @@ class Population:
             for z in self._live_charges(mol, shape):
                 b = self.basis(mol, z, shape)
                 tot += O[s, z - self.zmin] * (b.absorbed + b.recombination)
-                emit += W[s, z - self.zmin].sum() * (b.absorbed + b.recombination)
+                emit += (W[s, z - self.zmin].sum() + D[s][z - self.zmin].sum()) * (b.absorbed + b.recombination)
             if tot > 0.0 and (tot - emit) > NONEMITTING_WARN * tot:
                 self._nonemit_warned.add(s)
                 new.append(((tot - emit) / tot, mol.name))
@@ -5883,6 +5945,136 @@ class Population:
             warnings.warn(f"{len(new)} molecule(s) hold more than {NONEMITTING_WARN:g} of their absorbed power in states no "
                           f"member emits (deeper than the ladder), up to {share:.3g} ({name}); Population.energy_budget "
                           "books it", stacklevel=3)
+
+    # -- the states below the ladder (clean-up topic 8, F1) ---------------------------------------------------------------
+    def prepare_deep_emission(self, shape, workers=None):
+        """``deep_state_emission`` of every live state under ``shape``: from memory, the disk cache (``cache_dir``/deep_emit)
+        or computed in parallel."""
+        todo = []
+        for mol in self.library:
+            if mol.nh < N_EMITTING:
+                continue
+            for z in self._live_charges(mol, shape):
+                ck = ("deep_emit", shape, z, self.de_cm, self.e_max_cm, self.p)
+                if ck in mol._cache:
+                    continue
+                inp = _deep_emit_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p)
+                f = None if self.cache_dir is None else self.cache_dir / "deep_emit" / f"{_deep_emit_key(inp)}.npz"
+                if f is not None and f.exists():
+                    with np.load(f) as d:
+                        r = tuple((d[f"e_{j}"], float(d["rf"][j])) for j in range(len(inp["deep"])))
+                    mol._cache[ck] = (inp["deep"], r)
+                else:
+                    todo.append((mol, ck, f, inp))
+
+        def keep(t, r):
+            mol, ck, f, inp = t
+            mol._cache[ck] = (inp["deep"], r)
+            if f is not None:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                tmp = f.with_suffix(f".{os.getpid()}.tmp.npz")
+                np.savez(tmp, rf=np.array([x[1] for x in r]), **{f"e_{j}": x[0] for j, x in enumerate(r)})
+                os.replace(tmp, f)
+        workers = default_workers(workers)
+        if workers > 1 and len(todo) > 2:
+            from concurrent.futures import ProcessPoolExecutor
+
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                for t, r in zip(todo, ex.map(_build_deep_emission, [t[3] for t in todo])):
+                    keep(t, r)
+        else:
+            for t in todo:
+                keep(t, deep_state_emission(**t[3]))
+
+    def _deep_states(self, shape):
+        """[(s, z, ((freqs, A, N_H), ...), ((IR per mode, RF), ...))] of every live state with states below the ladder;
+        none without ``deep_emission``."""
+        out = []
+        if not (self.deep_emission and self.dehydrogenated_emission):
+            return out
+        self.prepare_deep_emission(shape)
+        for s, mol in enumerate(self.library):
+            if mol.nh < N_EMITTING:
+                continue
+            for z in self._live_charges(mol, shape):
+                deep, r = mol._cache[("deep_emit", shape, z, self.de_cm, self.e_max_cm, self.p)]
+                out.append((s, z, deep, r))
+        return out
+
+    @_in_cell
+    def deep_weights(self, env):
+        """[D[slot, j] per molecule]: the share of each molecule in charge slot and N_H = N_H0 - N_EMITTING - j (j over
+        ``_deep_emit_inputs``' "deep"), the states no ladder member holds: the joint shares with ``Params.hydrogen_chain =
+        "joint"``, else ``_charge_deh``'s f(Z) times the chain's f(N_H), as ``emission_weights`` splits the ladder's; 0
+        without ``deep_emission`` (the opt-in) or ``dehydrogenated_emission`` (clean-up topic 8, F1)."""
+        out = [np.zeros((len(self.zs), max(mol.nh - N_EMITTING + 1, 0))) for mol in self.library]
+        if not (self.deep_emission and self.dehydrogenated_emission):
+            return out
+        if self._joint_on():
+            for s, ((lo, F, *_), mol) in enumerate(zip(self._joint_distributions(env), self.library)):
+                for j, n in enumerate(range(mol.nh - N_EMITTING, -1, -1)):
+                    out[s][lo:lo + F.shape[0], j] = F[:, n]
+            return out
+        f_deh = self._charge_deh(env)
+        for s, (p, mol) in enumerate(zip(self._chain_distributions(env), self.library)):
+            for j, n in enumerate(range(mol.nh - N_EMITTING, -1, -1)):
+                out[s][:, j] = f_deh[s] * p[n]
+        return out
+
+    def _deep_bands(self, env):
+        """dF[s, band]: the IR band power of the states below the ladder per molecule (``deep_weights``)."""
+        shape = self._shape(env)
+        key = ("deep_bands", shape, tuple(self.windows.items()), self.local, self.band_convention)
+        RB = self._arrays.setdefault(key, {})
+        D = self.deep_weights(env)
+        dF = np.zeros((len(self.library), len(self.bands)))
+        for s, z, deep, r in self._deep_states(shape):
+            w = D[s][z - self.zmin]
+            if not np.any(w > 0.0):
+                continue
+            if (s, z) not in RB:
+                RB[(s, z)] = np.array([e_ @ self._window_matrix(self.library[s], z, shape, f_)
+                                       for (f_, _, _), (e_, _) in zip(deep, r)])
+            dF[s] += w @ RB[(s, z)]
+        return env.g0 * dF
+
+    @_in_cell
+    def deep_modes(self, env):
+        """{s: [(freqs [cm^-1], IR power per mode [cm^-1 s^-1 per molecule])]}: the modes of the states below the ladder,
+        weighted by ``deep_weights`` and G0 (what ``spectral_fit.molecule_table`` packs with the bases' modes)."""
+        D = self.deep_weights(env)
+        out = {}
+        for s, z, deep, r in self._deep_states(self._shape(env)):
+            for j, ((f_, _, _), (e_, _)) in enumerate(zip(deep, r)):
+                w = D[s][z - self.zmin, j]
+                if w > 0.0:
+                    out.setdefault(s, []).append((f_, env.g0 * w * e_))
+        return out
+
+    @_in_cell
+    def deep_spectra(self, env, nu_cm, fwhm_cm=None, shift_cm=None, band_shape=None):
+        """dP[s, i]: the IR spectrum of the states below the ladder per molecule [cm^-1 s^-1 per cm^-1] (``deep_weights``),
+        with the line profiles of ``_line_spectrum`` or ``band_shape``, as ``deposit_spectra``."""
+        from pycalima.pahchem import spectral_fit
+
+        nu = np.asarray(nu_cm, dtype=float)
+        shape = self._shape(env)
+        conv = self.band_convention if fwhm_cm is None and shift_cm is None and band_shape is None else None
+        key = ("deep_spectra", shape, hashlib.sha1(nu.tobytes()).hexdigest(), fwhm_cm, shift_cm, conv, band_shape)
+        rows = self._arrays.setdefault(key, {})
+        D = self.deep_weights(env)
+        dP = np.zeros((len(self.library), nu.size))
+        for s, z, deep, r in self._deep_states(shape):
+            w = D[s][z - self.zmin]
+            if not np.any(w > 0.0):
+                continue
+            if (s, z) not in rows:
+                mol = self.library[s]
+                rows[(s, z)] = np.array([spectral_fit.shaped_spectrum(f_, e_, nu, band_shape) if band_shape is not None
+                                         else self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm)
+                                         for (f_, _, _), (e_, _) in zip(deep, r)])
+            dP[s] += w @ rows[(s, z)]
+        return env.g0 * dP
 
     def _interp_share(self, parts, total, g0, shape):
         """parts[..., o, node] / total[..., node] at ``g0``, linear in ln G0 between ``g0_nodes`` (the first node's below
@@ -6858,6 +7050,7 @@ class Population:
         self._warn_nonemitting(env, W)
         F = env.g0 * np.einsum("szk,szkb->sb", W, self._hydrogenation_bands(self._shape(env)))
         F = F + self._deposit_bands(env, W.sum(axis=1))      # captures at their actual rate, the Auger excitation
+        F = F + self._deep_bands(env)                        # the states below the ladder (clean-up topic 8, F1)
         fz = {m.name: {z: float(f[s, z - self.zmin]) for z in m.charges} for s, m in enumerate(self.library)}
         return F, fz
 
@@ -6912,7 +7105,7 @@ class Population:
         S = self.hydrogenation_state_spectra(self._shape(env), nu_cm, **profile)
         W = self.emission_weights(env)
         self._warn_nonemitting(env, W)
-        return env.g0 * S.combine(W) + self.deposit_spectra(env, nu_cm, **profile)
+        return env.g0 * S.combine(W) + self.deposit_spectra(env, nu_cm, **profile) + self.deep_spectra(env, nu_cm, **profile)
 
     @_in_cell
     def state_band_fluxes(self, mol, z, env):

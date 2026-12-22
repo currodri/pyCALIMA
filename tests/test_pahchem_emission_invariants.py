@@ -129,6 +129,21 @@ def test_cell_energy_budget_closes(cell, params):
     assert np.all((B["nonemitting_share"] >= 0.0) & (B["nonemitting_share"] <= 1.0 + 1e-12))
 
 
+@pytest.mark.parametrize("cell", ["V14 diffuse", "C54 transition"])
+def test_deep_states_emit_what_the_ladder_leaves_when_asked(cell):
+    """F1 (opt-in ``deep_emission``): the states below the ladder emit their input less the floor, the cell closes, and
+    only the deposits landing below the ladder stay non-emitting; off (the default), they add nothing."""
+    env = CELLS[cell]
+    off, on = _pop().energy_budget(env), _pop(deep_emission=True).energy_budget(env)
+    assert np.all(off["ir_deep"] == 0.0) and np.all(off["rf_deep"] == 0.0)
+    assert np.all(np.abs(on["closure"]) <= 3e-4 * on["absorbed"])
+    assert np.all(on["nonemitting"] <= off["nonemitting"] + 1e-12 * off["absorbed"])
+    gained = off["nonemitting"] - on["nonemitting"]
+    assert on["ir_deep"] + on["rf_deep"] == pytest.approx(gained - (on["floor"] - off["floor"]), rel=1e-9, abs=1e-12)
+    assert np.all(on["floor"] - off["floor"] <= FLOOR_MAX * gained + 1e-12 * on["absorbed"])
+    assert np.any(on["ir_deep"] > 0.5 * on["absorbed"])          # coronene below its ladder in both cells
+
+
 def test_population_rf_is_zero_without_levels_and_booked_with_them():
     """B7: at the default ``rf_levels`` no state has levels and RF is 0 in the books."""
     B = _pop().energy_budget(CELLS["NGC7023 PDR"])

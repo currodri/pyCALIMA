@@ -271,11 +271,13 @@ def window_fluxes(grid, spectrum, windows_um):
 
 def molecule_table(pop, env, nu_cm, index=None):
     """``ModeTable`` of the molecules ``index`` (all if None) at ``env``: each column one molecule, the modes of
-    its charge and hydrogenation states weighted by ``Population.emission_weights`` and G0, and those of the deposits
-    the bases do not hold (``Population.deposit_modes``) (``molecule_spectra`` without the band shape)."""
+    its charge and hydrogenation states weighted by ``Population.emission_weights`` and G0, those of the deposits
+    the bases do not hold (``Population.deposit_modes``) and those of the states below the ladder (``Population.deep_modes``)
+    (``molecule_spectra`` without the band shape)."""
     fs = pop.cell_shape(env)             # the cell's shape as the population reads it (cosmic rays' UV, passages)
     W = pop.emission_weights(env)
     dep = pop.deposit_modes(env)
+    deep = pop.deep_modes(env)
     idx = range(len(pop.library)) if index is None else index
     cols = []
     for s in idx:
@@ -286,7 +288,7 @@ def molecule_table(pop, env, nu_cm, index=None):
                 w = W[s, z - pop.zmin, k]
                 if modes and w > 0.0:
                     col.extend((f_, env.g0 * w * np.asarray(e_, dtype=float)) for f_, e_ in modes)
-        cols.append(col + dep.get(s, []))
+        cols.append(col + dep.get(s, []) + deep.get(s, []))
     return ModeTable(cols, nu_cm)
 
 
