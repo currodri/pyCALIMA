@@ -47,14 +47,17 @@ E_PH = np.linspace(5.0, 13.6, 345)
 #: is measured on aromatic stretches only, and is assumed to hold for them as well.
 #: lab / DFT ratio of the CH stretch to CH oop intensity, -0.29 dex: the median of 35 neutrals in the matrix-isolation
 #: calibration (check_lab_band_strengths.py: PAHdb v4.00 6-31G* against PAHdb experimental v3.10), calibrated on
-#: neutrals and applied to every charge. Opt-in: the default ``stretch_scale`` is 1
+#: neutrals and applied to every charge. A matrix calibration, not for gas-phase emission (matrix and gas ratios
+#: disagree, Lemmens+23 Intro). Opt-in: the default ``stretch_scale`` is 1
 MATRIX_STRETCH_SCALE = 10.0 ** -0.29
 #: the former name of MATRIX_STRETCH_SCALE (until 2026-12)
 LAB_STRETCH_SCALE = MATRIX_STRETCH_SCALE
 #: the gas-phase counterpart, -0.17 dex (diagnostics/pahchem/check_gas_stretch_intensity.py): the median over
 #: naphthalene, anthracene, pyrene and coronene of log10 1/(1 + x), with x = +45 / +11 / +54 / +60 % the B3LYP/6-31G*
-#: C-H stretch intensities above the gas-phase experiment (Yang+17 section 2). It takes the oop intensities as right in
-#: absolute terms. Lemmens+23's oop/stretch factor 0.66 (-0.18 dex), from another method, agrees. The gas-phase 3 um band
+#: C-H stretch intensities above the gas-phase experiment (Yang+17 section 2). Yang+17 compare absolute stretch
+#: intensities, not stretch/oop: -0.17 dex holds only if the oop intensities are right in absolute terms, which no source
+#: tests. Lemmens+23's oop/stretch factor 0.66 (-0.18 dex) is for PAHdb v3.20 (B3LYP/4-31G), not v4.00 (6-31G*), so it
+#: agrees in direction, not as an independent v4.00 value; Mackie+22 find ~x2 (supports -0.29). The gas-phase 3 um band
 #: is redistributed by Fermi resonances (Maltseva+15/16), so a harmonic stretch scale is an average over the band.
 #: Calibrated on neutrals, applied to every charge; opt-in
 GAS_STRETCH_SCALE = 10.0 ** -0.17
@@ -105,7 +108,9 @@ class Params:
     # and reported) and the chain takes -n jumps. ``loss_ker``: the kinetic energy each loss carries off, "klots" (k_B T
     # of the product at E - E0, statistical: no PAH measurement besides Ling+95's MIKES KER of pyrene+, 0.24-0.35 eV for H
     # and 0.61 eV for H2, at microseconds and high excess energy), "zero" (the upper bound on further losses), or a
-    # number [eV] (a test hook: a huge one gives "cold")
+    # number [eV] (a test hook: a huge one gives "cold"). Ling+95 checked (p. 48: 0.35 / 0.24 / 0.61 eV, the second
+    # field-free region of a ZAB-2F, microseconds); Hansen+24: the KER is statistical at the product temperature, with
+    # the finite-heat-capacity correction E/2C
     loss_products: str = "cold"
     loss_ker: str | float = "klots"
     # the loss of an extra H of a super-hydrogenated state (both models; clean-up topic 5b, C1, C2):
@@ -484,7 +489,7 @@ class Environment:
 #: The levels are its bands at 0.5-3.1 eV, one per band at the peak, with the integrated f
 #: (photo.rf_levels_from_cross_section): C24H12+ (0.60 eV, 4.8e-4), (1.70, 0.068), (2.10, 0.008),
 #: (2.85, 0.068); C54H18+ (1.05, 0.076), (2.40, 1.08). Equilibrium-geometry values, which Subramani+25
-#: find underestimate measured RF: a lower bound. ``malloci2007`` also holds the dications of both
+#: find underestimate measured RF (Subramani+25 not checked): a lower bound. ``malloci2007`` also holds the dications of both
 #: (and spectra of 38 more cations); no spectrum exists for C96H24+, so RF is off there
 #: (docs/physics/pah-photophysics/open-questions.md).
 RF_SPECTRA = {"C24": {1: "coronene"}, "C54": {1: "circumcoronene"}}      # malloci2007-spectra names
@@ -818,7 +823,10 @@ PERTURBATIONS = {
     "rate form: Andrews Arrhenius-T_e": ({"rate_form": "arrhenius_te"}, None),
     "mode set: stripped per state": ({"modes": "stripped"}, None),
     "UV cross section x0.5 / x2": ({"sigma_scale": 0.5}, {"sigma_scale": 2.0}),
-    "IR x3 (ad hoc; anharmonic emission <~ x2, Stockett+25)": (None, {"ir_scale": 3.0}),
+    # ``ir_scale`` changes the cooling rates (their competition with the losses and RF, the multiphoton heating), not
+    # the energy a closed cascade radiates
+    "IR x3 (ad hoc rate sensitivity; harmonic IR cooling rates match storage-ring data within ~2, Stockett+23/25; "
+    "anharmonic enhancement positive but unquantified)": (None, {"ir_scale": 3.0}),
     "recurrent fluorescence off": ({"recurrent_fluorescence": False}, None),
     "ionisation yield: Le Page": ({"yield_model": "lepage"}, None),
     "cation ionisation yield: Jochims": ({"yield_cation": "jochims"}, None),
