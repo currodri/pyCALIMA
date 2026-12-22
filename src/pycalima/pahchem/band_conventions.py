@@ -26,11 +26,13 @@ The laws, per class of the scaled frequency (``CLASSES``):
     pahchem's dT_cl/dT = 0.70;
   - CH (2600-3300): 0.75 x the pahchem fit to Mai+25 by N_C (energy matching overshoots Joblin+95 Table 1, four
     molecules: naphthalene, pyrene, coronene, ovalene, whose peak and half-max slopes differ by up to 25 %, by
-    x1.2-1.4; Joblin+94's hot-minus-cold totals were said to favour x1.0 (not checked in Joblin+94), so the bracket is
+    x1.2-1.4; Joblin+94 was cited for x1.0, but it holds no temperature series: one gas temperature per molecule
+    (570-820 K) against the 300 K solid and the 4 K Ne matrix, Tables 1-6, checked in clean-up topic 8; the bracket is
     0.75-1.0; the 3.3 window does not see it).
 
   Energy matching reproduces the lab slopes (ovalene oop -0.018; ovalene solo -0.0095 against -0.0114, Candian & Sarre
-  15 Table 3 from Joblin+94/95 and Pech+02: 17 % low; coronene 6.2 -0.040 against -0.038). Energy matching is pahchem's
+  15 Table 3 from Joblin+94/95 and Pech+02: 17 % low; Joblin+94 Table 3 alone, gas 877 cm^-1 at 820 K against the
+  Ne matrix's 885, gives -0.0098, or -0.0085 against jet-cooled 884.0; coronene 6.2 -0.040 against -0.038). Energy matching is pahchem's
   own mapping, used to convert classical-MD slopes; the published practice for photo-excited molecules is the lab laws
   at the microcanonical T(E) (Joblin+95 Fig. 7, Pech+02). The plateau below ~200-300 K is Pech+02 p. 646 and
   Chakraborty+21 Sect. 5.

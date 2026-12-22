@@ -56,8 +56,10 @@ LAB_STRETCH_SCALE = MATRIX_STRETCH_SCALE
 #: naphthalene, anthracene, pyrene and coronene of log10 1/(1 + x), with x = +45 / +11 / +54 / +60 % the B3LYP/6-31G*
 #: C-H stretch intensities above the gas-phase experiment (Yang+17 section 2). Yang+17 compare absolute stretch
 #: intensities, not stretch/oop: -0.17 dex holds only if the oop intensities are right in absolute terms, which no source
-#: tests. Lemmens+23's oop/stretch factor 0.66 (-0.18 dex) is for PAHdb v3.20 (B3LYP/4-31G), not v4.00 (6-31G*), so it
-#: agrees in direction, not as an independent v4.00 value; Mackie+22 find ~x2 (supports -0.29). The gas-phase 3 um band
+#: tests. Lemmens+23's oop/stretch factor 0.66 (-0.18 dex, sect. 3.1) is measured on PAHdb v3.20 (B3LYP/4-31G); their
+#: ESI Table S2 gives the coronene family's 11.2/3.3 ratio within 4 % between 4-31G and 6-31G(d,p) (coronene 0.63 /
+#: 0.65, C54H18 0.53 / 0.52, C96H24 0.44 / 0.44), so it carries over to v4.00 (6-31G*, no p on H: assumed alike) and
+#: agrees with -0.17 dex; larger basis sets raise the ratio x1.4-1.5 (N07D). Mackie+22 find ~x2 (supports -0.29). The gas-phase 3 um band
 #: is redistributed by Fermi resonances (Maltseva+15/16), so a harmonic stretch scale is an average over the band.
 #: Calibrated on neutrals, applied to every charge; opt-in
 GAS_STRETCH_SCALE = 10.0 ** -0.17
@@ -488,8 +490,8 @@ class Environment:
 #: Recurrent fluorescence: parent -> {Z: Malloci+07 TD-DFT cross-section file of that cation}.
 #: The levels are its bands at 0.5-3.1 eV, one per band at the peak, with the integrated f
 #: (photo.rf_levels_from_cross_section): C24H12+ (0.60 eV, 4.8e-4), (1.70, 0.068), (2.10, 0.008),
-#: (2.85, 0.068); C54H18+ (1.05, 0.076), (2.40, 1.08). Equilibrium-geometry values, which Subramani+25
-#: find underestimate measured RF (Subramani+25 not checked): a lower bound. ``malloci2007`` also holds the dications of both
+#: (2.85, 0.068); C54H18+ (1.05, 0.076), (2.40, 1.08). Equilibrium-geometry values, which "severely underestimate"
+#: measured RF (Subramani+25 sect. 2; their trajectory-averaged D1 f of two C12H8 cations are x3 and x30 TD-DFT's): a lower bound. ``malloci2007`` also holds the dications of both
 #: (and spectra of 38 more cations); no spectrum exists for C96H24+, so RF is off there
 #: (docs/physics/pah-photophysics/open-questions.md).
 RF_SPECTRA = {"C24": {1: "coronene"}, "C54": {1: "circumcoronene"}}      # malloci2007-spectra names
