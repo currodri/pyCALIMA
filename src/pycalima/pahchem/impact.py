@@ -232,7 +232,10 @@ class Collisions:
 #: electrons below this energy [eV] get Kim's binary-encounter scaling
 BE_SCALING_MAX_EV = 1.0e4
 #: orbital kinetic energy over binding energy, U/B, in Kim's ionisation scaling T / (T + B + U): the median of the
-#: RHF valence orbitals of naphthalene-circumcoronene (diagnostics/pahchem/beb_hf_pah.py), and 1.43 for C 1s
+#: RHF valence orbitals of naphthalene-circumcoronene (diagnostics/pahchem/beb_hf_pah.py), and 1.43 for C 1s. Both are
+#: this code's numbers, not Kim & Rudd 1994's (their Table I has H, He, H2, Ne only; Ne 1s 1.45). The t + u + 1
+#: denominator is taken for every charge; Kim & Rudd (p. 3960, eqs. 58-59) tentatively suggest t + 1 for open-shell ions
+#: (about 1.2x more ionisation for PAH cations at t = 8)
 U_OVER_B_VALENCE, U_OVER_B_K_SHELL = 2.0, 1.43
 
 
@@ -541,7 +544,8 @@ def deposition(coll: Collisions, ip_ev: float, yield_, e_max: float = 200.0,
 
 
 #: BEB(HF) electron-impact ionisation cross sections computed for these (name, N_C, N_H)
-#: (``beb_hf_<name>_sigma.csv``, ``diagnostics/pahchem/beb_hf_pah.py``; Kim & Rudd 1994 on Hartree-Fock orbitals)
+#: (``beb_hf_<name>_sigma.csv``, ``diagnostics/pahchem/beb_hf_pah.py``; Kim & Rudd 1994 eq. 57 with Q = 1, allowed on
+#: their p. 3959, on Hartree-Fock orbitals)
 BEB_HF_MOLECULES = (("naphthalene_cc-pvdz", 10, 8), ("anthracene_cc-pvdz", 14, 10), ("pyrene_cc-pvdz", 16, 10),
                     ("tetracene_cc-pvdz", 18, 12), ("pentacene_cc-pvdz", 22, 14), ("coronene_cc-pvdz", 24, 12),
                     ("hexacene_cc-pvdz", 26, 16), ("circumcoronene_6-31g", 54, 18))
@@ -1042,8 +1046,10 @@ class MemberChain:
         return np.interp(E, self.e, self.carbon), np.interp(E, self.e, self.hydrogen)
 
 
-#: Chabot+20 Fig. 7 (C60, after Qian+13 and Martin+08): the internal energy [eV] at which multifragmentation and fission
-#: are equally probable, 105 eV at q = 3 and 60 eV at q = 5 (read from the figure, +-5 eV). Chabot+20 scale it to every
+#: Chabot+20 Fig. 7 (C60): the internal energy [eV] at which multifragmentation and fission are equally probable, 105 eV
+#: at q = 3 and 60 eV at q = 5 (read from the figure, +-5 eV). 105 eV is the midpoint of Qian+13's 3+ AD -> MF
+#: transition (72-135 eV, p. 4); Qian+13 have no 5+, so the q = 5 point is Chabot+20's value alone, and Martin+08 (p. 8)
+#: find the fragments of 4+ and 5+ at about the same internal energy, no charge dependence. Chabot+20 scale it to every
 #: size as Q/N_C and E*/N_C; along their CR internal energy (~20 eV per charge) it crosses at Q/N_C ~ 4/60, the
 #: threshold ``COULOMB_CHARGE_PER_C``, which is therefore a hot-ion boundary, not a cold limit. Confidence D.
 MULTIFRAGMENTATION_C60 = ((3, 105.0), (5, 60.0))
@@ -1051,9 +1057,10 @@ MULTIFRAGMENTATION_C60 = ((3, 105.0), (5, 60.0))
 COULOMB_CHARGE_PER_C = 4.0 / 60.0
 
 
-#: (a, b) of the fission barrier for proton emission, B = a - b q / sqrt(N_C) [eV]: Holm+11 (J. Chem. Phys. 134, 044301)
-#: Fig. 7, B3LYP/6-31G(d) for naphthalene, biphenylene, anthracene, pyrene and coronene at q = 3-10 (23 points read from
-#: the figure, +-0.1-0.2 eV; rms 0.28 eV about the fit, against 0.53 for q / N_C). q / sqrt(N_C) is the charge over the
+#: (a, b) of the fission barrier for proton emission, B = a - b q / sqrt(N_C) [eV]: our fit to Holm+11 (J. Chem. Phys.
+#: 134, 044301) Fig. 7's H+ barriers (the coefficients are not printed there), B3LYP/6-31G(d) for naphthalene,
+#: biphenylene, anthracene, pyrene and coronene at q = 3-10 (23 points read from the figure, +-0.1-0.2 eV; rms 0.28 eV
+#: about the fit, against 0.53 for q / N_C). q / sqrt(N_C) is the charge over the
 #: disc's radius: the Coulomb energy that lowers the barrier. Confidence C (DFT, 5 molecules, N_C <= 24). The shared
 #: disruption law's constant, aliased (clean-up topic 6, G1; one definition, ``disruption.HOLM11_BARRIER``).
 #:
@@ -1061,8 +1068,8 @@ COULOMB_CHARGE_PER_C = 4.0 / 60.0
 #: the fit, and the fit reaches B = 0 at q 10.7 for coronene where Holm+11 still have 0.85 eV. It is used up to N_C 400
 #: and q 40. The top charge (``coulomb_limit``, the disruption law) and this barrier have different anchors: B(top + 1)
 #: is 0.4-3.4 eV where the law says the step past the top explodes (thermodynamic tops: C24 3.4, C54 2.0, C96 0.4 eV)
-#: or emits at once (emission-limited tops: 0.40-0.54 eV). Holm+11's C2H2+ emission barrier (naphthalene only) may lie
-#: below the proton's
+#: or emits at once (emission-limited tops: 0.40-0.54 eV). Holm+11's C2H2+ emission barrier (naphthalene only, Fig. 6:
+#: 3.53, 2.48, -0.66 eV at q = 3-5) lies 0.45 / 2.4 eV below this law at q = 4 / 5
 FISSION_BARRIER = _disruption.HOLM11_BARRIER
 
 

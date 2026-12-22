@@ -2,25 +2,26 @@
 
 Cosmic rays and their secondary electrons excite H2. Its Lyman-Werner decays and H's Lyman alpha then emit
 R(lambda) = zeta(H2) x(H2) P(lambda) photons per H nucleus (Heays, Bosman & van Dishoeck 2017, A&A 602, A105, eq. 16),
-with x(H2) = n(H2) / n_H and zeta(H2) the *primary* H2 ionisation rate: P(lambda) counts the photons per primary
-ionisation, its secondary electrons' excitations included (their Fig. 32). zeta(H2) = 2 zeta_H, zeta_H being RTZ's
-primary rate per H (``Environment.zeta_cr``). RTZ scales the Heays+17 rates by 2 zeta_H (1 + phi_s(x_e)) / 1e-16, the
-total rate, which counts the photons of the secondaries twice: 1.67x too many in neutral gas (pahchem audit A1, the
-user's choice of 2026-11-05: primary here; RTZ to be fixed in RAMSES). Padovani+24 (App. A) state the opposite of
-Heays' caption: Gredel+89's excitation weights, on which P(lambda) rests, are per *total* ionisation (primaries and
-their secondaries). Per total, every CR-UV rate here is low by zeta_tot / zeta_prim, 1.75-1.94 in CRISpy at
-1e20-1e22 cm^-2. The primary convention holds until Gredel+89 decides it (open, not yet in UNRESOLVED; the user's
-D5b; clean-up topic 7, J2: FIELD_VERSION moves only if it changes). The photons are absorbed close to
-where they are made, mostly by dust, so a molecule sees the 4 pi photon flux F = R / sigma_abs, sigma_abs being the
-absorption cross section per H nucleus (their eqs. 17-18 with the dust alone).
+with x(H2) = n(H2) / n_H. P(lambda) is per *total* H2 ionisation, primaries and their secondaries: Gredel+89 (ApJ 347,
+289, p. 290, eqs. 4-5), on whose weights it rests, divide a 30 eV electron's excitations by R_I = 1.55 (the primary
+plus 0.55 secondary ionisations) and call zeta in their rate formula the total rate; Padovani+24 (App. A) agree.
+pahchem's zeta is the *primary* rate, zeta(H2) = 2 zeta_H with zeta_H RTZ's primary rate per H
+(``Environment.zeta_cr``), so every source returns photons per primary H2 ionisation: the per-total emission times
+ZETA_TOT_OVER_PRIM = 1.75, CRISpy's zeta_tot / zeta_prim (the user's choice of 2026-12-22, ahead of CRISpy's move into
+pyCALIMA). RAMSES-RTZ's scaling of the Heays+17 rates by the total 2 zeta_H (1 + phi_s(x_e)) / 1e-16 is the same
+convention (1 + phi_s = 1.67 in neutral gas). Until FIELD_VERSION 3 "heays17" was taken per primary, 1.75x too few
+photons (pahchem audit A1, the user's choice of 2026-11-05, reversed by the Gredel+89 check).
+
+The photons are absorbed close to where they are made, mostly by dust, so a molecule sees the 4 pi photon flux
+F = R / sigma_abs, sigma_abs being the absorption cross section per H nucleus (their eqs. 17-18 with the dust alone).
 
 The generation spectrum comes from a *source*: ``SOURCES`` maps a name to a function that returns (wavelength [nm],
-cumulative photons per H2 ionisation below it). Another model is one more entry, which ``field`` then takes by name:
-"crispy", CRISpy's escaping Lyman-Werner lines (opt-in; clean-up topic 7, J4).
+cumulative photons per primary H2 ionisation below it). Another model is one more entry, which ``field`` then takes by
+name: "crispy", CRISpy's escaping Lyman-Werner lines (opt-in; clean-up topic 7, J4).
 
 - "heays17" (the default, the user's choice of 2026-11-04): Heays+17's P(lambda), Gredel+89's spectrum for para-H2 and
-  1 km/s lines, 0.36 photons per ionisation in all. Digitised from their Fig. 32 (``diagnostics/pahchem/
-  digitise_heays17_fig32.py``), since RAMSES-RTZ's CR-induced photorates of metals are Heays+17's
+  1 km/s lines, 0.36 photons per total ionisation in all (0.63 per primary). Digitised from their Fig. 32
+  (``diagnostics/pahchem/digitise_heays17_fig32.py``), since RAMSES-RTZ's CR-induced photorates of metals are Heays+17's
   (rtz/cosmic_ray_ionization_module.f90, at zeta(H2) = 1e-16 and scaled linearly).
 
 The dust is the one Heays+17 used, as CRISpy does: Draine's (2003) Milky Way R_V = 3.1 grains (WD01 renormalised;
@@ -45,19 +46,26 @@ from pycalima import _paths
 from pycalima.pahchem import fields
 
 HC_EV_NM = 1239.841984
-#: the primary zeta(H2) [s^-1] at which Heays+17 give their rates (and RTZ takes them)
+#: the zeta(H2) [s^-1] at which Heays+17 give their rates (and RTZ takes them); here the primary rate
 ZETA_REF = 1.0e-16
+#: zeta_tot / zeta_prim, the total H2 ionisations (primaries and secondaries) per primary one: CRISpy's (Padovani+18 L
+#: cosmic rays, Spencer-Fano secondaries) through N(H2) = 1e21 cm^-2 (1.7484 there; 1.75-1.94 at 1e20-1e22, Gredel+89's
+#: own R_I 1.55, RTZ's 1 + phi_s 1.67 in neutral gas). ``heays17`` multiplies its per-total spectrum by it; ``crispy``'s
+#: table already carries it (``extract_crispy_cr_uv.py``), so it is not applied again there
+ZETA_TOT_OVER_PRIM = 1.75
 #: x(H2) = n(H2) / n_H of Heays+17's dark cloud (x(H) = 1e-4), the default
 X_H2_REF = 0.5
 #: bump when this module's construction of the field changes (``signature`` also hashes the data it reads); 2: J3's outer
 #: half-cells and ``fields.RadiationField.lines`` (+9.4 % of the photons on the population's E_PH; clean-up topic 7,
-#: review finding 2: the bump was missed then)
-FIELD_VERSION = 2
+#: review finding 2: the bump was missed then); 3: "heays17" per primary ionisation, times ZETA_TOT_OVER_PRIM (topic 7
+#: follow-up F1)
+FIELD_VERSION = 3
 
 
 @lru_cache(maxsize=None)
-def heays17():
-    """(wavelength [nm], cumulative photons per H2 ionisation) of Heays+17 Fig. 32, digitised (Lyman alpha a step)."""
+def heays17_per_total():
+    """(wavelength [nm], cumulative photons per total H2 ionisation) of Heays+17 Fig. 32, digitised (Lyman alpha a
+    step; 0.36 in all)."""
     path = _paths.get_external_data_path("pahchem", "heays17_cr_uv_cumulative.csv")
     with open(path) as f:
         rows = [line for line in f if not line.startswith("#")][1:]
@@ -66,12 +74,21 @@ def heays17():
 
 
 @lru_cache(maxsize=None)
+def heays17():
+    """(wavelength [nm], cumulative photons per primary H2 ionisation): ``heays17_per_total`` times ZETA_TOT_OVER_PRIM
+    (0.63 in all)."""
+    lam, cum = heays17_per_total()
+    return lam, cum * ZETA_TOT_OVER_PRIM
+
+
+@lru_cache(maxsize=None)
 def crispy():
     """(wavelength [nm], cumulative photons per primary H2 ionisation) escaping the H2 lines in CRISpy
     (``crispy_cr_uv_cumulative.csv``, ``diagnostics/pahchem/extract_crispy_cr_uv.py``; clean-up topic 7, J4): its
     Padovani+18 L cosmic rays through 1e21 cm^-2 and Spencer-Fano secondaries exciting cold para-H2, the lines to
-    v'' = 0, J'' <= 1 opaque, its per-total emission times zeta_tot / zeta_prim = 1.75. 1.22 photons per primary
-    ionisation above the Lyman limit, 3.4x Heays+17's 0.36 (no Lyman alpha); CRISpy's own Padovani+24 comparison puts
+    v'' = 0, J'' <= 1 opaque, its per-total emission times zeta_tot / zeta_prim = 1.7484 at that column (the table
+    carries it: ZETA_TOT_OVER_PRIM is not applied again here). 1.22 photons per primary ionisation above the Lyman
+    limit, 1.9x Heays+17's 0.63 (no Lyman alpha); CRISpy's own Padovani+24 comparison puts
     its dust-limited flux 7.4x their eq. 26 (their transfer also absorbs in the H2 line forest and by H, CO, N2).
     Opt-in."""
     path = _paths.get_external_data_path("pahchem", "crispy_cr_uv_cumulative.csv")

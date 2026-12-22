@@ -53,7 +53,8 @@ M_C = 12.011 * AMU                 # g: a carbon atom
 M_SILICATE_ATOM = 172.24 / 7.0 * AMU
 #: g cm^-3: pahchem's (WD01's) PAH radius convention, a = 10 A (N_C / 468)^1/3
 RHO_PAH = 2.24
-#: (a, b) [eV] of Holm et al. 2011's proton-emission barrier B = a - b q / N_C^1/2 (pahchem ``impact.FISSION_BARRIER``)
+#: (a, b) [eV] of the proton-emission barrier B = a - b q / N_C^1/2, our fit to Holm et al. 2011's Fig. 7 (pahchem
+#: ``impact.FISSION_BARRIER``)
 HOLM11_BARRIER = (6.30, 2.88)
 C_HOLM11 = HOLM11_BARRIER[0] / HOLM11_BARRIER[1]          # 2.1875: B = 0 at q = 2.19 N_C^1/2
 #: erg cm^-2: kappa of the Rayleigh-like form x^2 = 16 pi kappa a^3 / e^2 that gives C60 (a at RHO_PAH) x = 14.0

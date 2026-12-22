@@ -21,6 +21,9 @@ Result (2026-11-05, the primary scale 2 zeta_H / 1e-16 of pahchem audit A1):
 - PAHs, dark cloud: with almost no field (zeta_H 1e-19) all are anions; the induced field detaches C24H12's, <Z> -0.79,
   -0.27, -0.04 at zeta_H 1e-17, 1e-16, 1e-15 (-0.69, -0.18, -0.02 with RTZ's 1.67x before); C54H18 and C96H24 stay anions
   (-0.90 to -1.00). They absorb 1.6-2.1e-13 eV s^-1 per C at 1e-17 (x10 per decade).
+Since cr_uv.FIELD_VERSION 3 (2026-12-22) "heays17" is per primary ionisation, cr_uv.ZETA_TOT_OVER_PRIM = 1.75 times the
+per-total P(lambda) (Gredel+89 eqs. 4-5): sections 1 and 3 give 1.75x the photons above; section 2 compares Heays+17's
+per-total rates with the field at the primary zeta(H2) = 1e-16 / 1.75, so its ratios are unchanged.
 
     check_cr_uv.py [--leiden-zip PATH] [--workers 4]
 """
@@ -70,7 +73,8 @@ def main():
     a = ap.parse_args()
     warnings.simplefilter("ignore")
     lam, cum = cr_uv.heays17()
-    print(f"1. Heays+17 P(lambda), digitised: {cum[-1]:.4f} photons per H2 ionisation to {lam[-1]:.0f} nm")
+    print(f"1. Heays+17 P(lambda), digitised: {cr_uv.heays17_per_total()[1][-1]:.4f} photons per total H2 ionisation, "
+          f"{cum[-1]:.4f} per primary, to {lam[-1]:.0f} nm")
     for lo, hi in ((78, 91.2), (91.2, 110), (110, 121.5), (121.5, 121.6), (121.6, 150), (150, 200), (200, 300)):
         n = np.interp(hi, lam, cum) - np.interp(lo, lam, cum)
         print(f"   {lo:6.1f}-{hi:5.1f} nm: {n:.4f}")
@@ -83,10 +87,12 @@ def main():
     print(f"   field at zeta(H2) = 1e-16, x(H2) = 0.5: {band(1.0, 13.6):.3e} photons cm^-2 s^-1 at 1-13.6 eV, "
           f"{band(6.0, 13.6):.3e} at 6-13.6 eV; Habing-equivalent G0 {f.g0():.2e}")
     print(f"   photon conservation: int F sigma_abs dE {np.trapezoid(F * sig, E):.4e} = generated {gen:.4e} per H s^-1")
-    print(f"   scale (primary 2 zeta_H / 1e-16) at zeta_H 1e-16: {cr_uv.scale(1e-16):.3f}; RTZ's total rate would give "
-          f"x(1 + phi_s) = 1.67 more at x_e -> 0 (pahchem audit A1)")
+    print(f"   scale (primary 2 zeta_H / 1e-16) at zeta_H 1e-16: {cr_uv.scale(1e-16):.3f}; the photons per primary "
+          f"carry zeta_tot / zeta_prim = {cr_uv.ZETA_TOT_OVER_PRIM} (RTZ's total rate: 1 + phi_s = 1.67 at x_e -> 0)")
     if a.leiden_zip is not None:
-        print("\n2. Photoionisation rates at zeta(H2) = 1e-16 [s^-1]: this field (dust only) / Heays+17 (dust + gas) = ratio")
+        print("\n2. Photoionisation rates at the total zeta(H2) = 1e-16 [s^-1]: this field (dust only) / Heays+17 (dust + gas)"
+              " = ratio")
+        F = cr_uv.field(cr_uv.ZETA_REF / cr_uv.ZETA_TOT_OVER_PRIM, energy_ev=P.E_PH).photon_flux    # Heays' per-total rates
         with zipfile.ZipFile(a.leiden_zip) as zf:
             names = {n.split("cross_sections/")[-1]: n for n in zf.namelist() if "cross_sections/" in n}
             for el, (ref, member) in RTZ_RATES.items():

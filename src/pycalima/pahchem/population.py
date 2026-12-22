@@ -1262,7 +1262,11 @@ def passage_fc_carbon(mol, z, params, e):
 # -- "hybrid" (clean-up topic 7-R, phase 2; opt-in): the population's own loss chain, multifragmentation above it ----
 #: the multifragmentation switch, "H first" (UNRESOLVED U50, the user's decision of 2026-12-21 after LIT SIZE A5-A8):
 #: large PAHs lose their H first (Zhen+14, N_C >= 60; Berne & Tielens 12), then the bare skeleton breaks at C60's
-#: 1.3 eV per C (Chabot+20 Fig. 7, routing phase 1 T4: range 1.15-1.5). The switch is a condition on E' = E* - H(E*)
+#: 1.3 eV per C (routing phase 1 T4: range 1.15-1.5): C60+'s onset of small fragments, ~80 eV (Campbell+96, quoted by
+#: Martin+08 p. 8). Charged C60 starts lower: Martin+08 measure the C60^4+ onset at 40 eV of internal energy (0.67 eV
+#: per C) and find no 4+/5+ difference; Qian+13 (p. 4) give the onsets of the AD -> MF transition as 72 eV (3+) and 55
+#: eV (4+), ending at 135 and 109 eV. The switch here is charge-independent: a known limitation (for q >= 2 products
+#: 1.3 is an upper estimate of the onset). The switch is a condition on E' = E* - H(E*)
 #: (E0_H + PASSAGE_MF_H_KE_EV), the E* left once the chain's H are lost: it opens at E' = E1 = PASSAGE_MF_EV_PER_C N_C
 #: [eV] and is full at PASSAGE_MF_WINDOW E1, linear in ln E' between (C60's transition spreads over 80-240 eV, a factor
 #: 3). H-rich large molecules switch near 1.3 N_C + 5.4 N_H (C96H24 ~254 eV); small ones, whose chain loses C before
@@ -1272,7 +1276,8 @@ PASSAGE_MF_EV_PER_C = 1.3
 PASSAGE_MF_WINDOW = 3.0
 #: Chabot+20 eq. 12's mean energy per fragment [eV]: their C60 value (the vaporisation heat of bulk carbon). It fits
 #: C60's mean large-fragment size below 100 eV (10-20 % low) and is 2x low at 250 eV, where 10 eV fits (their Fig. 8);
-#: on PAHs smaller values fit (coronene's large fragments after He2+, Lawicki+11: 5-6 eV). 7.4 lies between the two
+#: on PAHs smaller values fit (5-6 eV: Chabot+20's fit of eq. 12 to Lawicki+11's He2+ coronene fragments, not a value
+#: stated in Lawicki+11). 7.4 lies between the two
 #: and holds where the routed products lie: the passages' E* spectra fall steeply, most products being below 100 eV
 PASSAGE_MF_BOND_EV = 7.4
 #: the kinetic energy each lost H carries away [eV]: with the H-loss barrier (``Params.h_even``), the E* per H lost that
@@ -1298,9 +1303,15 @@ def charge_separation_barrier(nc, q):
     UNRESOLVED U51, the user's decision of 2026-12-21 after LIT SIZE B2-B5: the first law was fitted to Huo+22's
     adiabatic dissociation energies for coronene (q 2-3: 7.0, 3.8 eV), a lower bound on the barrier (the transition
     state lies above the products). Alone it reached 0 far below the top charge for large N_C (C216 from q 13, top 29).
-    Holm's barrier law (computed transition states, anthracene's C2H2+ within 0.5-1 eV of it) vanishes near q =
-    2.2 sqrt(N_C), just above the top. Coronene: 7.0 / 4.54 / 3.95 eV at q 2 / 3 / 4. Confidence C for the form, D
-    beyond N_C 24 and q > 5. Still opt-in (``Params.passage_charge_separation``)."""
+    The barrier law 6.30 - 2.88 q / sqrt(N_C) is our fit to Holm+11 Fig. 7's H+ (proton-emission) barriers, not
+    printed there; it vanishes near q = 2.2 sqrt(N_C), just above the top. Coronene: 7.0 / 4.54 / 3.95 eV at q 2 / 3 /
+    4. Confidence C for the form, D beyond N_C 24 and q > 5. Still opt-in (``Params.passage_charge_separation``).
+
+    What the papers say about it (topic 7 papers check; recorded, not changed): Holm+11's only C2H2+ transition state
+    (naphthalene, Fig. 6) lies 0.45 / 2.4 eV below the law at q = 4 / 5; Holm+11 Table V gives coronene's C2H2+
+    dissociation energy as 7.6 eV at q = 2 (Huo's law: 7.0); Martin+12 (p. 4, Table I) find that anthracene^2+ loses
+    C2H2+ at ~4 eV more mean energy than neutral C2H2 (14.3 against 10.4 eV), and C2H2+ is only 15 % of its fission
+    products (C3H3+, C4H3+ larger), so the barrier here (5.0 eV at q = 2, N_C = 14) may be low."""
     a, b, n_ref = PASSAGE_CS_BARRIER
     return max(0.0, a - b * float(q) * np.sqrt(n_ref / float(nc)), float(impact.fission_barrier(nc, q)))
 
