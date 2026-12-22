@@ -602,7 +602,7 @@ class BaselineModel:
             if "neutral_pe" not in self._cm:             # the neutral's radiative P(E) under Draine G0 = 1
                 cm = energy_me.CascadeModel(self.species.freqs_cm, scaled_einstein_a(self.species, self.p),
                                             e_max_cm=16.0 * dos.CM_PER_EV, de_cm=10.0, grain_cm=1.0)
-                sigma = photo.sigma_uv(self.nc, 0, E_PH, self.p.uv_cross_section)
+                sigma = photo.sigma_uv(self.nc, 0, E_PH, photo.uv_model_key(self.p.uv_cross_section, self.p.nir_ions))
                 _, h = self._absorption(fields.draine1978(g0=1.0), sigma, 0, self.nh0)
                 self._cm["neutral_pe"] = (cm.energy_cm, cm.steady_state(E_PH, h, {}).probability)
             akey = ("attachment", grid_excess_cm(temperature_k))     # the grid holds the electrons' Maxwellian
@@ -694,7 +694,7 @@ class BaselineModel:
         field = env.field()
         out = {}
         for z in self.charges:
-            sigma = photo.sigma_uv(self.nc, z, E_PH, self.p.uv_cross_section) * self.p.sigma_scale
+            sigma = photo.sigma_uv(self.nc, z, E_PH, photo.uv_model_key(self.p.uv_cross_section, self.p.nir_ions)) * self.p.sigma_scale
             for nh in self.nh_values:
                 y, h = self._absorption(field, sigma, z, nh)
                 ch = self._channels(nh, z)
@@ -753,7 +753,7 @@ class BaselineModel:
                 pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
                 self._cm[key] = (cm, population._bare_rates(sp.freqs_cm, E, counts, pick, 0.0, channels))
             cm, k = self._cm[key]
-            sigma = photo.sigma_uv(self.nc, z, E_PH, self.p.uv_cross_section) * self.p.sigma_scale
+            sigma = photo.sigma_uv(self.nc, z, E_PH, photo.uv_model_key(self.p.uv_cross_section, self.p.nir_ions)) * self.p.sigma_scale
             _, h = self._absorption(field, sigma, z, 0)
             r = cm.steady_state(E_PH, h, k).rates
             out[z] = float(sum(n * r[name] for name, n, *_ in channels))
