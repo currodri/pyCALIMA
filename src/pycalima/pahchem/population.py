@@ -68,13 +68,14 @@ the molecules' abundances are fitted. In outline:
   missed the radical runaway near threshold (review B: 0.87 against 0.00 for
   C54H18 at the Atomic most-ionising corner).
 
-  A loss product starts cold by default. With ``Params.loss_products =
-  "sequential"`` (opt-in, clean-up topic 5a F1) it keeps E - E0 - KER and may
+  A loss product keeps E - E0 - KER by default (``Params.loss_products =
+  "sequential"``, clean-up topic 5a F1, the default since topic 8 E2) and may
   lose more H in the same event (``SeqCascade``): the tables hold events
   removing n = 1 ... 4 H (``Population._seq_ladders``, the deposits'
-  ``_deposit_jumps``) and the chain takes -n jumps (``_chain_jump_rates``).
-  C24H12 at G0 0.3 (Draine, n_e 0.1 sqrt(G0)): f(N_H0) 0.604 -> 0.573;
-  C54H18 at G0 2e3: 0.505 -> 0.491. ``Population.loss_power`` gives the
+  ``_deposit_jumps``) and both chains take -n jumps (``_chain_jump_rates``;
+  the joint chain per charge). "cold" restarts it cold. C24H12 at G0 0.3
+  (Draine, n_e 0.1 sqrt(G0)): f(N_H0) 0.604 (cold) -> 0.573; C54H18 at G0 2e3:
+  0.505 -> 0.491. ``Population.loss_power`` gives the
   energy the losses take and the part the products keep (topic 8).
 - **Joint hydrogenation** (``Params.hydrogen_chain = "joint"``, opt-in,
   2026-11-08; ``Population._joint_distributions``). One (Z, N_H) network per
@@ -4555,10 +4556,6 @@ class Population:
         if params.loss_products not in ("cold", "sequential"):
             raise ValueError(f"loss_products must be 'cold' or 'sequential', not {params.loss_products!r}")
         _seq_ker(params.loss_ker)
-        if params.loss_products == "sequential" and params.hydrogen_chain == "joint":
-            raise NotImplementedError("loss_products='sequential' takes the charge-averaged chain (clean-up topic 5a, F1): "
-                                      "the joint chain's loss events are single steps; its -n jumps and the default "
-                                      "flip wait for clean-up topic 8 (U27)")
         if params.anion_h_addition not in ("none", "as_neutral", "scaled"):
             raise ValueError(f"anion_h_addition must be 'none', 'as_neutral' or 'scaled', not {params.anion_h_addition!r}")
         if not (isinstance(params.superh_levels, int) and params.superh_levels >= 0):
@@ -7800,6 +7797,11 @@ class Population:
         down = self._capture_rates(T) * env.n_e
         tab_h, tab_h2, _, tab_hp = self._ladders(shape)
         lh, lh2, lhp = (self._interp_g0(t, g0, shape) for t in (tab_h, tab_h2, tab_hp))
+        seq = self._seq_on()
+        if seq:          # "sequential" (topic 8, E2): the loss events by outcome, as ``_chain_jumps`` takes them per charge
+            tab_s, tab_s2 = self._seq_ladders(shape)[:2]
+            rh = self._interp_share(tab_s, tab_h, g0, shape) * lh[..., None]
+            rh2 = self._interp_share(tab_s2, tab_h2, g0, shape) * lh2[..., None]
         if K:
             SH, SC = (self._interp_g0(t, g0, shape) for t in self._superh_stack(shape))
         k_add = self._addition_rates(env, anions=False)    # below N_H0 anions take associative detachment alone (B1)
@@ -7844,11 +7846,20 @@ class Population:
                 C[-1][a0] *= r_cap
             # H steps of each charge
             HL, H2L, HP, A = (np.zeros((nz, nn)) for _ in range(4))
+            SQ = {}                                    # (n, h) -> the sequential events removing n H, h as H2 (E2)
             for a in range(nz):
-                kH, kH2 = _chain_rates(nh0, mol.edges.get("solo", 0), lh[s, lo + a], lh2[s, lo + a])
-                HL[a, :nh0 + 1], H2L[a, :nh0 + 1] = kH, kH2
+                if seq:
+                    J = _chain_jump_rates(nh0, mol.edges.get("solo", 0), np.zeros(4), np.zeros(4), rh[s, lo + a],
+                                          rh2[s, lo + a])
+                    _seq_split(J, a, nn, SQ, rows=nz)
+                else:
+                    kH, kH2 = _chain_rates(nh0, mol.edges.get("solo", 0), lh[s, lo + a], lh2[s, lo + a])
+                    HL[a, :nh0 + 1], H2L[a, :nh0 + 1] = kH, kH2
                 HP[a, :nh0 + 1] = _deep_rates(nh0, lhp[s, lo + a])
                 A[a, :nh0] = k_add[s, lo + a]
+            if seq:
+                HL += SQ.pop((1, 0), 0.0)
+                H2L += SQ.pop((2, 1), 0.0)
             HL += per_h[s, sl][:, None] * np.arange(nn)[None, :]
             XH = {}                                    # n -> the photon-driven events that remove n >= 2 extra H
             if K:
@@ -7894,7 +7905,8 @@ class Population:
             for z_prod, which, idx, i_src, c, pe, _ in deposits:
                 a, b = i_src - lo, (z_prod - self.zmin) - lo
                 dz = b - a
-                multi = [k for k in pe if isinstance(k, tuple)]          # ("xH", n): n >= 2 extra H in one event
+                # ("xH", n): n >= 2 extra H in one event; ("seq", n, h): n H, h as H2, of a sequential loss (E2)
+                multi = [k for k in pe if isinstance(k, tuple)]
                 moved = c * (pe["H"] + pe["H2"] + pe["Hp"] + sum((pe[k] for k in multi), np.zeros(nn)))
                 if dz != 0:
                     if dz not in C:
@@ -7904,14 +7916,18 @@ class Population:
                         raise ValueError(f"{mol.name}: deposits of dZ {dz} exceed the charge step they ride on")
                     C[dz][a] = np.maximum(C[dz][a] - moved, 0.0)
                 for key, dnh, dzz, h2 in (("H", -1, 0, 0), ("H2", -2, 0, 1), ("Hp", -1, -1, 0),
-                                          *[(k, -k[1], 0, 0) for k in multi]):
+                                          *[(k, -k[1], 0, k[2] if k[0] == "seq" else 0) for k in multi]):
                     r = c * pe[key]
                     if r.any():
                         rate = dep.setdefault((dz, key), (np.zeros((nz, nn)), dz + dzz, dnh, h2))[0]
                         rate[a] += r
             for (dz, key), (rate, dz_, dnh, h2) in dep.items():
-                lost = JOINT_DEPOSIT_LOSS[key] if isinstance(key, str) else f"{key[1]} extra H"
+                lost = (JOINT_DEPOSIT_LOSS[key] if isinstance(key, str) else f"{key[1]} extra H" if key[0] == "xH"
+                        else f"{key[1]} H ({key[2]} as H2)")
                 add(f"deposit dZ {dz:+d}, {lost} lost", rate, dz_, dnh, h2)
+            for (n, h), rate in sorted(SQ.items()):
+                if rate.any():
+                    add(f"photo-loss of {n} H ({h} as H2)", rate, 0, -n, h2=h)
             add("H loss", HL, 0, -1)
             for n, rate in XH.items():
                 if rate.any():
@@ -8004,6 +8020,17 @@ class Population:
             pH, pH2 = _chain_rates(nh0, solo, P4[0], P4[1])
             pe = {"H": np.zeros(nn), "H2": np.zeros(nn), "Hp": np.zeros(nn), "C": np.zeros(nn)}
             pe["H"][:nh0 + 1], pe["H2"][:nh0 + 1], pe["Hp"][:nh0 + 1] = pH, pH2, _deep_rates(nh0, P4[2])
+            if p.loss_products == "sequential":      # E2: the events by outcome (``_response_seq``), mapped as the chain's
+                R = np.zeros((4, 2, SEQ_SLOTS))
+                r = self._response_seq(mol, z, which)[idx][:N_EMITTING]
+                R[:r.shape[0]] = r
+                SQ = {}
+                _seq_split(_chain_jump_rates(nh0, solo, np.zeros(4), np.zeros(4), R[:, 0], R[:, 1]), 0, nn, SQ, rows=1)
+                pe["H"][:nh0 + 1] = SQ.pop((1, 0), np.zeros((1, nn)))[0, :nh0 + 1]
+                pe["H2"][:nh0 + 1] = SQ.pop((2, 1), np.zeros((1, nn)))[0, :nh0 + 1]
+                for (n, h), v in SQ.items():
+                    if v.any():
+                        pe[("seq", n, h)] = v[0]
             if K:
                 sp = mol.species[z]
                 c2 = tuple(superh_c2h2_e0(nh0, K, z)) if p.superh_carbon_loss == "murga22" else None
@@ -8650,6 +8677,16 @@ def _chain_jump_rates(nh0, n_solo, lh, lh2, jh, jh2, per_mol=0.0, per_h=0.0):
         if h2_on:
             K[m, 1, 1] += lh2[ref]
     return K
+
+
+def _seq_split(J, a, nn, out, rows):
+    """Adds ``_chain_jump_rates``' J[m, n - 1, h] (m = N_H = 0 ... N_H0) to out[(n, h)][a, m], arrays (rows, nn) over
+    charge slot and N_H: the joint chain's sequential events by outcome (topic 8, E2)."""
+    for n in range(1, J.shape[1] + 1):
+        for h in range(J.shape[2]):
+            v = J[:, n - 1, h]
+            if v.any():
+                out.setdefault((n, h), np.zeros((rows, nn)))[a, :v.size] += v
 
 
 def _chain_jumps_numpy(K, k_add):
