@@ -171,16 +171,22 @@ def fig_positions(lib, outdir):
 
 
 # -- figure 3 ------------------------------------------------------------------------------------------------------
-TERMS = (("ir_bases", "IR bases"), ("ir_deposits", "IR deposits"), ("ir_deep", "IR deep (F1)"), ("rf_bases", "RF"),
-         ("pe", "photoelectrons"), ("bound", "loss sinks"), ("dropped", "dropped"), ("floor", "floor"),
-         ("nonemitting", "non-emitting"))
+#: every out-term of ``Population.energy_budget``, so each bar closes at 1 (topic 8 review); "ionisation_stored" and the
+#: joint chain's "joint_threshold_mismatch" are signed (stored ionisation is negative where charge transfer and mutual
+#: neutralisation release more than the photo-ups store) and drawn below 0 then (hatched)
+TERMS = (("ir_bases", "IR bases"), ("ir_deposits", "IR deposits"), ("ir_deep", "IR deep (F1)"), ("rf_bases", "RF bases"),
+         ("rf_deposits", "RF deposits"), ("rf_deep", "RF deep"), ("pe", "photoelectrons"), ("bound", "loss sinks"),
+         ("dropped", "dropped"), ("floor", "floor"), ("nonemitting", "non-emitting"),
+         ("ionisation_stored", "ionisation stored"), ("joint_threshold_mismatch", "joint threshold mismatch"))
+TERM_COL = COL[:6] + ["#5dade2", "#f5b7b1", "#a9cce3", "#1abc9c", "#7dcea0", "#ec7063", "#a04000"]
 
 
 def fig_budget(lib, cache, outdir):
     import matplotlib.pyplot as plt
 
-    variants = (("default", Params(), {}), ("sequential", Params(loss_products="sequential"), {}),
-                ("deep", Params(), {"deep_emission": True}), ("joint", Params(hydrogen_chain="joint"), {}))
+    variants = (("cold", Params(loss_products="cold"), {}), ("sequential", Params(loss_products="sequential"), {}),
+                ("deep", Params(loss_products="sequential"), {"deep_emission": True}),
+                ("joint", Params(hydrogen_chain="joint", loss_products="sequential"), {}))
     rows = []
     for vname, params, kw in variants:
         pop = population(lib, cache, params, **kw)
@@ -188,22 +194,30 @@ def fig_budget(lib, cache, outdir):
             B = pop.energy_budget(env)
             for s, m in enumerate(pop.library):
                 A = B["absorbed"][s] + B["capture_ke"][s] + B["heat_in"][s]
-                rows.append((vname, cell, m.name, {t: B.get(t, np.zeros(2))[s] / A for t, _ in TERMS}))
+                rows.append((vname, cell, m.name, {t: B[t][s] / A for t, _ in TERMS}))
     fig, axes = plt.subplots(2, 1, figsize=(10.0, 6.5), sharex=True)
     for ax, name in zip(axes, NAMES):
         sel = [r for r in rows if r[2] == name]
         x = np.arange(len(sel))
-        bottom = np.zeros(len(sel))
+        top, low = np.zeros(len(sel)), np.zeros(len(sel))
         for c, (t, lab) in enumerate(TERMS):
             v = np.array([r[3][t] for r in sel])
-            ax.bar(x, v, bottom=bottom, color=(COL + ["#5dade2", "#f5b7b1"])[c], label=lab, width=0.8)
-            bottom += v
+            pos = np.maximum(v, 0.0)
+            neg = np.minimum(v, 0.0)
+            ax.bar(x, pos, bottom=top, color=TERM_COL[c], label=lab, width=0.8)
+            if np.any(neg < 0.0):
+                ax.bar(x, neg, bottom=low, color=TERM_COL[c], width=0.8, hatch="//", edgecolor="w", lw=0.0)
+            top += pos
+            low += neg
+        ax.plot(x, top + low, "_", color="k", ms=9, mew=1.2, label="sum (closure: 1)")
+        ax.axhline(1.0, color="k", lw=0.5, ls=":")
+        ax.axhline(0.0, color="k", lw=0.5)
         ax.set_xticks(x, [f"{r[1]}\n{r[0]}" for r in sel], rotation=90, fontsize=6.5)
         ax.set_ylabel("share of the input")
         ax.text(0.01, 0.92, LABELS[name], transform=ax.transAxes)
         ticks(ax)
         ax.tick_params(axis="x", which="minor", bottom=False, top=False)
-    axes[0].legend(ncol=5, fontsize=7, frameon=False, loc="lower left", bbox_to_anchor=(0.0, 1.0))
+    axes[0].legend(ncol=7, fontsize=6.5, frameon=False, loc="lower left", bbox_to_anchor=(0.0, 1.0))
     fig.tight_layout()
     save(fig, outdir / "budget.png")
 
@@ -244,30 +258,51 @@ def fig_ratios(lib, cache, outdir):
 
 
 # -- figure 5 ------------------------------------------------------------------------------------------------------
+#: the knot of fit_pdrs4all_spectra's cells the G-PDR table reads (impl/gpdr/gpdr_table.py)
+GPDR_KNOT = 1.5
+
+
+def gpdr_best(gpdr):
+    """[(tag, template, rms, 11.2 peak, observed 11.2 peak)]: per G-PDR pickle (``fit_pdrs4all_spectra.run``) and VdP25
+    template, the best cell (least sse at GPDR_KNOT), as the G-PDR table selects it (topic 8 review L3)."""
+    rows = []
+    for f in sorted(Path(gpdr).glob("pahchem_spectral_fit_*.pkl")):
+        with open(f, "rb") as fh:
+            d = pickle.load(fh)
+        tag = f"{d.get('band_convention', 'legacy')} / stretch {d['args'].get('stretch_scale')}"
+        for t, v in d.items():
+            if not isinstance(v, dict) or "cells" not in v:
+                continue
+            best = min(v["cells"], key=lambda c: c[GPDR_KNOT]["sse"])
+            rows.append((tag, t, best[GPDR_KNOT]["rms"], best[GPDR_KNOT]["peak_um"], d["observed_peak_um"][t]))
+    return rows
+
+
 def fig_pdrs4all(gpdr, outdir):
     import matplotlib.pyplot as plt
 
-    rows = []
-    for f in sorted(Path(gpdr).glob("*.pkl")):
-        with open(f, "rb") as fh:
-            d = pickle.load(fh)
-        rows.append((f.stem, d))
+    rows = gpdr_best(gpdr)
     if not rows:
         print("no G-PDR pickles in", gpdr)
         return
+    templates = sorted({r[1] for r in rows})
+    tags = list(dict.fromkeys(r[0] for r in rows))
     fig, axes = plt.subplots(1, 2, figsize=(10.0, 3.6))
-    for i, (name, d) in enumerate(rows):
-        lab = name.replace("_", r"\_")
-        axes[0].bar(i, d["rms"], color=COL[i % len(COL)])
-        axes[1].plot(i, d["peak_um"], "o", color=COL[i % len(COL)])
+    w = 0.8 / len(templates)
+    for c, t in enumerate(templates):
+        sel = {r[0]: r for r in rows if r[1] == t}
+        x = np.array([i for i, g in enumerate(tags) if g in sel]) + (c - 0.5 * (len(templates) - 1)) * w
+        axes[0].bar(x, [sel[g][2] for g in tags if g in sel], width=w, color=COL[c % len(COL)],
+                    label=t.replace("_", r"\_"))
+        axes[1].plot(x, [sel[g][3] for g in tags if g in sel], "o", ms=3, color=COL[c % len(COL)])
+        axes[1].axhline(next(iter(sel.values()))[4], color=COL[c % len(COL)], lw=0.7, ls=":")
     axes[1].axhline(11.207, color="k", lw=0.7)
-    if "observed_peak_um" in rows[0][1]:
-        axes[1].axhline(rows[0][1]["observed_peak_um"], color="k", lw=0.7, ls=":")
     for ax in axes:
-        ax.set_xticks(range(len(rows)), [r[0].replace("_", r"\_") for r in rows], rotation=90, fontsize=6)
+        ax.set_xticks(range(len(tags)), [g.replace("_", r"\_") for g in tags], rotation=90, fontsize=6)
         ticks(ax)
+    axes[0].legend(fontsize=6, frameon=False)
     axes[0].set_ylabel("rms residual (best cell)")
-    axes[1].set_ylabel(r"11.2 peak [$\mu$m]")
+    axes[1].set_ylabel(r"11.2 peak [$\mu$m] (dotted: observed)")
     fig.tight_layout()
     save(fig, outdir / "pdrs4all.png")
 
