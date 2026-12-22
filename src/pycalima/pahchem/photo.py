@@ -451,20 +451,31 @@ def sigma_malloci_molecule(name, charge, energy_ev, nc=None) -> np.ndarray:
     return scale * np.interp(np.asarray(energy_ev, dtype=float), e, s, left=0.0, right=0.0)
 
 
-#: ``Params.nir_ions``: the ions' absorption below 1.8 eV (clean-up topic 8, J1; the user's D6). "octopus": the UV model's
-#: own (the default); "dl07": DL07's Mattioda-based near-IR law below NIR_DL07_EV (``sigma_nir_dl07``); "cut_1p1": none
-#: below NIR_CUT_EV, where no ion of N_C <= 24 is measured (Mattioda+05's Ar-matrix range starts at 0.7-2.5 um, its
-#: tables at 1.12 eV). Neutrals keep the model's under every choice
+#: ``Params.nir_ions``: the ions' absorption below 1.8 eV (clean-up topic 8, J1; the user's D6, final 2026-12-22). "octopus":
+#: the UV model's own (the default); "dl07": DL07's Mattioda-based near-IR law below NIR_DL07_EV (``sigma_nir_dl07``);
+#: "cut_1p1": none below NIR_CUT_EV, where no ion of N_C <= 24 is measured (Mattioda+05's Ar-matrix range starts at
+#: 0.7-2.5 um, its tables at 1.12 eV). Neutrals keep the model's under every choice. The two opt-ins are brackets.
+#: What the lab says over 1.12-1.80 eV (topic 8 literature check, f per ion): coronene+ f ~ 1e-2 (range 6e-3 to 3e-2; Ne
+#: and Ar matrices agree at 5-6e-3, Ehrenfreund+92 Table 3 and Mattioda+05, and a gas-phase check, Brechignac & Pino 99,
+#: within 1.5x), so "octopus" (6.1e-2) is 2-10x high there; pyrene+ ~8e-3 (4e-3 to 1.5e-2), "octopus" 1.4e-2 at the top;
+#: C40-C50 ions 0.03-0.26 (Mattioda+05, lower limits: their ion counts are upper limits), between "octopus" (C42+ 0.23)
+#: and "dl07" (0.015, 2-4x low). Neither law fits every size
 NIR_IONS = ("octopus", "dl07", "cut_1p1")
 NIR_DL07_EV, NIR_CUT_EV = 1.8, 1.12
-#: DL07 Table 1, the ions' near-IR Drude terms: (lambda_j [um], gamma_j, sigma_int,j [cm per C]); the negative j = 5 term
-#: at 1.905 um is dropped, as DL07 allow ("negligible" except for T_eff <~ 1500 K stars or T >~ 1500 K PAHs)
-NIR_DL07_DRUDE = ((1.050, 0.055, 2.0e4 * 1e-20), (1.260, 0.11, 0.078 * 1e-20))
+#: DL07 Table 1 (p. 6), the Drude terms of their eq. 1 (p. 7, summed over j = 1-25 at every wavelength) that reach below
+#: 1.8 eV for ions: (lambda_j [um], gamma_j, sigma_int,j [cm per C]): the sigma-sigma* and pi-pi* bands' wings (j = 1, 2;
+#: topic 8 review L7: ~2e-20 cm^2 per C at 1 um, as large as the eq. 2 continuum) and the cations' near-IR bands (j = 3,
+#: 4). The negative j = 5 term at 1.905 um is dropped, as DL07 allow (p. 7: "negligible" except for T_eff <~ 1500 K stars
+#: or T >~ 1500 K PAHs)
+NIR_DL07_DRUDE = ((0.0722, 0.195, 7.97e7 * 1e-20), (0.2175, 0.217, 1.23e7 * 1e-20),
+                  (1.050, 0.055, 2.0e4 * 1e-20), (1.260, 0.11, 0.078 * 1e-20))
 
 
 def sigma_nir_dl07(nc, energy_ev) -> np.ndarray:
     """DL07's near-IR absorption of PAH ions [cm^2]: N_C x (their eq. 2 continuum, 3.5e-19 x 10^(-1.45/x) exp(-0.1 x^2),
-    x = 1/(lambda/um), plus the Drude terms of NIR_DL07_DRUDE in their eq. 1), from Mattioda+05a."""
+    x = 1/(lambda/um), plus the Drude terms of NIR_DL07_DRUDE in their eq. 1), from Mattioda+05a. Not included: the
+    Li & Draine 01 visible continuum with its ion cutoff (LD01 eqs. 5-11), which DL07 keep under these terms; here the UV
+    model's own bands stand for it above NIR_DL07_EV only."""
     lam = 1.239841984 / np.maximum(np.asarray(energy_ev, dtype=float), 1e-6)          # um
     x = 1.0 / lam
     out = 3.5e-19 * 10.0 ** (-1.45 / x) * np.exp(-0.1 * x**2)
