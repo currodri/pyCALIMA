@@ -80,17 +80,19 @@ def test_malloci_molecule_takes_the_nearest_computed_charge_and_scales():
 #: (16641d0dfa47b7698b62, 0f735ac83499f5e26a5b, 63b6ea86a81902cf9d18, d00d1ba0b6fbef9603f8: topic 2's other changes
 #: kept every key); E2's photon grid from 0.5 eV (BASIS_VERSION 14, E_PH) changes all of them, these are its. Clean-up
 #: topic 6, E2: the pericondensed C2H2 channel (``Params.c2h2_peri``, on by default) enters this quartet-free molecule's
-#: Z = +1 inputs, so its Z = +1 keys move; with ``c2h2_peri=None`` they are E2's of topic 2 (BASE_KEYS_NO_PERI)
-BASE_KEYS = {("default", 0): "ba32caf20931023c3231", ("default", 1): "3913ce09c175303dcfc8",
-             ("li_draine", 0): "497bc072399256035f90", ("li_draine", 1): "480601d9bf154de100aa"}
-BASE_KEYS_NO_PERI = {("default", 1): "3327a3722511029c3073", ("li_draine", 1): "6f581200ad941d8a08b6"}
+#: Z = +1 inputs, so its Z = +1 keys move; with ``c2h2_peri=None`` they are E2's of topic 2 (BASE_KEYS_NO_PERI).
+#: Clean-up topic 8 moves all of them again, not by J1 (``uv_model_key`` of the default "octopus" near-IR is the old key):
+#: B1 (E_DEP's node below E_PH_MIN_EV, BASIS_VERSION 15), E1 (16) and review M1 (17, ``StateBasis.sink_total``)
+BASE_KEYS = {("default", 0): "e1991881d3dfcf6c92d9", ("default", 1): "da9c453b48af54151215",
+             ("li_draine", 0): "b44464eae4b028a1848b", ("li_draine", 1): "764b6f058ca60419cd66"}
+BASE_KEYS_NO_PERI = {("default", 1): "08cc658b96dbb779cc06", ("li_draine", 1): "0af75d4d2d230bdf99e6"}
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_li_draine_bases_keep_their_cache_keys():
     """The inputs always carry the cross section (clean-up topic 2), but the keys leave Li & Draine's out
     (``population._key_inputs``): a Li & Draine input keys as the same input without it, as before 2026-10-26. The keys
-    are pinned (BASE_KEYS): topic 2 changed none until E2, which changed all."""
+    are pinned (BASE_KEYS): topic 2 changed none until E2, which changed all; topic 8 changed all (B1, E1, review M1)."""
     sp = {z: _species(z) for z in (0, 1)}
     mol = population.Molecule("x", 24, 12, {"solo": 0, "duo": 12, "trio": 0, "quartet": 0}, sp, {0: 0, 1: 0}, 7.2,
                               ionisation_ev={0: 7.2, 1: 11.0})

@@ -263,10 +263,24 @@ def shaped_spectrum(freqs_cm, strength, nu_cm, shape=BandShape()):
 
 
 def window_fluxes(grid, spectrum, windows_um):
-    """{band: integral of ``spectrum`` over the window} on the grid (masked bins excluded: for a model, take an
-    unmasked grid, ``Grid.build(masked_um=())``)."""
-    lam = grid.lam_um
-    return {b: float(spectrum[(lam >= lo) & (lam <= hi)].sum() * grid.step_cm) for b, (lo, hi) in windows_um.items()}
+    """{band: integral of ``spectrum`` over the window} on the grid: the trapezoid over each run of contiguous bins, the
+    window's edge cells taken in part (linear between the bins, as ``family_emission.band_fluxes``; topic 8 review L4:
+    an inclusive rectangle before, +-1 % at the edges). Masked bins and the gaps between segments are excluded: for a
+    model, take an unmasked grid, ``Grid.build(masked_um=())``."""
+    order = np.argsort(grid.nu)
+    g, y = grid.nu[order], np.asarray(spectrum, dtype=float)[order]
+    breaks = np.nonzero(np.diff(g) > 1.5 * grid.step_cm)[0] + 1
+    runs = np.split(np.arange(g.size), breaks)
+    out = {}
+    for b, (lo, hi) in windows_um.items():
+        tot = 0.0
+        for r in runs:
+            a, c = max(1e4 / hi, g[r[0]]), min(1e4 / lo, g[r[-1]])
+            if c > a:
+                x = np.concatenate([[a], g[r][(g[r] > a) & (g[r] < c)], [c]])
+                tot += float(np.trapezoid(np.interp(x, g[r], y[r]), x))
+        out[b] = tot
+    return out
 
 
 def molecule_table(pop, env, nu_cm, index=None):

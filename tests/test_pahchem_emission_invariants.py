@@ -47,12 +47,52 @@ def _pop(params=Params(), **kw):
 SEQUENTIAL = Params(loss_products="sequential")
 
 
+def _basis_floor_counted(pop, mol, z, shape, k):
+    """The floor of member k of the basis of state z, counted directly (review M4): the molecules its emission cascade
+    (sink-free under "cold", ``_sink_emission`` under "sequential") leaves in bins that can neither emit nor be lost,
+    times their energy, from the basis's own start at G0 = 1."""
+    inp = P._basis_inputs(mol, z, shape, pop.de_cm, pop.e_max_cm, pop.p)
+    *_, cm, start, _ = P._cascade_start(inp["freqs"], inp["einstein_a"], inp["nc"], z, inp["yield_"], shape, pop.de_cm,
+                                        pop.e_max_cm, inp["sigma_scale"], inp["recomb_ev"], inp["threshold_ev"],
+                                        inp["ionising_heat"], inp.get("electron_ev"), inp["uv_cross_section"],
+                                        inp.get("detach_ea"), inp.get("rf_levels", ()))
+    levels, top = inp.get("rf_levels", ()), (cm.n - 1) * cm.de_cm
+    if "sinks" in inp:
+        return float(P._sink_emission(inp["ladder"], inp["extras"], pop.de_cm, top, start, k, inp["h_even"], inp["h_odd"],
+                                      inp["h2"], inp.get("parent_odd", False), levels, tuple(inp["sinks"][1:]))["stuck"][0])
+    f_, a_ = inp["ladder"][k][:2]
+    cm_k = cm if k == 0 else energy_me.CascadeModel(f_, a_, top, pop.de_cm, electronic=levels)
+    _, _, S = energy_me.cascade_with_sinks(cm_k, start, np.zeros((1, cm_k.n)), stuck=True)
+    return float(S[0] @ cm_k.energy_cm)
+
+
+def deposit_floor_counted(inp, m, seq=None):
+    """[row]: the floor of member m of ``deposit_response(*inp, seq=seq)``, counted directly (review M4): its cascades'
+    molecules left in bins that can neither emit nor be lost, times their energy (``_sink_emission``'s "stuck")."""
+    ladder, de_cm, h_even, h_odd, h2, extras, energies = inp[:7]
+    weights = inp[7] if len(inp) > 7 else None
+    parent_odd = bool(inp[8]) if len(inp) > 8 else False
+    levels = inp[9] if len(inp) > 9 else ()
+    energies = np.asarray(energies, dtype=float)
+    top_cm = (energies.max() + 0.5) * dos.CM_PER_EV
+    cm = energy_me.CascadeModel(np.asarray(ladder[m][0], dtype=float), ladder[m][1], top_cm, de_cm, electronic=levels)
+    x = energies * dos.CM_PER_EV / cm.de_cm
+    i0 = np.floor(x).astype(int)
+    starts = np.zeros((energies.size, cm.n))
+    starts[np.arange(energies.size), i0] = 1.0 - (x - i0)
+    starts[np.arange(energies.size), i0 + 1] += x - i0
+    if weights is not None:
+        starts = np.asarray(weights, dtype=float) @ starts
+    return P._sink_emission(ladder, extras, de_cm, top_cm, starts, m, h_even, h_odd, h2, parent_odd, levels, seq)["stuck"]
+
+
 @pytest.mark.parametrize("params", [Params(loss_products="cold"), SEQUENTIAL], ids=["cold", "sequential"])
 @pytest.mark.parametrize("cell", ["V14 diffuse", "NGC7023 PDR"])
 def test_bases_radiate_their_input_less_the_floor(cell, params):
-    """Per state and member at G0 = 1: IR + RF + sinks + floor = photon + recombination heating, the floor >= 0 and at
-    most FLOOR_MAX of the input (``Population._basis_book``); under "sequential" (E1) the sinks and the products' IR
-    are in the books, under "cold" the bases are sink-free."""
+    """Per state and member at G0 = 1: IR + RF + sinks + floor = photon + recombination heating, the floor >= 0, at
+    most FLOOR_MAX of the input and the floor counted directly from the cascade's terminal bins (review M4: the book's
+    floor is the residual, so only this makes the closure an energy check; ``Population._basis_book``); under
+    "sequential" (E1) the sinks and the products' IR are in the books, under "cold" the bases are sink-free."""
     pop = _pop(params)
     shape = pop._shape(CELLS[cell])
     for mol in pop.library:
@@ -62,8 +102,9 @@ def test_bases_radiate_their_input_less_the_floor(cell, params):
                 book = pop._basis_book(b, k)
                 if book["input"] <= 0.0 or (k > 0 and k - 1 >= len(b.ladder_emitted)):
                     continue
-                parts = book["ir"] + book["rf"] + book["bound"] + book["dropped"] + book["floor"]
-                assert parts == pytest.approx(book["input"], rel=1e-12)
+                counted = _basis_floor_counted(pop, mol, z, shape, k)
+                parts = book["ir"] + book["rf"] + book["bound"] + book["dropped"] + counted
+                assert parts == pytest.approx(book["input"], rel=1e-9), (mol.name, z, k)
                 assert -1e-12 * book["input"] <= book["floor"] <= FLOOR_MAX * book["input"]
                 if params.loss_products == "cold":
                     assert book["bound"] == book["dropped"] == 0.0
@@ -72,18 +113,20 @@ def test_bases_radiate_their_input_less_the_floor(cell, params):
 @pytest.mark.parametrize("seq", [None, (0, "klots")])
 @pytest.mark.parametrize("z", [0, 1])
 def test_deposits_close_with_their_sinks(z, seq):
-    """G-E1 per deposit: IR (the products' included) + RF + bound + dropped + floor = the deposit to 1e-12, the floor
-    within [0, FLOOR_MAX]; the losses' energy (``sink``) at most the deposit; with sequential products the products
-    re-emit part of what "cold" drops."""
+    """G-E1 per deposit: IR (the products' included) + RF + bound + dropped + floor = the deposit, the floor counted
+    directly from the cascades' terminal bins (review M4), and within [0, FLOOR_MAX]; the losses' energy (``sink``) at
+    most the deposit; with sequential products the products re-emit part of what "cold" drops."""
     for mol in _lib():
-        inp = P._response_inputs(mol, z, 100.0, 21.5 * dos.CM_PER_EV, Params(), "rec")
-        r = P.deposit_response(*inp, seq=(mol.edges.get("solo", 0), "klots") if seq else None)
+        inp = P._response_inputs(mol, z, 100.0, 21.5 * dos.CM_PER_EV, Params(loss_products="cold"), "rec")
+        sq = (mol.edges.get("solo", 0), "klots") if seq else None
+        r = P.deposit_response(*inp, seq=sq)
         E = np.asarray(inp[6]) * dos.CM_PER_EV
+        counted = [deposit_floor_counted(inp, m, sq) for m in range(len(inp[0]))]
         for i in range(len(r)):
             for m in range(len(inp[0])):
                 b = r.budget[i][m]
                 ir = float(np.sum(r[i][m][0])) + sum(float(np.sum(v)) for v in b["products"].values())
-                assert ir + b["rf"] + b["bound"] + b["dropped"] + b["floor"] == pytest.approx(E[i], rel=1e-12)
+                assert ir + b["rf"] + b["bound"] + b["dropped"] + counted[m][i] == pytest.approx(E[i], rel=1e-9)
                 assert -1e-12 * E[i] <= b["floor"] <= FLOOR_MAX * E[i]
                 assert 0.0 <= b["sink"] <= E[i] * (1 + 1e-12)
                 if seq is None:
@@ -93,7 +136,8 @@ def test_deposits_close_with_their_sinks(z, seq):
 
 def test_sink_free_cascade_is_the_sink_kernel_with_zero_sinks():
     """``energy_me.cascade_with_sinks`` with zero sinks gives ``emission.emission_by_energy``'s photons (RF rows
-    included), and NumPy and numba agree with sinks."""
+    included), NumPy and numba agree with sinks, and photons + sinks + the molecules left (``stuck``) hold the start's
+    energy."""
     mol = _lib()[0]
     sp = mol.species[1]
     cm = energy_me.CascadeModel(sp.freqs_cm, P._einstein_a(sp, Params()), 9.0 * dos.CM_PER_EV, 100.0,
@@ -105,16 +149,18 @@ def test_sink_free_cascade_is_the_sink_kernel_with_zero_sinks():
     np.testing.assert_allclose(X[0], ref, rtol=1e-12, atol=1e-15 * ref.max())
     assert not R.any()
     K = np.vstack([np.where(cm.energy_cm > 5e4, 1e3, 0.0), np.where(cm.energy_cm > 6e4, 1e2, 0.0)])
-    Xn, Rn = energy_me.cascade_with_sinks(cm, start, K, rows=cm.freqs_cm.size)
+    Xn, Rn, Sn = energy_me.cascade_with_sinks(cm, start, K, rows=cm.freqs_cm.size, stuck=True)
     if energy_me.HAVE_NUMBA:
         try:
             energy_me.HAVE_NUMBA = False
-            Xp, Rp = energy_me.cascade_with_sinks(cm, start, K, rows=cm.freqs_cm.size)
+            Xp, Rp, Sp = energy_me.cascade_with_sinks(cm, start, K, rows=cm.freqs_cm.size, stuck=True)
         finally:
             energy_me.HAVE_NUMBA = True
         np.testing.assert_allclose(Xn, Xp, rtol=1e-12, atol=1e-15)
         np.testing.assert_allclose(Rn, Rp, rtol=1e-12, atol=1e-15)
-    assert (Xn[0] @ cm.freqs_cm + Rn[0].sum(axis=0) @ cm.energy_cm) == pytest.approx(cm.energy_cm[-3], rel=1e-12)
+        np.testing.assert_allclose(Sn, Sp, rtol=1e-12, atol=1e-15)
+    assert (Xn[0] @ cm.freqs_cm + Rn[0].sum(axis=0) @ cm.energy_cm
+            + Sn[0] @ cm.energy_cm) == pytest.approx(cm.energy_cm[-3], rel=1e-12)
 
 
 @pytest.mark.parametrize("params", [Params(loss_products="cold"), SEQUENTIAL], ids=["cold", "sequential"])
@@ -331,7 +377,7 @@ def test_shares_key_follows_classes_edges_and_temperature_defaults(tmp_path, mon
 # -- the fit layer ------------------------------------------------------------------------------------------------------
 def test_unmasked_grid_and_window_fluxes():
     """C2: ``Grid.build(masked_um=())`` is 1-D; C1 (G-mask): the masked grid loses window flux, the unmasked one equals
-    the analytic band to the grid step."""
+    the analytic band to 1e-3 (the trapezoid with fractional edges, review L4; 1e-2 with the inclusive rectangle)."""
     g = spectral_fit.Grid.build(masked_um=())
     gm = spectral_fit.Grid.build()
     assert g.nu.ndim == 1 and g.nu.size > gm.nu.size
@@ -340,7 +386,7 @@ def test_unmasked_grid_and_window_fluxes():
     full = spectral_fit.window_fluxes(g, emission.spectrum(f, e, g.nu, 15.0, 0.0), win)["12.7"]
     masked = spectral_fit.window_fluxes(gm, emission.spectrum(f, e, gm.nu, 15.0, 0.0), win)["12.7"]
     exact = float(bc.window_matrix(f, win, (), 0.0, 15.0, 1.0)[0, 0])
-    assert full == pytest.approx(exact, rel=1e-2)          # whole 2.5 cm^-1 bins at the window edges
+    assert full == pytest.approx(exact, rel=1e-3)
     assert masked < 0.95 * full
 
 
@@ -397,15 +443,25 @@ def test_nir_ions_change_the_ions_below_their_edge_only(nir):
 
 @pytest.mark.parametrize("cell", list(CELLS))
 def test_joint_cells_book_the_joint_deposits(cell):
-    """K1 (D8): with the joint chain, band_fluxes and energy_budget take the joint deposits (``joint_deposit_powers``'
-    flows): their band power over all wavelengths is their IR (legacy windows keep >= 0.995 of a line), and the cell
-    closes to 1e-3 of the absorbed power (G-E2 joint)."""
+    """K1 (D8) and review M2/M3: with the joint chain, band_fluxes and energy_budget take the joint deposits (every term
+    from ``joint_deposit_powers``' flows): their band power over all wavelengths is their IR (legacy windows keep
+    >= 0.995 of a line); the cell closes to 1e-3 of the absorbed power (G-E2 joint), the intact thresholds' shortfall
+    booked as "joint_threshold_mismatch", which vanishes with unshifted thresholds; and there (review L6, independent of
+    the tensor's contraction) the joint deposit tensor on the product of the joint marginals is ``deposit_powers``."""
     pop = _pop(Params(hydrogen_chain="joint"))
     env = CELLS[cell]
     B = pop.energy_budget(env)
     assert np.all(np.abs(B["closure"]) <= 1e-3 * B["absorbed"])
+    flat = _pop(Params(hydrogen_chain="joint", threshold_shifts="none"))
+    Bf = flat.energy_budget(env)
+    assert np.all(np.abs(Bf["closure"]) <= 1e-3 * Bf["absorbed"])
+    assert np.all(np.abs(Bf["joint_threshold_mismatch"]) <= 1e-12 * Bf["absorbed"])
+    dE = flat.deposit_powers(env)
+    for s, (D, (charges, F)) in enumerate(zip(flat.joint_deposit_powers(env), flat.joint_fractions(env))):
+        lo = charges[0] - flat.zmin
+        product = np.outer(F.sum(axis=1), F.sum(axis=0))
+        got = np.array([(D[j] * product).sum() for j in range(len(charges))])
+        np.testing.assert_allclose(got, dE[s, lo:lo + len(charges)], rtol=1e-10, atol=1e-12 * np.abs(dE[s]).max() + 1e-300)
     dF = pop.joint_deposit_bands(env)[:, 0]
-    total = np.array([float(np.sum(D * F)) for D, (lo, F, *_) in
-                      zip([np.sum(d, axis=0) for d in pop.joint_deposit_powers(env)], pop._joint_distributions(env))])
-    assert total == pytest.approx(B["ir_deposits"], rel=1e-12, abs=1e-30)
+    total = B["ir_deposits"]
     assert np.all((dF >= 0.995 * total - 1e-30) & (dF <= total * (1 + 1e-12) + 1e-30))

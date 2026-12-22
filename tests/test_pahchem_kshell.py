@@ -76,27 +76,35 @@ def test_xray_only_field_is_scaled_by_its_energy_flux():
 
 
 def test_deposit_response_conserves_energy_and_strips_more_with_the_charge():
-    """One deposit's IR plus its single-event sinks and floor is the deposit (clean-up topic 8, B2: before, the IR alone
-    was, to 2e-3); the loss per capture (H, H2, C2H2, protons) grows with the energy it deposits (IP rises with Z)."""
+    """One deposit's IR plus its single-event sinks and floor is the deposit, the floor counted directly from the
+    cascades' terminal bins and at most FLOOR_MAX of it (topic 8 review M4: the budget's floor is the residual, so the
+    closure alone checks nothing; clean-up topic 8, B2: before, the IR alone was the deposit, to 2e-3); the loss per
+    capture (H, H2, C2H2, protons) grows with the energy it deposits (IP rises with Z). Under the default products and
+    "cold"."""
     from pycalima.pahchem import dos
+    from test_pahchem_emission_invariants import FLOOR_MAX, deposit_floor_counted
 
     mol = _mol()
-    p = Params()
-    probs = []
-    for z in (1, 5, 9):
-        responses = []
-        for which in P.RESPONSE_SETS:                         # a capture; the Auger excitation plus each heat node
-            inp = P._response_inputs(mol, z, 100.0, 45.0 * dos.CM_PER_EV, p, which)
-            r = P.deposit_response(*inp)
-            responses += list(zip(inp[-1], r, r.budget))
-        rec = responses[0][1]
-        for e, members, books in responses:
-            for (em, *prob), b in zip(members, books):
-                ir = em.sum() + sum(float(np.sum(v)) for v in b["products"].values())
-                assert (ir + b["rf"] + b["bound"] + b["dropped"] + b["floor"]) / dos.CM_PER_EV == pytest.approx(e, rel=1e-12)
-                assert all(0.0 <= x <= 1.0 for x in prob) and sum(prob) <= 1.0 + 1e-9
-        probs.append(sum(rec[0][1:]))                          # every loss: H, H2, C2H2, protons (the highest charges)
-    assert probs[0] < probs[1] < probs[2]
+    for p in (Params(), Params(loss_products="cold")):
+        probs = []
+        for z in (1, 5, 9):
+            responses = []
+            for which in P.RESPONSE_SETS:                     # a capture; the Auger excitation plus each heat node
+                inp = P._response_inputs(mol, z, 100.0, 45.0 * dos.CM_PER_EV, p, which)
+                r = P.deposit_response(*inp)
+                seq = inp[10] if len(inp) > 10 else None
+                floors = np.array([deposit_floor_counted(inp, m, seq) for m in range(len(inp[0]))]).T
+                responses += list(zip(inp[6], r, r.budget, floors))
+            rec = responses[0][1]
+            for e, members, books, floor in responses:
+                for (em, *prob), b, f in zip(members, books, floor):
+                    ir = em.sum() + sum(float(np.sum(v)) for v in b["products"].values())
+                    e_cm = e * dos.CM_PER_EV
+                    assert ir + b["rf"] + b["bound"] + b["dropped"] + f == pytest.approx(e_cm, rel=1e-9)
+                    assert -1e-12 * e_cm <= b["floor"] <= FLOOR_MAX * e_cm
+                    assert all(0.0 <= x <= 1.0 for x in prob) and sum(prob) <= 1.0 + 1e-9
+            probs.append(sum(rec[0][1:]))                      # every loss: H, H2, C2H2, protons (the highest charges)
+        assert probs[0] < probs[1] < probs[2]
 
 
 def test_round_off_guard_clips_ulps_and_raises_on_real_excursions():

@@ -81,7 +81,9 @@ BROAD_START = spectral_fit.BandShape(shift_ch=-28.0, shift_cc=16.0, shift_oop=-3
 #: charge fractions below N_H0 their own, clean-up topic 5a D1; 2026-12-14. 13: the key holds ``repr(Params(...))`` of the
 #: run, so a changed Params default recomputes (clean-up topic 8, C7), the band ratios of --fit-shape come from the
 #: unmasked grid (C1), and --band-convention (C8))
-RESULT_VERSION = 13
+#: 14 (topic 8 review L4, L5): the window fluxes by the trapezoid with fractional edges, and the band convention's
+#: parameters in the key (G3 changed "sourced" under the same name)
+RESULT_VERSION = 14
 #: the window of the 11.2 um peak search [um] (``peak_um``)
 PEAK_112_UM = (10.9, 11.6)
 
@@ -136,7 +138,8 @@ def _result_key(args):
     stamp.update(result=RESULT_VERSION, params=repr(_params(args)), basis=population.BASIS_VERSION, uv=photo.uv_model_key(Params().uv_cross_section),
                  shifts=repr(sorted(population.CALIBRATED_SHIFTS.items())), yield_euv=Params().yield_euv,
                  masks=repr(spectral_fit.MASKED_UM),
-                 broad=repr(BROAD_START), card=json.dumps(conditions.load("orion_bar"), sort_keys=True))
+                 broad=repr(BROAD_START), card=json.dumps(conditions.load("orion_bar"), sort_keys=True),
+                 convention=repr(band_conventions.get(getattr(args, "band_convention", None) or "legacy")))
     return hashlib.sha1(json.dumps(stamp, sort_keys=True).encode()).hexdigest()[:12]
 
 def observed_on_grid(lam, fnu, grid):

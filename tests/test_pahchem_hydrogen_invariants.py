@@ -610,7 +610,8 @@ def test_sequential_deposit_jumps_sum_to_the_deposit_losses():
 
 def test_sequential_tables_close_the_energy_with_a_zero_ker():
     """Review S2: ``build_seq_tables`` of C24H12+ and C54H18+ (C54 transition shape): with KER = 0 the products keep
-    what the sinks take less E0 per event, reinjected = sink_power - E0(H) sum jh - E0(H2) sum jh2 (to 1e-10 of the sink),
+    what the H and H2 sinks take less E0 per event, reinjected = sink_power - sink_extras - E0(H) sum jh - E0(H2) sum jh2
+    (to 1e-10 of the sink; sink_extras the C2H2 and proton channels', which are not followed),
     with "klots" 0 <= reinjected <= that, with an infinite KER reinjected = 0; sink_power is the same for all three."""
     pop = _pop(SEQ)
     shape = P.field_shape(CELLS["C54 transition"])
@@ -623,7 +624,9 @@ def test_sequential_tables_close_the_energy_with_a_zero_ker():
             sink = t["zero"].sink_power[k]
             assert sink.max() > 0.0, (mol.name, k)
             e_h, e_h2 = sq.e0_cm(k)
-            kept0 = sink - e_h * t["zero"].jh[k].sum(axis=0) - e_h2 * t["zero"].jh2[k].sum(axis=0)
+            assert np.all(t["zero"].sink_extras[k] >= 0.0) and np.all(t["zero"].sink_extras[k] <= sink)
+            kept0 = (sink - t["zero"].sink_extras[k] - e_h * t["zero"].jh[k].sum(axis=0)
+                     - e_h2 * t["zero"].jh2[k].sum(axis=0))
             assert np.abs(t["zero"].reinjected[k] - kept0).max() <= 1e-10 * sink.max(), (mol.name, k)
             assert np.all(t["klots"].reinjected[k] >= 0.0)
             assert np.all(t["klots"].reinjected[k] <= kept0 * (1.0 + 1e-12) + 1e-300)

@@ -117,12 +117,14 @@ if HAVE_NUMBA:
     @njit(cache=True)
     def _cascade_sinks_numba(k_modes, lo, hi, w, A, n_rows, K, per_bin):
         """``_cascade_down_numba`` with the sinks K[c, bin] [s^-1] competing at every bin (clean-up topic 8, B2/E1): the
-        molecules a channel removes leave the cascade. Returns (X[s, row, bin or 0], R[s, c, bin]), R the molecules
-        channel c removes at each bin. A separate kernel, so that the sink-free path stays bitwise."""
+        molecules a channel removes leave the cascade. Returns (X[s, row, bin or 0], R[s, c, bin], S[s, bin]), R the
+        molecules channel c removes at each bin, S those that stay where they can neither emit nor be lost (the floor). A
+        separate kernel, so that the sink-free path stays bitwise."""
         n_s, n = A.shape
         n_c = K.shape[0]
         X = np.zeros((n_s, n_rows, n if per_bin else 1))
         R = np.zeros((n_s, n_c, n))
+        S = np.zeros((n_s, n))
         for j in range(n - 1, -1, -1):
             live = False
             for s in range(n_s):
@@ -139,11 +141,15 @@ if HAVE_NUMBA:
                 kout += K[c, j]
             denom = ksum - tself + kout
             if denom <= 0.0:
-                continue                                   # cannot emit or be lost: the cascade ends here
+                for s in range(n_s):                       # cannot emit or be lost: the cascade ends here
+                    S[s, j] += A[s, j]
+                continue
             for s in range(n_s):
                 for c in range(n_c):
                     R[s, c, j] += A[s, j] * (K[c, j] / denom)
             if j == 0:
+                for s in range(n_s):
+                    S[s, j] += A[s, j] * (1.0 - kout / denom)
                 continue
             b = j if per_bin else 0
             for s in range(n_s):
@@ -161,26 +167,29 @@ if HAVE_NUMBA:
                     f = w[i, j] * k_modes[i, j] / denom
                     for s in range(n_s):
                         A[s, hi[i, j]] += f * A[s, j]
-        return X, R
+        return X, R, S
 
 
-def cascade_with_sinks(model, starts, sinks, rows=None, per_bin=False):
+def cascade_with_sinks(model, starts, sinks, rows=None, per_bin=False, stuck=False):
     """(X, R) of the cascade down ``model`` from each row of ``starts`` (molecules over its bins) with the channel rates
     ``sinks`` [c, bin] [s^-1] removing molecules on the way (clean-up topic 8, B2/E1): X[s, row] the photons of each
     radiative row (the first ``rows``, default the IR modes; X[s, row, bin] by the bin they leave with ``per_bin``) and
     R[s, c, bin] the molecules channel c removes at each bin. With zero sinks X is the sink-free cascade's
     (``emission.emission_by_energy``); per start, sum of the radiated energy, sum_c,j R E_j and what stays in bins that
-    can neither emit nor be lost (the floor) is the start's energy."""
+    can neither emit nor be lost (the floor) is the start's energy. With ``stuck`` (X, R, S): S[s, bin] the molecules
+    that stay there, so the floor is S E counted directly (topic 8 review M4)."""
     A = np.array(starts, dtype=float, ndmin=2)
     K = np.ascontiguousarray(np.array(sinks, dtype=float, ndmin=2))
     rows = model.n_ir if rows is None else int(rows)
     if K.shape[1] != model.n:
         raise ValueError(f"sinks on {K.shape[1]} bins, the cascade has {model.n}")
     if HAVE_NUMBA:
-        X, R = _cascade_sinks_numba(model.k_modes, model._lo, model._hi, model._w, A, rows, K, per_bin)
-        return (X if per_bin else X[:, :, 0]), R
+        X, R, S = _cascade_sinks_numba(model.k_modes, model._lo, model._hi, model._w, A, rows, K, per_bin)
+        X = X if per_bin else X[:, :, 0]
+        return (X, R, S) if stuck else (X, R)
     X = np.zeros((A.shape[0], rows, model.n if per_bin else 1))
     R = np.zeros((A.shape[0], K.shape[0], model.n))
+    S = np.zeros((A.shape[0], model.n))
     for j in range(model.n - 1, -1, -1):
         a = A[:, j].copy()
         if not np.any(a > 0.0):
@@ -190,14 +199,17 @@ def cascade_with_sinks(model, starts, sinks, rows=None, per_bin=False):
         to_self = km * ((1.0 - w) * (lo == j) + w * (hi == j))
         denom = km.sum() - to_self.sum() + K[:, j].sum()
         if denom <= 0.0:
+            S[:, j] += a
             continue
         R[:, :, j] += np.outer(a, K[:, j] / denom)
         if j == 0:
+            S[:, j] += a * (1.0 - K[:, j].sum() / denom)
             continue
         X[:, :, j if per_bin else 0] += np.outer(a, km[:rows] / denom)
         np.add.at(A.T, lo, np.outer(np.where(lo < j, (1.0 - w) * km, 0.0) / denom, a))
         np.add.at(A.T, hi, np.outer(np.where(hi < j, w * km, 0.0) / denom, a))
-    return (X if per_bin else X[:, :, 0]), R
+    X = X if per_bin else X[:, :, 0]
+    return (X, R, S) if stuck else (X, R)
 
 
 def stationary_banded(band, lo, up, row0_extra=None):

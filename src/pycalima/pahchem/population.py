@@ -2675,6 +2675,10 @@ class StateBasis:
     sink_bound: np.ndarray | None = None
     sink_dropped: np.ndarray | None = None
     product_emitted: tuple = ()
+    # the energy each member's own single-event losses take (E of the bin they happen in; ``_sink_emission``'s "sink"),
+    # per member at G0 = 1 [cm^-1 s^-1]: bound + dropped + what the products re-emit or keep in the floor (topic 8 review
+    # M1); None in sink-free bases
+    sink_total: np.ndarray | None = None
 
     def k_h_at(self, g0, nodes=K_H_G0_GRID):
         """k_H [s^-1] at ``g0`` (array), log-log interpolated on ``nodes`` (``g0_nodes`` of the basis's shape); rates below
@@ -2810,8 +2814,9 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
 #: 1 eV keep their rates); 15 (clean-up topic 8, B1) E_DEP's node 1e-6 eV below E_PH_MIN_EV (fields from 0.5 eV:
 #: coronene- absorbed x0.60; fields from >= 1 eV unchanged); 16 (clean-up topic 8, E1) under loss_products "sequential" the
 #: bases book their single-event sinks (H, H2, C2H2, H+) and the products' re-emission (sink_bound, sink_dropped,
-#: product_emitted); "cold" bases are unchanged.
-BASIS_VERSION = 16
+#: product_emitted); "cold" bases are unchanged; 17 (topic 8 review M1) they also store each member's whole single-event
+#: sink (``StateBasis.sink_total``).
+BASIS_VERSION = 17
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key, the classes,
 #: the temperature edges and ``bin_temperatures``' defaults: ``Population._shares_file``). 2: clean-up topic 8 (B1, B6)
 TSHARES_VERSION = 2
@@ -3745,18 +3750,18 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
             l_rf.append(r_k)
     else:                                              # E1: single-event sinks, sequential products re-emit
         models = {0: cm}
-        own, rfs, bound, dropped, prods = [], [], np.zeros(4), np.zeros(4), []
+        own, rfs, bound, dropped, total, prods = [], [], np.zeros(4), np.zeros(4), np.zeros(4), []
         for k in range(len(ladder)):
             r = _sink_emission(ladder, extras, de_cm, (cm.n - 1) * cm.de_cm, start, k, h_even, h_odd, h2, parent_odd,
                                rf_levels, None if sinks[0] == "cold" else tuple(sinks[1:]), models)
             own.append(r["ir"][k][0])
             rfs.append(float(r["rf"][0]))
-            bound[k], dropped[k] = r["bound"][0], r["dropped"][0]
+            bound[k], dropped[k], total[k] = r["bound"][0], r["dropped"][0], r["sink"][0]
             prods.append(tuple((i, v[0]) for i, v in sorted(r["ir"].items()) if i != k))
         emitted, rf_power = own[0], rfs[0]
         l_freqs = [np.asarray(f_, dtype=float) for f_, *_ in ladder[1:]]
         l_emitted, l_rf = own[1:], rfs[1:]
-        sink_book = dict(sink_bound=bound, sink_dropped=dropped, product_emitted=tuple(prods))
+        sink_book = dict(sink_bound=bound, sink_dropped=dropped, product_emitted=tuple(prods), sink_total=total)
     if not np.any(h > 0.0):           # no photon deposits (X-rays only: every absorption ionises): no photon-driven loss
         return StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, np.zeros(K_H_G0_GRID.size), 0.0,
                           float(recomb_power), np.zeros((4, K_H_G0_GRID.size)), np.zeros((4, K_H_G0_GRID.size)),
@@ -4019,16 +4024,19 @@ def _sink_emission(ladder, extras, de_cm, top_cm, starts, first, h_even, h_odd, 
     B2/E1: the rates of ``_single_event_yields``, on the loss grid of ``deposit_response``, log-linear on the cascade's
     bins), so that a loss takes the energy of the bin it happens in rather than the cascade radiating it too.
 
-    ``seq`` None ("cold" products): a loss removes its bin's energy E, booked as ``bound`` (E0 + KER, ``Params.loss_ker``
-    as ``SeqCascade.residual``) and ``dropped`` (the rest, the product's internal energy, which "cold" drops). ``seq`` =
+    ``seq`` None ("cold" products): a loss removes its bin's energy E, booked as ``bound`` (E0 + KER) and ``dropped``
+    (the rest, the product's internal energy, which "cold" drops). That split takes Klots' KER whatever
+    ``Params.loss_ker`` is (the "cold" keys hold no loss_ker; topic 8 review L2): it only labels the energy, their sum
+    and every emitted photon are the same under any KER. ``seq`` =
     (n_solo, loss_ker) ("sequential"): after an H (H2) loss the product member i + 1 (i + 2) starts at E' = E - E0 - KER
     and cascades in its turn, on its own modes and sinks (``SeqCascade.spec``), up to SEQ_N_MAX H removed per start; what
     passes the budget, reaches the bare skeleton, or leaves by C2H2 loss or proton emission is ``dropped``.
 
     Returns {"ir": {member i: IR power per mode [rows, modes of i]}, "rf": [rows], "bound": [rows], "dropped": [rows],
-    "sink": [rows], "start": [rows]} [cm^-1 per molecule of the start]: ``sink`` the energy the first member's losses take
-    (E of their bin), ``start`` the energy placed; start - IR - RF - bound - dropped is the floor, what stays in bins that
-    can neither emit nor be lost. ``models`` (member -> CascadeModel) is reused between calls."""
+    "sink": [rows], "start": [rows], "stuck": [rows]} [cm^-1 per molecule of the start]: ``sink`` the energy the first
+    member's losses take (E of their bin), ``start`` the energy placed; start - IR - RF - bound - dropped is the floor,
+    what stays in bins that can neither emit nor be lost, and ``stuck`` that floor counted directly (the molecules
+    ``energy_me.cascade_with_sinks`` leaves there times their bins' energy; topic 8 review M4). ``models`` (member -> CascadeModel) is reused between calls."""
     models = {} if models is None else models
     n_solo, ker = (0, "klots") if seq is None else (int(seq[0]), seq[1])
     top_ev = top_cm / dos.CM_PER_EV
@@ -4061,13 +4069,14 @@ def _sink_emission(ladder, extras, de_cm, top_cm, starts, first, h_even, h_odd, 
     cm0 = model(first)
     rows = A0.shape[0]
     out = {"ir": {}, "rf": np.zeros(rows), "bound": np.zeros(rows), "dropped": np.zeros(rows), "sink": np.zeros(rows),
-           "start": A0 @ cm0.energy_cm}
+           "start": A0 @ cm0.energy_cm, "stuck": np.zeros(rows)}
     todo = {(first, 0): A0}
     while todo:
         i, b = min(todo)
         A = todo.pop((i, b))
         cm = model(i)
-        X, R = energy_me.cascade_with_sinks(cm, A, sinks(i, cm), rows=cm.freqs_cm.size)
+        X, R, S = energy_me.cascade_with_sinks(cm, A, sinks(i, cm), rows=cm.freqs_cm.size, stuck=True)
+        out["stuck"] += S @ cm.energy_cm
         ir = cm.freqs_cm[:cm.n_ir] * X[:, :cm.n_ir]
         out["ir"][i] = out["ir"][i] + ir if i in out["ir"] else ir
         out["rf"] += X[:, cm.n_ir:] @ cm.freqs_cm[cm.n_ir:]
@@ -4104,8 +4113,9 @@ SEQ_H_MAX = SEQ_N_MAX // 2
 SEQ_OVER = (SEQ_N_MAX + 1) * (SEQ_H_MAX + 1)
 SEQ_SLOTS = SEQ_OVER + 1
 #: bump when ``build_seq_tables`` or ``SeqCascade`` change, so stored sequential tables are rebuilt (cache_dir/seq). 2
-#: (clean-up topic 8, B3/E1): ``SeqTables.sink_power`` holds the C2H2 loss and proton emission too
-SEQ_VERSION = 2
+#: (clean-up topic 8, B3/E1): ``SeqTables.sink_power`` holds the C2H2 loss and proton emission too; 3 (topic 8 review,
+#: suite failure 1): their part stored apart, ``SeqTables.sink_extras``
+SEQ_VERSION = 3
 #: above this share of the event rate in SEQ_OVER the chain warns (PLAN_v1 F1)
 SEQ_OVER_WARN = 1e-3
 
@@ -4300,13 +4310,15 @@ class SeqTables:
     [s^-1] (o: ``seq_slot``, SEQ_OVER), and with an H2 loss, jh2; sink_power[k, node] the internal energy the losses
     take [cm^-1 s^-1] (sum P(E) k(E) E over every channel, H, H2, C2H2 and protons: the multiphoton counterpart of the
     single-photon bases' sinks, clean-up topic 8) and
-    reinjected[k, node] the part the products keep (E', which the "cold" products would not). Sums over o of jh (jh2) are
-    the basis's ladder_h (ladder_h2) to round-off."""
+    reinjected[k, node] the part the products keep (E', which the "cold" products would not); sink_extras[k, node] the
+    part of sink_power the C2H2 loss and proton emission take (not followed, so never reinjected). Sums over o of jh
+    (jh2) are the basis's ladder_h (ladder_h2) to round-off."""
 
     jh: np.ndarray
     jh2: np.ndarray
     sink_power: np.ndarray
     reinjected: np.ndarray
+    sink_extras: np.ndarray
 
 
 def build_seq_tables(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_cm, h_even, sigma_scale, recomb_ev=0.0,
@@ -4319,7 +4331,8 @@ def build_seq_tables(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_c
     worker processes."""
     nodes = g0_nodes(shape)
     L, nn = 4, nodes.size
-    out = SeqTables(np.zeros((L, SEQ_SLOTS, nn)), np.zeros((L, SEQ_SLOTS, nn)), np.zeros((L, nn)), np.zeros((L, nn)))
+    out = SeqTables(np.zeros((L, SEQ_SLOTS, nn)), np.zeros((L, SEQ_SLOTS, nn)), np.zeros((L, nn)), np.zeros((L, nn)),
+                    np.zeros((L, nn)))
     freqs = np.asarray(freqs, dtype=float)
     field1 = _unit_field(shape)
     sigma = absorption_sigma(nc, z, E_PH, uv_cross_section, sigma_scale, detach_ea)
@@ -4345,20 +4358,25 @@ def build_seq_tables(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_c
         if "H2" in ch:
             out.jh2[i] = (S_h2 @ (P * ch["H2"]).T)
             sink, kept = sink + ch["H2"] * cm.energy_cm, kept + ch["H2"] * sq.residual(i, 1)
+        extra = np.zeros_like(sink)
         for c in ch:                          # C2H2 loss and proton emission (``loss_extras``; clean-up topic 8, B3)
             if c not in ("H", "H2"):
-                sink = sink + ch[c] * cm.energy_cm
-        out.sink_power[i] = P @ sink
+                extra = extra + ch[c] * cm.energy_cm
+        out.sink_power[i] = P @ (sink + extra)
+        out.sink_extras[i] = P @ extra
         out.reinjected[i] = P @ kept
     return out
 
 
 def deposit_response_seq(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weights=None, parent_odd=False,
-                         rf_levels=(), n_solo=0, loss_ker="klots"):
+                         rf_levels=(), seq=None, n_solo=0, loss_ker="klots"):
     """R[row, member, c, o]: what one deposit (or one row of ``weights``, as ``deposit_response``) does to each member
     of the ladder with sequential products: the probability of a loss event starting with an H (c = 0) or H2 (c = 1)
     loss and ending in outcome o (``SeqCascade.first``, on the loss grid of ``deposit_response``'s single-event yields;
-    the sum over o is its P(H), P(H2))."""
+    the sum over o is its P(H), P(H2)). ``seq`` = (n_solo, loss_ker), the tail ``_response_inputs`` appends under
+    "sequential" (topic 8 review, suite failure 2), takes the place of ``n_solo`` and ``loss_ker``."""
+    if seq is not None:
+        n_solo, loss_ker = int(seq[0]), seq[1]
     energies_ev = np.asarray(energies_ev, dtype=float)
     W = None if weights is None else np.asarray(weights, dtype=float)
     top = float(energies_ev.max())
@@ -4482,6 +4500,9 @@ ALIPHATIC_RECORD_WARNING = ("{n} library molecule(s) with aliphatic H (e.g. {nam
                             "h_even/h_odd loss (4.41/3.16 eV), not the super-H E0; in the joint chain extra H are "
                             "stacked on top (clean-up topic 5b, G1; U35)")
 
+
+#: the terms of ``Population._joint_deposit_book`` (``_joint_deposit_tensor``'s ``book`` axis)
+JOINT_BOOK = ("input", "ir", "rf", "bound", "dropped", "floor", "nonemitting", "heat")
 
 #: ``Population.band_fluxes`` and ``spectra`` warn once per molecule when the states no member emits hold more than this
 #: share of its absorbed power (clean-up topic 8, B4)
@@ -4726,7 +4747,7 @@ class Population:
                           tuple(float(v) for v in d["ladder_rf_power"]) if "ladder_rf_power" in d else (),
                           d["sink_bound"] if "sink_bound" in d else None,
                           d["sink_dropped"] if "sink_dropped" in d else None,
-                          self._load_products(d))
+                          self._load_products(d), d["sink_total"] if "sink_total" in d else None)
 
     @staticmethod
     def _load_products(d):
@@ -4765,7 +4786,8 @@ class Population:
                      rf_power=b.rf_power, ladder_rf_power=np.array(b.ladder_rf_power, dtype=float),
                      **{f"ladder_freqs_{k + 1}": f_ for k, f_ in enumerate(b.ladder_freqs)},
                      **{f"ladder_emitted_{k + 1}": e for k, e in enumerate(b.ladder_emitted)},
-                     **({"sink_bound": b.sink_bound, "sink_dropped": b.sink_dropped} if b.sink_bound is not None else {}),
+                     **({"sink_bound": b.sink_bound, "sink_dropped": b.sink_dropped, "sink_total": b.sink_total}
+                        if b.sink_bound is not None else {}),
                      **{f"prod_{k}_{i}": e for k, prods in enumerate(b.product_emitted) for i, e in prods})
             os.replace(tmp, self.cache_dir / f"{key}.npz")
 
@@ -5808,7 +5830,8 @@ class Population:
                 if f is not None:
                     f.parent.mkdir(parents=True, exist_ok=True)
                     tmp = f.with_suffix(f".{os.getpid()}.tmp.npz")
-                    np.savez(tmp, jh=t.jh, jh2=t.jh2, sink_power=t.sink_power, reinjected=t.reinjected)
+                    np.savez(tmp, jh=t.jh, jh2=t.jh2, sink_power=t.sink_power, reinjected=t.reinjected,
+                             sink_extras=t.sink_extras)
                     os.replace(tmp, f)
 
             todo = []
@@ -5820,7 +5843,8 @@ class Population:
                     f = path(inp)
                     if f is not None and f.exists():
                         with np.load(f) as d:
-                            place(s, z, SeqTables(d["jh"], d["jh2"], d["sink_power"], d["reinjected"]))
+                            place(s, z, SeqTables(d["jh"], d["jh2"], d["sink_power"], d["reinjected"],
+                                                  d["sink_extras"]))
                     else:
                         todo.append((s, z, inp))
             _run_jobs(_build_seq, todo, default_workers(workers), keep)
@@ -5902,7 +5926,9 @@ class Population:
     def _basis_book(self, b, k):
         """{term: float} [cm^-1 s^-1 at G0 = 1] of member k of basis ``b``: "input" (photon and recombination heating),
         "ir" (its modes and, with sequential products, its products'), "rf", "bound", "dropped" (its single-event
-        losses' energy, E1: none in sink-free bases) and "floor" (the rest: what stays in bins that cannot emit)."""
+        losses' energy, E1: none in sink-free bases) and "floor" (the rest: what stays in bins that cannot emit); outside
+        the sum, "sink" (the whole energy its own losses take, ``StateBasis.sink_total``: bound + dropped + its products'
+        IR, RF and floor; review M1)."""
         inp = b.absorbed + b.recombination
         if k == 0:
             ir, rf = float(np.sum(b.emitted)), b.rf_power
@@ -5910,12 +5936,13 @@ class Population:
             ir = float(np.sum(b.ladder_emitted[k - 1]))
             rf = b.ladder_rf_power[k - 1] if k - 1 < len(b.ladder_rf_power) else 0.0
         else:
-            return {"input": inp, "ir": 0.0, "rf": 0.0, "bound": 0.0, "dropped": 0.0, "floor": 0.0}
+            return {"input": inp, "ir": 0.0, "rf": 0.0, "bound": 0.0, "dropped": 0.0, "floor": 0.0, "sink": 0.0}
         ir += sum(float(np.sum(e)) for _, e in self._product_modes(b, k))
         bound = float(b.sink_bound[k]) if b.sink_bound is not None else 0.0
         dropped = float(b.sink_dropped[k]) if b.sink_dropped is not None else 0.0
+        sink = float(b.sink_total[k]) if b.sink_total is not None else 0.0
         return {"input": inp, "ir": ir, "rf": rf, "bound": bound, "dropped": dropped,
-                "floor": inp - ir - rf - bound - dropped}
+                "floor": inp - ir - rf - bound - dropped, "sink": sink}
 
     @_in_cell
     def energy_budget(self, env):
@@ -5933,9 +5960,19 @@ class Population:
         states no member emits absorb: since F1 the deposits landing below the ladder, and the bases only without
         ``dehydrogenated_emission``), "ionisation_stored" (the ionisation energy the photo-ups and
         photodetachments store less what the captures release in the molecule: nonzero where charge transfer, mutual
-        neutralisation or associative detachment change the charge). "closure" is in - out.
-        Outside the books: "multiphoton" (``loss_power``'s multiphoton loss energy less the bases' single-event sinks:
-        what the single-photon bases radiate although multiphoton losses take it; UNRESOLVED), and "nonemitting_share"
+        neutralisation or associative detachment change the charge; with the joint chain at its own shifted
+        photo-ups and attachments, ``_joint_stored``), "joint_threshold_mismatch" (joint chain only, else 0; review M2):
+        what the intact thresholds of the bases and of the capture deposits leave unbooked under the joint chain's
+        shifted ones: (a) the photon energy the bases' yields ionise that the shifted yields do not
+        (``_joint_ion_energy``; absorbed power whose true home is the stripped states' own deposits) and (b) the shift
+        times each photoionisation (the energy above the intact threshold, which the capture deposits, held at the
+        intact IP, do not return); never stored ionisation; 0 once the bases and the capture deposits take the shifted
+        thresholds (UNRESOLVED proposal of topic 8). "closure" is in - out.
+        Outside the books: "multiphoton" (``loss_power``'s multiphoton loss energy less the bases' whole single-event
+        sinks, ``StateBasis.sink_total``, the products' re-emission included: what the single-photon bases radiate
+        although multiphoton losses take it; under "cold" the bases are sink-free and it is the whole loss energy; review
+        M1: until then "sequential" subtracted bound + dropped only and counted the products' IR as multiphoton; U53),
+        and "nonemitting_share"
         (nonemitting over absorbed)."""
         shape = self._shape(env)
         n = len(self.library)
@@ -5946,7 +5983,7 @@ class Population:
                "pe": env.g0 * (O * G).sum(axis=1) * dos.CM_PER_EV,
                "capture_ke": env.n_e * (O * self._capture_rates(env.temperature_k)
                                         * self._capture_energy(env.temperature_k)).sum(axis=1) * dos.CM_PER_EV}
-        terms = ("input", "ir", "rf", "bound", "dropped", "floor")
+        terms = ("input", "ir", "rf", "bound", "dropped", "floor", "sink")
         bk = {t: np.zeros(n) for t in terms}
         inp_states = np.zeros(n)
         for s, mol in enumerate(self.library):
@@ -5994,8 +6031,21 @@ class Population:
                 if z < max(mol.charges) and z + 1 in live:
                     stored[s] += float(state_threshold(mol, z)) * (env.g0 * k_up[s, i] * O[s, i] - cap[s, i + 1] * O[s, i + 1])
         out["ionisation_stored"] = stored * dos.CM_PER_EV
-        if self._joint_on():                            # K1: the joint chain's deposits, as band_fluxes adds them
-            dep = dict(dep, ir=np.array(self._joint_deposit_tensor(env, contract=True)).reshape(n))
+        out["joint_threshold_mismatch"] = np.zeros(n)
+        if self._joint_on():         # review M2: the joint chain's own photo-ups, attachments and photoelectrons
+            stored_j, shift_j = self._joint_stored(env, shape)
+            out["ionisation_stored"] = stored_j * dos.CM_PER_EV
+            pe, miss = np.zeros(n), np.zeros(n)
+            jpe, jion = self._joint_pe(shape), self._joint_ion_energy(shape)
+            for s, (lo, F, *_) in enumerate(self._joint_distributions(env)):
+                sl = slice(lo, lo + F.shape[0])
+                pe[s] = float(np.sum(jpe[s][0][sl] * F))
+                miss[s] = float(np.sum((jion[s][sl, :1] - jion[s][sl, 1:]) * F))
+            out["pe"] = env.g0 * pe * dos.CM_PER_EV
+            out["joint_threshold_mismatch"] = (env.g0 * miss + shift_j) * dos.CM_PER_EV
+        if self._joint_on():               # K1, review M3: every deposit term and heat_in from the joint chain's own flows
+            dep = self._joint_deposit_book(env)
+            out["heat_in"] = dep["heat"]
         out |= {"ir_bases": bk["ir"], "ir_deposits": dep["ir"], "rf_bases": bk["rf"], "rf_deposits": dep["rf"],
                 "ir_deep": deep_ir, "rf_deep": deep_rf,
                 "bound": bk["bound"] + dep["bound"], "dropped": bk["dropped"] + dep["dropped"],
@@ -6003,12 +6053,74 @@ class Population:
         out["closure"] = (out["absorbed"] + out["capture_ke"] + out["heat_in"]
                           - sum(out[t] for t in ("ir_bases", "ir_deposits", "ir_deep", "rf_bases", "rf_deposits", "rf_deep",
                                                  "pe", "bound",
-                                                 "dropped", "floor", "nonemitting", "ionisation_stored")))
+                                                 "dropped", "floor", "nonemitting", "ionisation_stored",
+                                                 "joint_threshold_mismatch")))
         lp = self.loss_power(env)
-        out["multiphoton"] = np.einsum("szk,szk->s", W, lp["sink"]) - (bk["bound"] + bk["dropped"])
+        out["multiphoton"] = np.einsum("szk,szk->s", W, lp["sink"]) - bk["sink"]
         out["nonemitting_share"] = np.divide(out["nonemitting"], out["absorbed"], out=np.zeros(n),
                                              where=out["absorbed"] > 0)
         return out
+
+    def _joint_stored(self, env, shape):
+        """([s], [s]) [eV s^-1 per molecule]: ``energy_budget``'s stored ionisation energy with the joint chain's own rates
+        (topic 8 review M2): each (Z, N_H) state's valence photoionisation (detachment) at its shifted threshold, as
+        ``_joint_build`` takes it (``_threshold_factors``), and the neutral's attachment by ``_attachment_factors``,
+        on the joint distribution F, times the intact threshold the captures release (their deposits, "rec", are held
+        at it); and sum shift x photo-up rate, the energy above the intact threshold those photoionisations take, which
+        neither the stored term nor the intact-threshold capture deposits return."""
+        k_up = self._stack(shape)[0]
+        ks = self._kshell_stack(shape)
+        vps = np.maximum(env.g0 * (self._k_up(shape) - (ks["over"] if ks is not None else 0.0) - self._double_stack(shape)),
+                         0.0)
+        r_ip, a_ip = self._threshold_factors(shape)
+        r_att = self._attachment_factors(env.temperature_k)
+        cap = (self._capture_rates(env.temperature_k) * env.n_e if self.p.recombination_heating
+               else np.zeros((len(self.library), len(self.zs))))
+        out, extra = np.zeros(len(self.library)), np.zeros(len(self.library))
+        for s, (lo, F, *_) in enumerate(self._joint_distributions(env)):
+            mol = self.library[s]
+            for a in range(F.shape[0] - 1):
+                i, z = lo + a, self.zs[lo + a]
+                if z >= max(mol.charges):
+                    continue
+                up = env.g0 * k_up[s, i] + (r_ip[s][i] - 1.0) * vps[s, i] + env.g0 * a_ip[s][i]
+                down = cap[s, i + 1] * (r_att[s] if (z + 1 == 0 and s in r_att) else 1.0)
+                out[s] += float(state_threshold(mol, z)) * float(np.sum(F[a] * up - F[a + 1] * down))
+                d = np.array([self._threshold_shift(mol, m, z) for m in range(F.shape[1])], dtype=float)
+                extra[s] += float(np.sum(d * up * F[a]))
+        return out, extra
+
+    def _joint_ion_energy(self, shape):
+        """{s: E[slot, m + 1]} [eV s^-1 at G0 = 1]: the photon energy each live state's valence photoionisation
+        (detachment) takes, int E sigma Y F dE, column 0 with the intact threshold (as the bases take it) and column
+        1 + m at N_H = m with the joint chain's shifted one (``_threshold_factors``' yields; topic 8 review M2): their
+        difference is absorbed power the bases book as ionisation that the joint chain leaves in the molecule."""
+        key = ("joint_ion_energy", shape)
+        if key not in self._arrays:
+            field1 = _unit_field(shape)
+            K = int(self.p.superh_levels)
+            out = {}
+            for s, mol in enumerate(self.library):
+                nn = mol.nh + K + 1
+                E = np.zeros((len(self.zs), nn + 1))
+                for z in self._live_charges(mol, shape):
+                    i = z - self.zmin
+                    sigma = self._valence_sigma(mol, z, shape)
+                    E[i, :] = field1.photon_rate(sigma * _yield(mol, z, self.p) * E_PH, E_PH)
+                    memo = {0.0: E[i, 0]}
+                    for m in range(nn):
+                        d = float(self._threshold_shift(mol, m, z))
+                        if d not in memo:
+                            if z >= 0:
+                                memo[d] = field1.photon_rate(sigma * _shifted_yield(mol, z, self.p, d) * E_PH, E_PH)
+                            else:
+                                c = _with_ea(mol, d)
+                                memo[d] = field1.photon_rate(self._valence_sigma(c, z, shape) * _yield(c, z, self.p) * E_PH,
+                                                             E_PH)
+                        E[i, 1 + m] = memo[d]
+                out[s] = E
+            self._arrays[key] = out
+        return self._arrays[key]
 
     def _warn_nonemitting(self, env, W):
         """Warn once per population for the molecules whose states no member emits hold more than NONEMITTING_WARN of
@@ -8026,6 +8138,14 @@ class Population:
         return out
 
     @_in_cell
+    def _joint_deposit_book(self, env):
+        """{JOINT_BOOK term: [s]} [cm^-1 s^-1 per molecule]: the joint chain's deposit books, every term from its own flows
+        and distribution (``_joint_deposit_tensor`` with ``book``; topic 8 review M3: before, only the IR was the joint
+        chain's and the rest ``_deposit_book``'s charge-averaged flows)."""
+        T = np.array(self._joint_deposit_tensor(env, contract=True, book=True)).reshape(len(self.library), len(JOINT_BOOK))
+        return {t: T[:, i] for i, t in enumerate(JOINT_BOOK)}
+
+    @_in_cell
     def joint_deposit_powers(self, env):
         """[D[j, slot - lo, N_H]] [cm^-1 s^-1 per molecule in the state] of every molecule at ``env`` with
         ``Params.hydrogen_chain = "joint"``, on ``joint_networks``' charges (slots lo, lo + 1, ...) and nh_values: the IR
@@ -8043,13 +8163,18 @@ class Population:
         (``Params.threshold_shifts = "none"``), the sums are ``deposit_powers``."""
         return [D[..., 0] for D in self._joint_deposit_tensor(env)]
 
-    def _joint_deposit_tensor(self, env, measure=None, size=1, contract=False):
+    def _joint_deposit_tensor(self, env, measure=None, size=1, contract=False, book=False):
         """``joint_deposit_powers`` with a trailing axis: ``measure``(mol, z, freqs, IR per mode) -> array[size] of each
         response member's modes (default: their total IR, size 1); with ``contract`` sum(D[j] * F) over the emitting
         charges j and the source states of ``_joint_distributions``' F, an array[size] per molecule (clean-up topic 8,
-        K1: the joint deposits' bands and spectra)."""
+        K1: the joint deposits' bands and spectra). With ``book`` the energy books instead, the axis JOINT_BOOK
+        (``_deposit_book``'s terms and "heat", the "heat" deposits' energy, ``energy_budget``'s heat_in; topic 8 review
+        M3): each flow's energy, its emitting member's IR (products included), RF, bound, dropped and floor
+        (``DepositResponse.budget``), and at the N_H no member emits its energy as "nonemitting"."""
         if not self._joint_on():
             raise ValueError('joint_deposit_powers needs Params.hydrogen_chain = "joint"')
+        if book:
+            size = len(JOINT_BOOK)
         if measure is None:
             def measure(mol, z, f_, e_):
                 return np.array([float(np.sum(e_))])
@@ -8083,6 +8208,18 @@ class Population:
             def emitted(z, which, idx, mol=mol, kmap=kmap):
                 """``measure`` per deposit [cm^-1] of row idx of the state z's response, at each N_H: [N_H, size]."""
                 ladder, resp = self._response(mol, z, which)
+                if book:
+                    e, W = self._flow_energies(mol, z, which)
+                    e_in = float(e[idx] if W is None else W[idx] @ e) * dos.CM_PER_EV
+                    heat = e_in if which == "heat" else 0.0
+                    rows = [[e_in, sum(float(np.sum(v)) for _, v in _response_modes(ladder, resp, idx, k)), b["rf"],
+                             b["bound"], b["dropped"], b["floor"], 0.0, heat]
+                            for k, b in enumerate(resp.budget[idx][:N_EMITTING])]
+                    rows = np.array(rows, dtype=float).reshape(-1, size)
+                    ok = (kmap >= 0) & (kmap < rows.shape[0])
+                    none = np.array([e_in, 0.0, 0.0, 0.0, 0.0, 0.0, e_in, heat])
+                    return np.where(ok[:, None], rows[np.clip(kmap, 0, max(rows.shape[0] - 1, 0))] if rows.shape[0]
+                                    else none, none)
                 e = np.array([sum((measure(mol, z, f_, e_) for f_, e_ in _response_modes(ladder, resp, idx, k)),
                                   np.zeros(size)) for k in range(len(resp[idx][:N_EMITTING]))]).reshape(-1, size)
                 ok = ((kmap >= 0) & (kmap < e.shape[0]))[:, None]
