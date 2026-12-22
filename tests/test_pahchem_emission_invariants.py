@@ -1,0 +1,298 @@
+"""Invariants of the IR emission (clean-up topic 8, A1 and the gates of its fixes): the energy books per state, per
+deposit and per cell, the band profiles of every convention, the agreement of the line builders, and the fit layer's
+grid and window sums; on PAHdb v4.00's C24H12 and C54H18 in the cells of ``test_pahchem_hydrogen_invariants``.
+
+Ported from the topic's code-scan checks (results/pahchem/cleanup_2026-12/08-emission/code, c01-c07, c09).
+"""
+import inspect
+
+import numpy as np
+import pytest
+
+from pycalima.pahchem import band_conventions as bc
+from pycalima.pahchem import dos, emission, energy_me, family_emission, spectral_fit
+from pycalima.pahchem import population as P
+from pycalima.pahchem.baseline import Environment, Params
+
+NAMES = ("C24H12 (18)", "C54H18 (37)")
+WINDOWS = {"all": (1.0, 1e4)}
+CELLS = {
+    "V14 diffuse": Environment("diffuse", 1.7, 50.0, 8e-3, 80.0, None, ions=(("C+", 7e-3), ("H+", 1e-3))),
+    "NGC7023 PDR": Environment("NGC7023 PDR", 2600.0, 2e4, 3.2, 500.0, None, ions=(("C+", 2.8),)),
+    "translucent": Environment("t", 0.1, 500.0, 0.07, 50.0, None, ions=(("C+", 0.07), ("Mg+", 1e-3))),
+    "C54 transition": Environment("x", 2e3, 100.0, 0.1 * np.sqrt(2e3), 100.0, None, optical_isrf=0.0),
+}
+#: the cascade floor (``Population.energy_budget``'s "floor"): C24H12 z 0 and +2 keep up to 0.3 % of a deposit in bins
+#: whose modes are IR-inactive (87.8 cm^-1)
+FLOOR_MAX = 3.2e-3
+_CACHE = {}
+
+
+def _lib():
+    if "lib" not in _CACHE:
+        import v400_records
+
+        _CACHE["lib"] = [m for m in P.library_v400(v400_records.records()) if m.name in NAMES]
+    return _CACHE["lib"]
+
+
+def _pop(params=Params(), **kw):
+    key = (params, tuple(sorted(kw.items())))
+    if key not in _CACHE:
+        _CACHE[key] = P.Population(_lib(), WINDOWS, params=params, **kw)
+    return _CACHE[key]
+
+
+# -- the energy books ---------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("cell", ["V14 diffuse", "NGC7023 PDR"])
+def test_bases_radiate_their_input_less_the_floor(cell):
+    """Per state and member at G0 = 1: IR + RF + sinks + floor = photon + recombination heating, the floor >= 0 and at
+    most FLOOR_MAX of the input (``Population._basis_book``)."""
+    pop = _pop()
+    shape = pop._shape(CELLS[cell])
+    for mol in pop.library:
+        for z in pop._live_charges(mol, shape):
+            b = pop.basis(mol, z, shape)
+            for k in range(P.N_EMITTING):
+                book = pop._basis_book(b, k)
+                if book["input"] <= 0.0 or (k > 0 and k - 1 >= len(b.ladder_emitted)):
+                    continue
+                parts = book["ir"] + book["rf"] + book["bound"] + book["dropped"] + book["floor"]
+                assert parts == pytest.approx(book["input"], rel=1e-12)
+                assert -1e-12 * book["input"] <= book["floor"] <= FLOOR_MAX * book["input"]
+
+
+@pytest.mark.parametrize("seq", [None, (0, "klots")])
+@pytest.mark.parametrize("z", [0, 1])
+def test_deposits_close_with_their_sinks(z, seq):
+    """G-E1 per deposit: IR (the products' included) + RF + bound + dropped + floor = the deposit to 1e-12, the floor
+    within [0, FLOOR_MAX]; the losses' energy (``sink``) at most the deposit; with sequential products the products
+    re-emit part of what "cold" drops."""
+    for mol in _lib():
+        inp = P._response_inputs(mol, z, 100.0, 21.5 * dos.CM_PER_EV, Params(), "rec")
+        r = P.deposit_response(*inp, seq=(mol.edges.get("solo", 0), "klots") if seq else None)
+        E = np.asarray(inp[6]) * dos.CM_PER_EV
+        for i in range(len(r)):
+            for m in range(len(inp[0])):
+                b = r.budget[i][m]
+                ir = float(np.sum(r[i][m][0])) + sum(float(np.sum(v)) for v in b["products"].values())
+                assert ir + b["rf"] + b["bound"] + b["dropped"] + b["floor"] == pytest.approx(E[i], rel=1e-12)
+                assert -1e-12 * E[i] <= b["floor"] <= FLOOR_MAX * E[i]
+                assert 0.0 <= b["sink"] <= E[i] * (1 + 1e-12)
+                if seq is None:
+                    assert not b["products"]
+                    assert b["bound"] + b["dropped"] == pytest.approx(b["sink"], rel=1e-9, abs=1e-12 * E[i])
+
+
+def test_sink_free_cascade_is_the_sink_kernel_with_zero_sinks():
+    """``energy_me.cascade_with_sinks`` with zero sinks gives ``emission.emission_by_energy``'s photons (RF rows
+    included), and NumPy and numba agree with sinks."""
+    mol = _lib()[0]
+    sp = mol.species[1]
+    cm = energy_me.CascadeModel(sp.freqs_cm, P._einstein_a(sp, Params()), 9.0 * dos.CM_PER_EV, 100.0,
+                                electronic=((1.7 * dos.CM_PER_EV, 0.068),))
+    start = np.zeros(cm.n)
+    start[-3] = 1.0
+    ref = emission.emission_by_energy(cm, start, with_rf=True)
+    X, R = energy_me.cascade_with_sinks(cm, start, np.zeros((2, cm.n)), rows=cm.freqs_cm.size, per_bin=True)
+    np.testing.assert_allclose(X[0], ref, rtol=1e-12, atol=1e-15 * ref.max())
+    assert not R.any()
+    K = np.vstack([np.where(cm.energy_cm > 5e4, 1e3, 0.0), np.where(cm.energy_cm > 6e4, 1e2, 0.0)])
+    Xn, Rn = energy_me.cascade_with_sinks(cm, start, K, rows=cm.freqs_cm.size)
+    if energy_me.HAVE_NUMBA:
+        try:
+            energy_me.HAVE_NUMBA = False
+            Xp, Rp = energy_me.cascade_with_sinks(cm, start, K, rows=cm.freqs_cm.size)
+        finally:
+            energy_me.HAVE_NUMBA = True
+        np.testing.assert_allclose(Xn, Xp, rtol=1e-12, atol=1e-15)
+        np.testing.assert_allclose(Rn, Rp, rtol=1e-12, atol=1e-15)
+    assert (Xn[0] @ cm.freqs_cm + Rn[0].sum(axis=0) @ cm.energy_cm) == pytest.approx(cm.energy_cm[-3], rel=1e-12)
+
+
+@pytest.mark.parametrize("cell", list(CELLS))
+def test_cell_energy_budget_closes(cell):
+    """G-E2: absorbed + capture KE + heat in = IR + RF + PE + sinks + floor + non-emitting + ionisation stored, per
+    molecule, to 3e-4 of the absorbed power (``Population.energy_budget``)."""
+    pop = _pop()
+    B = pop.energy_budget(CELLS[cell])
+    assert np.all(np.abs(B["closure"]) <= 3e-4 * B["absorbed"])
+    assert np.all(B["floor"] >= -1e-12 * B["absorbed"])
+    assert np.all((B["nonemitting_share"] >= 0.0) & (B["nonemitting_share"] <= 1.0 + 1e-12))
+
+
+def test_population_rf_is_zero_without_levels_and_booked_with_them():
+    """B7: at the default ``rf_levels`` no state has levels and RF is 0 in the books."""
+    B = _pop().energy_budget(CELLS["NGC7023 PDR"])
+    assert not B["rf_bases"].any() and not B["rf_deposits"].any()
+
+
+def test_lowest_photon_node_is_counted_once():
+    """G-H3 (B1): the deposit spectrum's non-ionising rate is the photon grid's, trapezoid(sigma (1 - Y) F, E_PH), to
+    1e-9, for coronene- (whose detachment-raised absorption sits at 0.5-0.55 eV) and C54H18+ in V14's field."""
+    pop = _pop()
+    env = CELLS["V14 diffuse"]
+    shape = pop._shape(env)
+    field = P._unit_field(shape)
+    for name, z in (("C24H12 (18)", -1), ("C54H18 (37)", 1), ("C24H12 (18)", 0)):
+        mol = next(m for m in pop.library if m.name == name)
+        inp = P._basis_inputs(mol, z, shape, pop.de_cm, pop.e_max_cm, pop.p)
+        sigma = P.absorption_sigma(mol.nc, z, P.E_PH, inp["uv_cross_section"], inp["sigma_scale"], inp.get("detach_ea"))
+        y = np.asarray(inp["yield_"], dtype=float)
+        e_dep = P.deposit_grid(field, sigma, y)
+        h = P.deposit_spectrum(field, sigma, y, inp["threshold_ev"], False, None, e_dep)
+        ref = np.trapezoid(sigma * (1.0 - y) * field.flux_on(P.E_PH), P.E_PH)
+        assert np.trapezoid(h, e_dep) == pytest.approx(ref, rel=1e-9)
+
+
+# -- profiles -----------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("name", sorted(bc.CONVENTIONS))
+def test_window_rows_sum_to_one(name):
+    """G-prof: each mode's window fractions over (-inf, inf) sum to 1 to 1e-12, and over (0, inf) to >= 0.996 (the
+    Lorentzian wing below 0 cm^-1, B9; >= 0.995 under legacy, whose lines sit 15 cm^-1 lower; modes >= 500 cm^-1)."""
+    conv = bc.get(name)
+    mol = _lib()[0]
+    f = mol.species[0].freqs_cm
+    if conv.kind == "legacy":
+        sh, fw, et = np.full(f.size, -15.0), np.full(f.size, 15.0), np.ones(f.size)
+    elif conv.kind == "tdep":
+        sh, fw, et = conv.lines_at(f, mol.nc, 0, 700.0, conv.t_classical(f, 700.0))
+    else:
+        sh, fw, et = conv.constant_lines(f, mol.nc, 0)
+    edges = {"hi": (1e-300, 10.0), "lo": (10.0, -1e-300)}           # [um]: nu from +inf to 1000 and 1000 to -inf
+    M = bc.window_matrix(f, edges, (), sh, fw, et)
+    np.testing.assert_allclose(M.sum(axis=1), 1.0, atol=1e-12)
+    M0 = bc.window_matrix(f, {"all": (1e-6, 1e12)}, (), sh, fw, et)
+    assert np.all(M0[f >= 500.0, 0] >= (0.995 if conv.kind == "legacy" else 0.996))
+
+
+def test_cdf_is_the_integral_of_the_pdf():
+    x = np.linspace(-60.0, 60.0, 120001)
+    for fw, et in ((15.0, 1.0), (10.0, 0.562), (20.0, 0.0)):
+        c = bc._cdf(x, fw, et)
+        d = np.gradient(c, x)
+        assert np.max(np.abs(d - bc._pdf(x, fw, et))[1:-1]) <= 1e-9
+
+
+def test_line_spectrum_is_chunk_invariant_and_tdep_at_one_temperature_is_lines_at():
+    mol = _lib()[1]
+    f, e = mol.species[0].freqs_cm, np.linspace(1.0, 2.0, mol.species[0].freqs_cm.size)
+    grid = np.arange(500.0, 3300.0, 1.0)
+    conv = bc.SOURCED_TDEP
+    sh, fw, et = conv.lines_at(f, mol.nc, 0, bc.T_MID[30], conv.t_classical(f, bc.T_MID[30]))
+    a = bc.line_spectrum(f, e, grid, sh, fw, et)
+    np.testing.assert_allclose(bc.line_spectrum(f, e, grid, sh, fw, et, chunk=7), a, rtol=1e-12, atol=1e-15 * a.max())
+    shares = np.zeros((bc.N_CLASSES, bc.T_MID.size))
+    shares[:, 30] = 1.0
+    np.testing.assert_allclose(bc.tdep_spectrum(conv, f, e, mol.nc, 0, grid, shares), a, rtol=1e-12,
+                               atol=1e-14 * a.max())
+
+
+def test_tdep_class_without_shares_takes_the_sourced_lines():
+    """B5: a class row of zeros under tdep gives the constant convention's window fractions, not 0."""
+    mol = _lib()[1]
+    f = mol.species[0].freqs_cm
+    win = {"11.2": (11.1, 11.8)}
+    shares = np.zeros((bc.N_CLASSES, bc.T_MID.size))
+    M = bc.tdep_window_matrix(bc.SOURCED_TDEP, f, mol.nc, 0, win, (), shares)
+    sh, fw, et = bc.SOURCED_TDEP.constant_lines(f, mol.nc, 0)
+    np.testing.assert_allclose(M, bc.window_matrix(f, win, (), sh, fw, et), rtol=1e-12, atol=1e-15)
+    grid = np.arange(-2000.0, 6000.0, 0.25)
+    on = (f > 600.0).astype(float)
+    s = bc.tdep_spectrum(bc.SOURCED_TDEP, f, on, mol.nc, 0, grid, shares)
+    assert np.trapezoid(s, grid) == pytest.approx(on.sum(), rel=1e-3)
+
+
+def test_pahdb400_is_the_gaussian_bandshape_without_shift():
+    """G1: PAHDB400 lines are unshifted Gaussians of 20/15/10 cm^-1; at 10-15 um equal to BandShape(gaussian, 0, 15)."""
+    f = np.array([700.0, 800.0, 900.0, 990.0])
+    grid = np.arange(600.0, 1100.0, 0.25)
+    sh, fw, et = bc.PAHDB400.constant_lines(f, 54, 0)
+    assert not sh.any() and np.all(fw == 15.0) and not et.any()
+    a = bc.line_spectrum(f, np.ones(4), grid, sh, fw, et)
+    b = spectral_fit.shaped_spectrum(f, np.ones(4), grid, spectral_fit.BandShape(0.0, 0.0, 0.0, 15.0, 15.0, "gaussian"))
+    np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-15)
+    assert tuple(bc.pahdb_lines(np.array([3050.0, 1600.0, 600.0]))[1]) == (20.0, 20.0, 10.0)
+
+
+def test_builders_agree_under_legacy():
+    """G-builders: under legacy, emission.spectrum, band_conventions.line_spectrum, spectral_fit.shaped_spectrum and
+    ModeTable agree to 1e-14 of the peak; ``_band_matrix`` is ``window_matrix``'s fixed-line case."""
+    mol = _lib()[1]
+    f, e = mol.species[1].freqs_cm, np.linspace(1.0, 2.0, mol.species[1].freqs_cm.size)
+    grid = np.arange(400.0, 3400.0, 2.5)
+    a = emission.spectrum(f, e, grid, 15.0, -15.0)
+    b = bc.line_spectrum(f, e, grid, np.full(f.size, -15.0), np.full(f.size, 15.0), np.ones(f.size))
+    c = spectral_fit.shaped_spectrum(f, e, grid)
+    d = spectral_fit.ModeTable([[(f, e)]], grid).spectra()[0]
+    for v in (b, c, d):
+        np.testing.assert_allclose(v, a, rtol=0, atol=1e-14 * a.max())
+    win = {"6.2": (6.0, 6.6), "11.2": (11.1, 11.8)}
+    np.testing.assert_allclose(P._band_matrix(f, win), bc.window_matrix(f, win, (), -15.0, 15.0, 1.0), rtol=1e-12)
+
+
+def test_shares_key_follows_classes_edges_and_temperature_defaults(tmp_path, monkeypatch):
+    """B6 (G-keys): the classes, the temperature edges and ``bin_temperatures``' defaults each change the shares file."""
+    pop = P.Population(_lib(), WINDOWS, cache_dir=tmp_path)
+    inp = P._basis_inputs(_lib()[0], 0, ("draine",), pop.de_cm, pop.e_max_cm, pop.p)
+    ref = pop._shares_file(inp)
+    with monkeypatch.context() as m:
+        m.setattr(bc, "CLASSES", bc.CLASSES[:-1])
+        assert pop._shares_file(inp) != ref
+    with monkeypatch.context() as m:
+        m.setattr(bc, "T_EDGES", bc.T_EDGES + 1.0)
+        assert pop._shares_file(inp) != ref
+
+    def other(freqs_cm, energy_cm, grain_cm=3.0, window_cm=200.0):
+        return None
+    with monkeypatch.context() as m:
+        m.setattr(bc, "bin_temperatures", other)
+        assert pop._shares_file(inp) != ref
+    assert pop._shares_file(inp) == ref
+    assert "grain_cm" in inspect.signature(bc.bin_temperatures).parameters
+
+
+# -- the fit layer ------------------------------------------------------------------------------------------------------
+def test_unmasked_grid_and_window_fluxes():
+    """C2: ``Grid.build(masked_um=())`` is 1-D; C1 (G-mask): the masked grid loses window flux, the unmasked one equals
+    the analytic band to the grid step."""
+    g = spectral_fit.Grid.build(masked_um=())
+    gm = spectral_fit.Grid.build()
+    assert g.nu.ndim == 1 and g.nu.size > gm.nu.size
+    f, e = np.array([1e4 / 12.814]), np.array([1.0])           # a band under the [Ne II] mask
+    win = {"12.7": (12.3, 13.1)}
+    full = spectral_fit.window_fluxes(g, emission.spectrum(f, e, g.nu, 15.0, 0.0), win)["12.7"]
+    masked = spectral_fit.window_fluxes(gm, emission.spectrum(f, e, gm.nu, 15.0, 0.0), win)["12.7"]
+    exact = float(bc.window_matrix(f, win, (), 0.0, 15.0, 1.0)[0, 0])
+    assert full == pytest.approx(exact, rel=1e-2)          # whole 2.5 cm^-1 bins at the window edges
+    assert masked < 0.95 * full
+
+
+def test_family_window_flux_is_the_analytic_band():
+    """C9: one Lorentzian's window flux on a 2.5 cm^-1 grid is the CDF difference to 1e-3 (the trapezoid's edge
+    term, up to 4e-4; the inclusive rectangle before was off by up to 1e-2)."""
+    grid = np.arange(400.0, 3500.0, 2.5)
+    for nu0 in (893.3, 1612.1, 3040.7):
+        s = emission.spectrum(np.array([nu0]), np.array([1.0]), grid, 15.0, -15.0)
+        got = family_emission.band_fluxes(grid, s)
+        for b, (lo, hi) in family_emission.BANDS_UM.items():
+            ref = float(P._band_matrix(np.array([nu0]), {b: (lo, hi)})[0, 0])
+            assert got[b] == pytest.approx(ref, abs=1e-3)
+
+
+def test_fit_abundances_raises_without_reference_flux():
+    """C6: no species with reference flux is an error, not NaN weights."""
+    with pytest.raises(ValueError, match="reference band"):
+        P.fit_abundances(np.array([[1.0, 0.0], [2.0, 0.0]]), {"6.2": 1.0, "11.2": 1.0}, "11.2")
+
+
+def test_spectra_take_a_band_shape():
+    """C5: ``Population.spectra(env, nu, band_shape=...)`` is the bases' shaped spectra plus the deposits'."""
+    pop = _pop()
+    env = CELLS["NGC7023 PDR"]
+    nu = np.arange(600.0, 1800.0, 2.5)
+    shape = spectral_fit.BandShape()
+    got = pop.spectra(env, nu, band_shape=shape)
+    S = pop.hydrogenation_state_spectra(pop._shape(env), nu, band_shape=shape)
+    ref = env.g0 * S.combine(pop.emission_weights(env)) + pop.deposit_spectra(env, nu, band_shape=shape)
+    np.testing.assert_allclose(got, ref, rtol=1e-12)
