@@ -321,11 +321,12 @@ The laboratory results do not settle it. Ekern et al. (1997, 1998) dehydrogenate
 interstellar environment, and measured no critical size. Zhen et al. (2014) saw C$_{60}$H$_{22}^+$ and C$_{66}$H$_{26}^+$ lose
 all their H before they lose carbon.
 
-## Sequential losses (opt-in)
+## Sequential losses (the default)
 
-By default a molecule that has lost H restarts cold: the energy it keeps ($E - E_0$ minus the kinetic energy of the atom)
-is discarded, and every loss event removes one H or one H₂. Setting `loss_products = "sequential"` lets the product keep
-that energy and lose again within the same event. After a loss from energy $E$ the product starts from
+With `loss_products = "cold"` a molecule that has lost H restarts cold: the energy it keeps ($E - E_0$ minus the kinetic
+energy of the atom) is discarded, and every loss event removes one H or one H₂. The default, `loss_products =
+"sequential"` (since clean-up topic 8), lets the product keep that energy and lose again within the same event, on both
+chains: the joint chain takes the same events, charge by charge. After a loss from energy $E$ the product starts from
 
 $$
 E' = \max\bigl(E - E_0 - {\rm KER},\ 0\bigr),
@@ -628,7 +629,7 @@ Three modules of `pycalima.pahchem` serve this, without a reader in RAMSES:
 | `Params.addition_cation` | $1.4\times10^{-10}$ cm$^3$ s$^{-1}$ | any | Betts et al. (2006) |
 | `Params.addition_neutral_scale` | 1.0 | any | **ad hoc** factor on the neutral addition's $0.07\,\sigma_{\rm geo}\bar v$ (Andrews et al. 2016); a sensitivity knob |
 | `Params.associative_detachment` | `"dehydrogenated"` | `"all"` | which molecules' anions have PAH$^-$ + H (Demarais et al. 2012): the dehydrogenated molecules' charge distribution has it in both settings, the intact molecule's only with `"all"` ({doc}`charge-balance`); in the joint chain `"all"` also gives the intact and super-hydrogenated anions detachment, weighted by $\exp[-\max(EA - D, 0)/k_{\rm B}T]$ with $D$ = 1.40 eV, a lower bound on $D$ (a **bracket**) |
-| `Params.loss_products` | `"cold"` | `"sequential"` | the product restarts cold, or keeps $E - E_0 -$ KER and may lose again (opt-in) |
+| `Params.loss_products` | `"sequential"` | `"cold"` | the product keeps $E - E_0 -$ KER and may lose again, or restarts cold |
 | `Params.loss_ker` | `"klots"` | `"zero"`, a number [eV] | only with `"sequential"`: statistical, the upper bound for further losses, or a fixed value (Ling et al. 1995) |
 | `Params.hydrogen_chain` | `"charge_averaged"` | `"joint"` | the chain of this page; `"joint"` adds super-hydrogenated states and solves $(Z, N_{\rm H})$ together (opt-in) |
 | `Params.superh_levels` | 4 | 0 to 24 (`"deep"`: at most 24) | joint only: the top of the ladder, $N_{\rm H,0} + K$. Andrews et al. (2016)'s cap, **assumption**; deeper states are in the chain's `"at_cap"` share |

@@ -120,13 +120,12 @@ gives the details.
   C$_{54}$H$_{18}$ and C$_{96}$H$_{24}$, so the mapping can decide C$_{54}$H$_{18}$'s transition, and those modes are poor themselves
   (dehydrogenated modes, above). Modes along the dehydrogenation ladder would let the deep states have their own rates.
   ({doc}`hydrogenation`)
-- **Kinetic energy release and sequential losses.** By default the product of an H loss restarts cold. The opt-in
-  `loss_products="sequential"` keeps $E - E_0 -$ KER and lets it lose again, with a statistical KER. The only
-  measurements are Ling et al.'s (1995) for the pyrene cation (0.35 eV for H, 0.24 eV for the consecutive H, 0.61 eV for H$_2$), at
-  microseconds and high excess energy, none near threshold. The option stays off because the IR emission of a state comes from
-  a cascade without loss channels, which radiates the energy the losses remove (29 % of the absorbed power for
-  C$_{24}$H$_{12}^+$, +41 % in its IR). Measured KER distributions of H loss from PAH cations near threshold, and an
-  emission side that conserves the product's energy, would settle it. ({doc}`hydrogenation`)
+- **Kinetic energy release and sequential losses.** By default (since clean-up topic 8) the product of an H loss keeps
+  $E - E_0 -$ KER and may lose again, with a statistical KER, on both chains; the emission cascades take the losses as
+  sinks and the products re-emit, so the energy the losses remove is no longer radiated too. `loss_products="cold"`
+  restarts the product cold. The only measurements are Ling et al.'s (1995) for the pyrene cation (0.35 eV for H, 0.24 eV
+  for the consecutive H, 0.61 eV for H$_2$), at microseconds and high excess energy, none near threshold. Measured KER
+  distributions of H loss from PAH cations near threshold would settle it. ({doc}`hydrogenation`)
 - **No anchor for interstellar hydrogenation.** Montillaud et al. (2013) and Andrews et al. (2016) disagree by about two orders of
   magnitude on when C$_{54}$H$_{18}$ dehydrogenates; this model needs 2.9 to 3.4 orders of magnitude more $G_0/n({\rm H})$ than
   Montillaud et al. and keeps C$_{54}$H$_{18}$ intact in NGC 7023, where Andrews et al. find it partly dehydrogenated. Ekern et al.

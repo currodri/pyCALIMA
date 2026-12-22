@@ -103,17 +103,18 @@ class Params:
     # h2: West+18 Table 1 R15 perylene+, 4.58 +- 1.3 eV, dS 40 +- 69 (R22 DB[a,e]P: 4.46, 56); the direct channel only
     # (Castellanos+18a: H2 through aliphatic isomers dominates for N_C >= 32, not modelled)
     h2: tuple = (4.58, 40.0)
-    # population "charge_averaged" only: what an H or H2 loss leaves (clean-up topic 5a, F1; the user's D5 (c), opt-in
-    # until topic 8). "cold" (the default): the product starts cold, and every loss event removes one H or one H2.
-    # "sequential": the product keeps E - E0 - KER and may lose more H in the same event (``population.SeqCascade``),
-    # so the loss tables become rates of events removing n = 1 ... 4 H (``Population._seq_ladders``; n > 4 counted as 4
-    # and reported) and the chain takes -n jumps. ``loss_ker``: the kinetic energy each loss carries off, "klots" (k_B T
+    # population, both chains: what an H or H2 loss leaves (clean-up topic 5a, F1; the user's D5 (c), opt-in until topic
+    # 8). "sequential" (the default since topic 8, E2, the user's D1 "sequential + sinks"): the product keeps
+    # E - E0 - KER and may lose more H in the same event (``population.SeqCascade``), so the loss tables become rates of
+    # events removing n = 1 ... 4 H (``Population._seq_ladders``; n > 4 counted as 4 and reported), the chains take -n
+    # jumps (the joint chain the same events per charge, U27), and the emission cascades take the losses as sinks while
+    # the products re-emit (E1). "cold": the product starts cold, and every loss event removes one H or one H2. ``loss_ker``: the kinetic energy each loss carries off, "klots" (k_B T
     # of the product at E - E0, statistical: no PAH measurement besides Ling+95's MIKES KER of pyrene+, 0.24-0.35 eV for H
     # and 0.61 eV for H2, at microseconds and high excess energy), "zero" (the upper bound on further losses), or a
     # number [eV] (a test hook: a huge one gives "cold"). Ling+95 checked (p. 48: 0.35 / 0.24 / 0.61 eV, the second
     # field-free region of a ZAB-2F, microseconds); Hansen+24: the KER is statistical at the product temperature, with
     # the finite-heat-capacity correction E/2C
-    loss_products: str = "cold"
+    loss_products: str = "sequential"
     loss_ker: str | float = "klots"
     # the loss of an extra H of a super-hydrogenated state (both models; clean-up topic 5b, C1, C2):
     # - E0 (Z <= 0, Z > 0): Andrews+16 Table 2 from Bauschlicher & Ricca 2014 (C96H25, duo H); the lowest published value
