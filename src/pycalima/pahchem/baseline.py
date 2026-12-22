@@ -350,6 +350,12 @@ class Params:
     # thresholds of each N_H shifted by ip_shift_per_h (population, "Joint hydrogenation")
     hydrogen_chain: str = "charge_averaged"
     superh_levels: int = 4
+    # population "joint" only: the IR of the super-hydrogenated states N_H0 + j (clean-up topic 8, I1; the user's D5).
+    # "parent" (the default): they emit on the parent's modes (``emission_weights`` folds them into N_H0). "ch_split"
+    # (opt-in): each level its own cascade on the parent's modes with the aromatic C-H stretches' A x (N_H0 - j) / N_H0
+    # and 2j aliphatic C-H stretches at 2850-2950 cm^-1, each of r_z x the parent's mean aromatic A per bond
+    # (population.SUPERH_ALIPHATIC_RATIO: Yang+20 Table 9)
+    superh_emission: str = "parent"
     # population "joint" only: H addition to the intact and super-hydrogenated anions (N_H >= N_H0). Demarais+12 saw AD
     # only on dehydrogenated anions (C14H9- + H -> C14H10- "is not observed", flow tube at ~0.5 Torr He); Andrews+16 use
     # AD for anions; nothing is measured for H + intact anions. "none" (the default since clean-up topic 5b, the user's

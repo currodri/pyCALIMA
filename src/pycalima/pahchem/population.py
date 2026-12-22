@@ -3635,15 +3635,49 @@ def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, 
 DEEP_EMIT_VERSION = 1
 
 
-def _deep_emit_inputs(mol, z, shape, de_cm, e_max_cm, params):
-    """``_basis_inputs`` of (mol, z) and "deep": ((freqs, A, N_H), ...) of the states below the ladder, N_H0 - N_EMITTING
-    ... 1 on ``PAHSpecies.stripped`` and N_H = 0 on ``bare_species`` (clean-up topic 8, F1)."""
-    inp = _basis_inputs(mol, z, shape, de_cm, e_max_cm, params)
-    deep = []
-    for n in range(mol.nh - N_EMITTING, -1, -1):
-        s_ = bare_species(mol, z) if n == 0 else mol.species[z].stripped(n)
-        deep.append((np.asarray(s_.freqs_cm, dtype=float), _einstein_a(s_, params), n))
-    return inp | {"deep": tuple(deep)}
+#: per-bond intensity of an aliphatic over an aromatic C-H stretch, z <= 0 and z >= 1: Yang+20 Table 9, the means of
+#: their per-molecule ratios (the ratios of the means, 2.01 / 5.07, are the bracket); ``superh_modes``
+SUPERH_ALIPHATIC_RATIO = {"neutral": 1.98, "cation": 7.73}
+#: where ``superh_modes`` places the aliphatic C-H stretches [cm^-1] (Pauzat & Ellinger 01: 3.38-3.50 um)
+SUPERH_ALIPHATIC_CM = (2850.0, 2950.0)
+
+
+def superh_modes(freqs, einstein_a, nh0, j, z):
+    """(freqs, A) of the super-hydrogenated N_H0 + j on the parent's modes (``Params.superh_emission`` "ch_split"; clean-up
+    topic 8, I1): the aromatic C-H stretches (``molecule.CH_STRETCH_CM``) at A x (N_H0 - j) / N_H0 (``hydrogen_observables
+    .ch_counts``), and 2j aliphatic stretches spread evenly over SUPERH_ALIPHATIC_CM, each of SUPERH_ALIPHATIC_RATIO x the
+    parent's mean aromatic intensity per bond (intensity A / nu^2). The parent's other modes stay: the 3j modes a C-H bond
+    adds besides its stretch, and the softer skeleton, are not modelled."""
+    from pycalima.pahchem.molecule import CH_STRETCH_CM
+
+    f, a = np.asarray(freqs, dtype=float), np.asarray(einstein_a, dtype=float).copy()
+    st = (f >= CH_STRETCH_CM[0]) & (f < CH_STRETCH_CM[1])
+    s_bond = float(np.sum(a[st] / f[st] ** 2)) / nh0
+    a[st] *= (nh0 - j) / nh0
+    f_ali = np.linspace(*SUPERH_ALIPHATIC_CM, 2 * j)
+    r = SUPERH_ALIPHATIC_RATIO["neutral" if z <= 0 else "cation"]
+    return np.concatenate([f, f_ali]), np.concatenate([a, r * s_bond * f_ali ** 2])
+
+
+def _extra_members(mol, z, params, deep):
+    """((freqs, A, N_H), ...): the states ``deep_state_emission`` follows for (mol, z): with ``deep`` those below the
+    ladder, N_H0 - N_EMITTING ... 1 on ``PAHSpecies.stripped`` and N_H = 0 on ``bare_species`` (F1); with
+    ``Params.superh_emission`` "ch_split" the super-hydrogenated N_H0 + 1 ... N_H0 + superh_levels (``superh_modes``, I1)."""
+    out = []
+    if deep:
+        for n in range(mol.nh - N_EMITTING, -1, -1):
+            s_ = bare_species(mol, z) if n == 0 else mol.species[z].stripped(n)
+            out.append((np.asarray(s_.freqs_cm, dtype=float), _einstein_a(s_, params), n))
+    if params.superh_emission == "ch_split":
+        sp = mol.species[z]
+        for j in range(1, int(params.superh_levels) + 1):
+            out.append((*superh_modes(sp.freqs_cm, _einstein_a(sp, params), mol.nh, j, z), mol.nh + j))
+    return tuple(out)
+
+
+def _deep_emit_inputs(mol, z, shape, de_cm, e_max_cm, params, deep=True):
+    """``_basis_inputs`` of (mol, z) and "deep": ``_extra_members`` (clean-up topic 8, F1 and I1)."""
+    return _basis_inputs(mol, z, shape, de_cm, e_max_cm, params) | {"deep": _extra_members(mol, z, params, deep)}
 
 
 def _deep_emit_key(inp):
@@ -4508,6 +4542,10 @@ class Population:
             raise ValueError(f"superh_levels must be an integer >= 0, not {params.superh_levels!r}")
         if params.hydrogen_chain == "joint":
             _check_superh(params)
+        if params.superh_emission not in ("parent", "ch_split"):
+            raise ValueError(f"superh_emission must be 'parent' or 'ch_split', not {params.superh_emission!r}")
+        if params.superh_emission == "ch_split" and params.hydrogen_chain != "joint":
+            raise ValueError('superh_emission "ch_split" needs hydrogen_chain "joint" (the other chain has no super-H states)')
         aliphatic = [m for m in given if m.edges.get("aliphatic", 0) > 0]
         if aliphatic:
             import warnings
@@ -5951,14 +5989,16 @@ class Population:
         """``deep_state_emission`` of every live state under ``shape``: from memory, the disk cache (``cache_dir``/deep_emit)
         or computed in parallel."""
         todo = []
+        deep = self._deep_on()
         for mol in self.library:
-            if mol.nh < N_EMITTING:
-                continue
             for z in self._live_charges(mol, shape):
-                ck = ("deep_emit", shape, z, self.de_cm, self.e_max_cm, self.p)
+                ck = ("deep_emit", shape, z, self.de_cm, self.e_max_cm, self.p, deep)
                 if ck in mol._cache:
                     continue
-                inp = _deep_emit_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p)
+                inp = _deep_emit_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, deep)
+                if not inp["deep"]:
+                    mol._cache[ck] = ((), ())
+                    continue
                 f = None if self.cache_dir is None else self.cache_dir / "deep_emit" / f"{_deep_emit_key(inp)}.npz"
                 if f is not None and f.exists():
                     with np.load(f) as d:
@@ -5990,34 +6030,41 @@ class Population:
         """[(s, z, ((freqs, A, N_H), ...), ((IR per mode, RF), ...))] of every live state with states below the ladder;
         none without ``deep_emission``."""
         out = []
-        if not (self.deep_emission and self.dehydrogenated_emission):
+        if not (self._deep_on() or self.p.superh_emission == "ch_split"):
             return out
         self.prepare_deep_emission(shape)
         for s, mol in enumerate(self.library):
-            if mol.nh < N_EMITTING:
-                continue
             for z in self._live_charges(mol, shape):
-                deep, r = mol._cache[("deep_emit", shape, z, self.de_cm, self.e_max_cm, self.p)]
-                out.append((s, z, deep, r))
+                deep, r = mol._cache[("deep_emit", shape, z, self.de_cm, self.e_max_cm, self.p, self._deep_on())]
+                if deep:
+                    out.append((s, z, deep, r))
         return out
+
+    def _deep_on(self):
+        return self.deep_emission and self.dehydrogenated_emission
 
     @_in_cell
     def deep_weights(self, env):
-        """[D[slot, j] per molecule]: the share of each molecule in charge slot and N_H = N_H0 - N_EMITTING - j (j over
-        ``_deep_emit_inputs``' "deep"), the states no ladder member holds: the joint shares with ``Params.hydrogen_chain =
-        "joint"``, else ``_charge_deh``'s f(Z) times the chain's f(N_H), as ``emission_weights`` splits the ladder's; 0
-        without ``deep_emission`` (the opt-in) or ``dehydrogenated_emission`` (clean-up topic 8, F1)."""
-        out = [np.zeros((len(self.zs), max(mol.nh - N_EMITTING + 1, 0))) for mol in self.library]
-        if not (self.deep_emission and self.dehydrogenated_emission):
+        """[D[slot, j] per molecule]: the share of each molecule in charge slot and the N_H of ``_extra_members``' j: the
+        states below the ladder with ``deep_emission`` (the opt-in, with ``dehydrogenated_emission``; F1) and the
+        super-hydrogenated ones with ``Params.superh_emission`` "ch_split" (I1). The joint shares with
+        ``Params.hydrogen_chain = "joint"``, else ``_charge_deh``'s f(Z) times the chain's f(N_H), as ``emission_weights``
+        splits the ladder's."""
+        K = int(self.p.superh_levels) if self.p.superh_emission == "ch_split" else 0
+        nhs = [(list(range(mol.nh - N_EMITTING, -1, -1)) if self._deep_on() else []) + [mol.nh + j for j in range(1, K + 1)]
+               for mol in self.library]           # the N_H of ``_extra_members``, in its order
+        out = [np.zeros((len(self.zs), len(n))) for n in nhs]
+        if not any(nhs):
             return out
         if self._joint_on():
-            for s, ((lo, F, *_), mol) in enumerate(zip(self._joint_distributions(env), self.library)):
-                for j, n in enumerate(range(mol.nh - N_EMITTING, -1, -1)):
-                    out[s][lo:lo + F.shape[0], j] = F[:, n]
+            for s, (lo, F, *_) in enumerate(self._joint_distributions(env)):
+                for j, n in enumerate(nhs[s]):
+                    if n < F.shape[1]:
+                        out[s][lo:lo + F.shape[0], j] = F[:, n]
             return out
         f_deh = self._charge_deh(env)
-        for s, (p, mol) in enumerate(zip(self._chain_distributions(env), self.library)):
-            for j, n in enumerate(range(mol.nh - N_EMITTING, -1, -1)):
+        for s, p in enumerate(self._chain_distributions(env)):
+            for j, n in enumerate(nhs[s]):
                 out[s][:, j] = f_deh[s] * p[n]
         return out
 
@@ -7309,7 +7356,8 @@ class Population:
         ``dehydrogenated_emission`` the charge fractions times ``hydrogenation_fractions`` (charge and hydrogenation
         taken as independent within the intact and the dehydrogenated molecules, as in the chain): k = 0 on
         ``charge_matrix``'s f(Z), k >= 1 on ``_charge_deh``'s (clean-up topic 5a, D1); or with ``Params.hydrogen_chain =
-        "joint"`` the joint shares, the super-hydrogenated states in k = 0; otherwise f(Z) at k = 0."""
+        "joint"`` the joint shares, the super-hydrogenated states in k = 0 (with ``Params.superh_emission`` "ch_split" in
+        ``deep_weights`` instead); otherwise f(Z) at k = 0."""
         f = self.charge_matrix(env)
         if self._joint_on() and self.dehydrogenated_emission:       # the joint shares, not a product
             W = np.zeros((len(self.library), len(self.zs), N_EMITTING))
@@ -7317,7 +7365,8 @@ class Population:
                 rows = slice(lo, lo + F.shape[0])
                 for k in range(min(N_EMITTING, mol.nh)):
                     W[s, rows, k] = F[:, mol.nh - k]
-                W[s, rows, 0] += F[:, mol.nh + 1:].sum(axis=1)     # the super-hydrogenated states emit as the parent
+                if self.p.superh_emission != "ch_split":            # else they emit their own (``deep_weights``)
+                    W[s, rows, 0] += F[:, mol.nh + 1:].sum(axis=1)  # the super-hydrogenated states emit as the parent
             return W
         if not self.dehydrogenated_emission:
             h = np.zeros((len(self.library), N_EMITTING))

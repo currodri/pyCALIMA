@@ -144,6 +144,39 @@ def test_deep_states_emit_what_the_ladder_leaves_when_asked(cell):
     assert np.any(on["ir_deep"] > 0.5 * on["absorbed"])          # coronene below its ladder in both cells
 
 
+def test_superh_modes_split_the_ch_stretch():
+    """G-superH (I1): per-bond aliphatic / aromatic C-H stretch intensity (A / nu^2) = SUPERH_ALIPHATIC_RATIO to 1e-12;
+    coronene +4's aromatic stretches hold 8/12 of the parent's A; the other modes are the parent's."""
+    from pycalima.pahchem.molecule import CH_STRETCH_CM
+
+    mol = _lib()[0]
+    for z, r in ((0, P.SUPERH_ALIPHATIC_RATIO["neutral"]), (1, P.SUPERH_ALIPHATIC_RATIO["cation"])):
+        sp = mol.species[z]
+        f0, a0 = np.asarray(sp.freqs_cm), np.asarray(P._einstein_a(sp, Params()))
+        f, a = P.superh_modes(f0, a0, mol.nh, 4, z)
+        n = f0.size
+        st = (f0 >= CH_STRETCH_CM[0]) & (f0 < CH_STRETCH_CM[1])
+        assert f.size == n + 8 and np.array_equal(f[:n], f0) and np.array_equal(a[:n][~st], a0[~st])
+        assert a[:n][st].sum() == pytest.approx(a0[st].sum() * 8 / 12, rel=1e-12)
+        per_aro = np.sum(a0[st] / f0[st] ** 2) / mol.nh
+        assert a[n:] / f[n:] ** 2 == pytest.approx(np.full(8, r * per_aro), rel=1e-12)
+
+
+def test_superh_states_emit_their_own_modes_under_ch_split():
+    """I1: with "ch_split" the super-hydrogenated shares leave ``emission_weights``' N_H0 for ``deep_weights`` (the
+    total unchanged), and the cell still closes (G-E1, G-E2)."""
+    env = CELLS["NGC7023 PDR"]
+    joint = Params(hydrogen_chain="joint")
+    a, b = _pop(joint), _pop(Params(hydrogen_chain="joint", superh_emission="ch_split"))
+    Wa, Wb, Db = a.emission_weights(env), b.emission_weights(env), b.deep_weights(env)
+    for s in range(len(a.library)):
+        assert Wa[s].sum() == pytest.approx(Wb[s].sum() + Db[s].sum(), rel=1e-12)
+    B = b.energy_budget(env)
+    assert np.all(np.abs(B["closure"]) <= 3e-4 * B["absorbed"])
+    with pytest.raises(ValueError):
+        P.Population(_lib(), WINDOWS, params=Params(superh_emission="ch_split"))
+
+
 def test_population_rf_is_zero_without_levels_and_booked_with_them():
     """B7: at the default ``rf_levels`` no state has levels and RF is 0 in the books."""
     B = _pop().energy_budget(CELLS["NGC7023 PDR"])
