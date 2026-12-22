@@ -24,7 +24,8 @@ The laws, per class of the scaled frequency (``CLASSES``):
   - CC 6.2 (1500-1800): pahchem's fit to Mai+25, -0.056 (coronene lab -0.038 / dT_cl/dT 0.70 = -0.054);
   - 7.7 (1200-1500) and 8.6 (1000-1200): -0.034 and -0.012: Pech+02 Table 2 (coronene: -2.4e-2, -8.4e-3) divided by
     pahchem's dT_cl/dT = 0.70;
-  - CH (2600-3300): 0.75 x the pahchem fit to Mai+25 by N_C (energy matching overshoots Joblin+95 Table 1, four
+  - CH (2600-3300): the pahchem fit to Mai+25 by N_C, x1.0 (clean-up topic 8, G3; until then x0.75, CH_MAI_FACTOR,
+    kept as an ad hoc bracket: energy matching overshoots Joblin+95 Table 1, four
     molecules: naphthalene, pyrene, coronene, ovalene, whose peak and half-max slopes differ by up to 25 %, by
     x1.2-1.4; Joblin+94 was cited for x1.0, but it holds no temperature series: one gas temperature per molecule
     (570-820 K) against the 300 K solid and the 4 K Ne matrix, Tables 1-6, checked in clean-up topic 8; the bracket is
@@ -54,7 +55,7 @@ The laws, per class of the scaled frequency (``CLASSES``):
   (908.6 cm^-1) already sits on the v4.00 cation solos.
 - **Other modes** (< 600, 1800-2600 cm^-1): no shift, Lorentzian FWHM 5 cm^-1 (no law; outside every band window).
 
-Assumed, not sourced: the CH factor 0.75 (ad hoc, a bracket), the neutral laws for ions (Oomens+03's naphthalene+ is within ~30 %), the
+Assumed, not sourced: the CH factor 0.75 (ad hoc, a bracket; 1.0 the default), the neutral laws for ions (Oomens+03's naphthalene+ is within ~30 %), the
 trio/quartet mean, and Mai+25's N_C bins. Sources and measurements: ``results/pahchem/band_profiles_2026-10-26``
 (README Sects. 5 and 7, conventions.toml).
 """
@@ -82,6 +83,7 @@ MAI_SLOPE = {"ch": (-0.062, -0.065, -0.089, -0.096, -0.108),
              "trioquartet": (-0.012, -0.0035, -0.0085, 0.0, -0.002)}
 MAI_WIDTH_SLOPE = {"solo": (0.015, 0.013, 0.007, 0.006, 0.005), "duo": (0.010, 0.013, 0.006, 0.005, 0.005),
                    "trioquartet": (0.013, 0.017, 0.006, 0.005, 0.007)}
+#: the ad hoc bracket of the CH slope (module docstring): ``BandConvention.ch_factor`` takes 1.0 since clean-up topic 8 (G3)
 CH_MAI_FACTOR = 0.75
 OOP_W0 = 2.6
 #: classical slope chi'_cl [cm^-1/K] and width w0 + w1 T (quantum) and eta of the non-oop classes
@@ -131,7 +133,7 @@ class BandConvention:
     name: str
     kind: str = "tdep"
     t_map: object = "energy"
-    ch_factor: float = CH_MAI_FACTOR
+    ch_factor: float = 1.0
     solo_offset_cm: float = 3.0
     cation_solo_offset_cm: float = 0.0
 

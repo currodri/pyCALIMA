@@ -226,6 +226,26 @@ def test_tdep_class_without_shares_takes_the_sourced_lines():
     assert np.trapezoid(s, grid) == pytest.approx(on.sum(), rel=1e-3)
 
 
+def test_ch_factor_one_scales_the_ch_shift_and_keeps_the_33_window():
+    """G3 (D3b): the CH slope at x1.0 is the x0.75 bracket's / 0.75 on every CH mode, the other classes unchanged, and
+    the 3.3 window flux of coronene's modes moves by less than 1e-3."""
+    from dataclasses import replace
+
+    sp = _lib()[0].species[0]
+    f, a = np.asarray(sp.freqs_cm), np.asarray(sp.einstein_a)
+    old = replace(bc.SOURCED, ch_factor=bc.CH_MAI_FACTOR)
+    s1, w1, e1 = bc.SOURCED.constant_lines(f, 24, 0)
+    s0, w0, e0 = old.constant_lines(f, 24, 0)
+    ch = bc.mode_classes(f) == 0
+    assert np.any(ch) and bc.SOURCED.ch_factor == 1.0
+    assert s1[ch] == pytest.approx(s0[ch] / bc.CH_MAI_FACTOR, rel=1e-12)
+    assert np.array_equal(s1[~ch], s0[~ch]) and np.array_equal(w1, w0) and np.array_equal(e1, e0)
+    win = {"3.3": (3.20, 3.36)}
+    p = a * f
+    m1, m0 = (bc.window_matrix(f, win, (), sh, w1, e1)[:, 0] for sh in (s1, s0))
+    assert p @ m1 == pytest.approx(p @ m0, rel=1e-3)
+
+
 def test_pahdb400_is_the_gaussian_bandshape_without_shift():
     """G1: PAHDB400 lines are unshifted Gaussians of 20/15/10 cm^-1; at 10-15 um equal to BandShape(gaussian, 0, 15)."""
     f = np.array([700.0, 800.0, 900.0, 990.0])
