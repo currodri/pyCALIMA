@@ -46,7 +46,8 @@ def _pop(params):
 def h_budget(net, F):
     """{"net", "uptake", "atoms", "protons", "h2", "er"} [H s^-1]: sum dN_H x flux, the H taken up (dN_H > 0), and the H
     released as atoms, in protons, in photolytic H2 (two each) and by Eley-Rideal abstraction (one H of the molecule
-    each, the other from the gas)."""
+    each, the other from the gas). A sequential event (clean-up topic 8, E2) of n H with h H2 releases h H2 and
+    n - 2h atoms."""
     out = dict.fromkeys(("net", "uptake", "atoms", "protons", "h2", "er"), 0.0)
     for p in net.processes:
         flux = float((F * p.rate).sum())
@@ -57,13 +58,13 @@ def h_budget(net, F):
             if p.name.startswith("Eley-Rideal"):
                 assert p.dnh == -1 and p.h2_released == 1
                 out["er"] += flux
-            elif p.h2_released:
-                assert p.dnh == -2 * p.h2_released
-                out["h2"] += p.h2_released * flux
             elif "proton" in p.name:
+                assert p.h2_released == 0
                 out["protons"] += -p.dnh * flux
             else:
-                out["atoms"] += -p.dnh * flux
+                assert -p.dnh >= 2 * p.h2_released
+                out["h2"] += p.h2_released * flux
+                out["atoms"] += (-p.dnh - 2 * p.h2_released) * flux
     return out
 
 
@@ -106,11 +107,12 @@ def test_joint_observables_equal_public_functions(chain, cell):
 @pytest.mark.slow
 def test_joint_gth_matches_mpmath():
     """The banded GTH solve (``PAHNetwork.steady_state_closed``) of C54H18's deep chain (8 levels) in the dense cell,
-    whose shares span 1e-118 ... 1, against a 200-digit dense LU solve of the same closed class: ln F within 1e-10
-    (the code scan found 1.4e-14; a float64 dense solve is off by x2400 there)."""
+    whose shares span 1e-118 ... 1 with cold products, against a 200-digit dense LU solve of the same closed class: ln F
+    within 1e-10 (the code scan found 1.4e-14; a float64 dense solve is off by x2400 there)."""
     mp = pytest.importorskip("mpmath")
     mp.mp.dps = 200
-    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS, params=replace(Params(), **CHAINS["deep K8"]))
+    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS,                     # cold products: the stiffest chain (the
+                       params=replace(Params(loss_products="cold"), **CHAINS["deep K8"]))  # sequential default spans 1e-90)
     net, = pop.joint_networks(CELLS["dense (topic 4)"])
     F = net.steady_state_closed()
     R = net.transition_matrix()

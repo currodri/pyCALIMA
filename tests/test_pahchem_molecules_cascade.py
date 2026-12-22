@@ -230,7 +230,8 @@ def _coronene_cation_inputs(levels=()):
     from pycalima.pahchem import dos
 
     mol = population.extend_ladder(next(m for m in _v400() if m.name == "C24H12 (18)"))
-    inp = population._basis_inputs(mol, 1, ("draine",), 100.0, 21.5 * dos.CM_PER_EV, Params())
+    inp = population._basis_inputs(mol, 1, ("draine",), 100.0, 21.5 * dos.CM_PER_EV,
+                                   Params(loss_products="cold"))        # sink-free (the default is sequential since topic 8)
     assert "rf_levels" not in inp                                        # the default (malloci07) gives none
     return mol, (inp | {"rf_levels": levels}) if levels else inp
 
@@ -294,7 +295,7 @@ def test_ion_responses_with_levels_above_their_grid():
 
     mol = next(m for m in _v400() if m.name == "C24H12 (18)")
     shape = ("draine",)
-    p = Params(rf_levels="uvlib")
+    p = Params(rf_levels="uvlib", loss_products="cold")    # sink-free bases (the default is sequential since topic 8)
     pop = population.Population([mol], {"all": (1.0, 1e4)}, params=p)
     flux, _ = pop.band_fluxes(Environment("test", 1e4, 5e4, 10.0, 500.0, 40000))
     assert np.all(np.isfinite(flux)) and np.all(flux > 0)

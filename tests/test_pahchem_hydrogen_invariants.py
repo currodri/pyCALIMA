@@ -66,9 +66,10 @@ def _captured(pop, env, monkeypatch):
 
 @pytest.fixture(scope="module")
 def chains():
-    """{cell: (pop, distributions, captured inputs)} at the defaults."""
+    """{cell: (pop, distributions, captured inputs)} with "cold" products (the chain of single steps these invariants
+    check; the default until clean-up topic 8, E2: the sequential chain's are in the "sequential" tests below)."""
     mp = pytest.MonkeyPatch()
-    pop = _pop()
+    pop = _pop(COLD)
     out = {cell: (pop, *_captured(pop, env, mp)) for cell, env in CELLS.items()}
     mp.undo()
     return out
@@ -143,7 +144,7 @@ HOT = Environment("hot", 1e-2, 1e4, 0.1, 3e4, None, ions=(("H+", 0.1),))
 def test_photon_and_deposit_sources_sum_to_the_chain_rates_in_hot_gas_with_anions(monkeypatch):
     """Review R5: ``test_photon_and_deposit_sources_sum_to_the_chain_rates`` where per_h > 0 and f, f_deh split (``HOT``):
     the intact molecule's per_h difference folded into lh[:, 0] is N_H0 (per_h(f) - per_h(f_deh))."""
-    pop = _pop(Params(hot_gas=True))
+    pop = _pop(Params(hot_gas=True, loss_products="cold"))           # the chain of single steps (as ``chains``)
     _, caps = _captured(pop, HOT, monkeypatch)
     assert np.abs(pop.charge_matrix(HOT) - pop._charge_deh(HOT)).max() > 0.5
     assert all(c[6] > 0.0 for c in caps)

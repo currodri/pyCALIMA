@@ -135,8 +135,9 @@ def test_default_population_is_the_legacy_convention():
     assert np.array_equal(a._hydrogenation_bands(shape), b._hydrogenation_bands(shape))
     nu = np.arange(600.0, 3300.0, 1.0)
     bas = a.basis(mol, 0, shape)
-    assert np.array_equal(a.state_spectra(shape, nu)[0, -a.zmin],
-                          population.emission.spectrum(bas.freqs_cm, bas.emitted, nu, 15.0, -15.0))
+    # the intact member's own lines and, under the default sequential products (clean-up topic 8, E1/E2), its products'
+    want = sum(population.emission.spectrum(f_, e_, nu, 15.0, -15.0) for f_, e_ in a._member_modes(bas)[0])
+    assert np.allclose(a.state_spectra(shape, nu)[0, -a.zmin], want, rtol=1e-12, atol=0.0)
 
 
 @pytest.mark.parametrize("name", ["sourced", "sourced_tdep"])
