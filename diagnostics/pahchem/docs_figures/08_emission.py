@@ -286,7 +286,12 @@ def fig_pdrs4all(gpdr, outdir):
         print("no G-PDR pickles in", gpdr)
         return
     templates = sorted({r[1] for r in rows})
-    tags = list(dict.fromkeys(r[0] for r in rows))
+    order = {"1": 0, "gas": 1, "matrix": 2}
+
+    def by_convention(tag):                         # convention, then stretch 1, gas, matrix
+        conv, stretch = tag.split(" / stretch ")
+        return conv, order.get(stretch, 3), stretch
+    tags = sorted(dict.fromkeys(r[0] for r in rows), key=by_convention)
     fig, axes = plt.subplots(1, 2, figsize=(10.0, 3.6))
     w = 0.8 / len(templates)
     for c, t in enumerate(templates):
@@ -297,6 +302,9 @@ def fig_pdrs4all(gpdr, outdir):
         axes[1].plot(x, [sel[g][3] for g in tags if g in sel], "o", ms=3, color=COL[c % len(COL)])
         axes[1].axhline(next(iter(sel.values()))[4], color=COL[c % len(COL)], lw=0.7, ls=":")
     axes[1].axhline(11.207, color="k", lw=0.7)
+    peaks = [r[3] for r in rows] + [r[4] for r in rows] + [11.207]      # the reference line inside the limits
+    pad = 0.05 * (max(peaks) - min(peaks))
+    axes[1].set_ylim(min(peaks) - pad, max(peaks) + pad)
     for ax in axes:
         ax.set_xticks(range(len(tags)), [g.replace("_", r"\_") for g in tags], rotation=90, fontsize=6)
         ticks(ax)
