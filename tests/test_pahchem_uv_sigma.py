@@ -82,17 +82,20 @@ def test_malloci_molecule_takes_the_nearest_computed_charge_and_scales():
 #: topic 6, E2: the pericondensed C2H2 channel (``Params.c2h2_peri``, on by default) enters this quartet-free molecule's
 #: Z = +1 inputs, so its Z = +1 keys move; with ``c2h2_peri=None`` they are E2's of topic 2 (BASE_KEYS_NO_PERI).
 #: Clean-up topic 8 moves all of them again, not by J1 (``uv_model_key`` of the default "octopus" near-IR is the old key):
-#: B1 (E_DEP's node below E_PH_MIN_EV, BASIS_VERSION 15), E1 (16) and review M1 (17, ``StateBasis.sink_total``)
-BASE_KEYS = {("default", 0): "e1991881d3dfcf6c92d9", ("default", 1): "da9c453b48af54151215",
-             ("li_draine", 0): "b44464eae4b028a1848b", ("li_draine", 1): "764b6f058ca60419cd66"}
-BASE_KEYS_NO_PERI = {("default", 1): "08cc658b96dbb779cc06", ("li_draine", 1): "0af75d4d2d230bdf99e6"}
+#: B1 (E_DEP's node below E_PH_MIN_EV, BASIS_VERSION 15), E1 (16) and review M1 (17, ``StateBasis.sink_total``), then
+#: E2's default ``loss_products="sequential"`` (the inputs carry the sinks; with "cold" the keys are those of M1:
+#: e1991881d3dfcf6c92d9, da9c453b48af54151215, b44464eae4b028a1848b, 764b6f058ca60419cd66; 08cc658b96dbb779cc06,
+#: 0af75d4d2d230bdf99e6)
+BASE_KEYS = {("default", 0): "5e2f08214fef36603f1b", ("default", 1): "ac066d354b3faefe4e7c",
+             ("li_draine", 0): "bce9c9aa8db375e42c51", ("li_draine", 1): "b53b07fe60757d60129a"}
+BASE_KEYS_NO_PERI = {("default", 1): "2ca582ec8229c0d5c5f3", ("li_draine", 1): "de7a3ac409ee79801786"}
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_li_draine_bases_keep_their_cache_keys():
     """The inputs always carry the cross section (clean-up topic 2), but the keys leave Li & Draine's out
     (``population._key_inputs``): a Li & Draine input keys as the same input without it, as before 2026-10-26. The keys
-    are pinned (BASE_KEYS): topic 2 changed none until E2, which changed all; topic 8 changed all (B1, E1, review M1)."""
+    are pinned (BASE_KEYS): topic 2 changed none until E2, which changed all; topic 8 changed all (B1, E1, review M1, the sequential default)."""
     sp = {z: _species(z) for z in (0, 1)}
     mol = population.Molecule("x", 24, 12, {"solo": 0, "duo": 12, "trio": 0, "quartet": 0}, sp, {0: 0, 1: 0}, 7.2,
                               ionisation_ev={0: 7.2, 1: 11.0})

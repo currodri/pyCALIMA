@@ -596,7 +596,7 @@ def test_bare_skeletons_cool_as_calibrated_and_are_destroyed_only_where_stripped
     assert np.array_equal(sp.freqs_cm, st.freqs_cm) and np.allclose(sp.einstein_a, st.einstein_a * a * small.nc ** b)
     assert all(c[0] != "fold" for c in population.bare_channels(small, Params()))
     assert any(c[0] == "fold" for c in population.bare_channels(population.extend_ladder(big), Params())) == (big.nc >= population.BARE_FOLD_MIN_NC)
-    pop = population.Population([small, big], WINDOWS)
+    pop = population.Population([small, big], WINDOWS, params=Params(loss_products="cold"))   # the chain of single steps
     d = {g: pop.destruction_rates(Environment("pdr", g, 1e4, 1.0, 500.0, 40000)) for g in (1e3, 1e5)}
     p0 = {g: [float(c[0]) for c in pop._chain_distributions(Environment("pdr", g, 1e4, 1.0, 500.0, 40000))] for g in d}
     bare = lambda r, s: sum(r[c[0]][s] for c in population.bare_channels(pop.library[s], pop.p))   # noqa: E731
@@ -843,7 +843,7 @@ def test_a_capture_deposits_the_threshold_and_the_electron_s_kinetic_energy():
         assert energy == pytest.approx(rate * ke[0, i + 1], rel=1e-12) and 0.5 < ke[0, i + 1] < 4.0
         assert baked > 0.0
         inp = population._response_inputs(pop.library[0], z, pop.de_cm, pop.e_max_cm, pop.p, "rec")
-        np.testing.assert_allclose(inp[-1], population.state_threshold(pop.library[0], z) + population.REC_KE_NODES_EV)
+        np.testing.assert_allclose(inp[6], population.state_threshold(pop.library[0], z) + population.REC_KE_NODES_EV)
 
 
 def test_past_an_emission_limited_top_a_molecule_emits_rather_than_exploding():
@@ -1211,10 +1211,10 @@ def test_deposit_spectra_carry_the_deposits_and_vanish_in_plain_chains(monkeypat
     from pycalima.pahchem.baseline import Params
 
     mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, params=Params(loss_products="cold"))   # the members' IR (no products)
     nu = np.linspace(200.0, 4000.0, 3801)
     pdr = Environment("pdr", 1e3, 1e4, 1.0, 500.0, 40000)
-    plain = Params(ionisation_heating=False, fission=False)       # protons carry part of the down flux, the bases assume none
+    plain = Params(ionisation_heating=False, fission=False, loss_products="cold")       # protons carry part of the down flux, the bases assume none
     ke = population.Population([mol], WINDOWS, params=plain).deposit_spectra(pdr, nu)
     full = pop.deposit_spectra(pdr, nu)                                     # the photoionisation products
     assert ke.sum() > 0.0 and full.sum() > ke.sum()
@@ -1868,8 +1868,12 @@ def test_chain_reproduces_the_baseline_network_given_its_rates():
 
 
 def _hydrogenation_pair():
+    from pycalima.pahchem.baseline import Params
+
     mols = [next(m for m in _library() if m.nc == n) for n in (24, 54)]
-    return (population.Population(mols, WINDOWS), population.Population(mols, WINDOWS, dehydrogenated_emission=False))
+    p = Params(loss_products="cold")             # every state emits what it absorbs (no products carry energy away)
+    return (population.Population(mols, WINDOWS, params=p),
+            population.Population(mols, WINDOWS, params=p, dehydrogenated_emission=False))
 
 
 def test_dehydrogenated_states_emit_what_they_absorb():
@@ -1946,7 +1950,7 @@ def test_odd_parents_alone_change_their_keys_and_shift_their_super_h_barriers():
     _, lib = _v400()
     even = next(m for m in lib if m.nh % 2 == 0 and m.nc <= 30)
     odd = next(m for m in lib if m.nh % 2 == 1 and m.nc <= 40)
-    p, e_max = Params(), 21.5 * population.dos.CM_PER_EV
+    p, e_max = Params(loss_products="cold"), 21.5 * population.dos.CM_PER_EV   # the layout without products' sinks
     ie = population._basis_inputs(even, 0, ("draine",), 100.0, e_max, p)
     io = population._basis_inputs(odd, 0, ("draine",), 100.0, e_max, p)
     assert "parent_odd" not in ie and io["parent_odd"] is True
@@ -2127,7 +2131,7 @@ def test_highly_charged_states_ionise_only_above_their_threshold_and_conserve_en
     from pycalima.pahchem import photo
     from pycalima.pahchem.baseline import Params
 
-    pop = population.Population(_ladder_molecules()[1:], WINDOWS)
+    pop = population.Population(_ladder_molecules()[1:], WINDOWS, params=Params(loss_products="cold"))   # sink-free bases
     mol = pop.library[0]
     z = next(z for z in mol.charges[:-1] if mol.ionisation_ev[z] > 25.0)
     th = mol.ionisation_ev[z]

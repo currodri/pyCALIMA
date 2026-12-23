@@ -167,7 +167,8 @@ def test_baseline_applies_ir_scale_once(pah_states):
 def test_population_honours_ir_scale_and_closes_the_energy():
     mol = next(m for m in _v400() if m.name == "C24H12 (18)")
     shape = ("draine",)
-    pops = {s: population.Population([mol], {"all": (1.0, 1e4)}, params=Params(ir_scale=s)) for s in (1.0, 2.0)}
+    pops = {s: population.Population([mol], {"all": (1.0, 1e4)}, params=Params(ir_scale=s, loss_products="cold"))
+            for s in (1.0, 2.0)}                                                    # sink-free bases
     keys = {s: population._basis_key(population._basis_inputs(p.library[0], 1, shape, p.de_cm, p.e_max_cm, p.p))
             for s, p in pops.items()}
     assert keys[1.0] != keys[2.0]
