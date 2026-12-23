@@ -126,13 +126,27 @@ def _molecule():
     return next(m for m in population.library_m20(path) if m.name == "C54H18 (37)")
 
 
-def test_default_population_is_the_legacy_convention():
+def test_default_population_is_the_sourced_tdep_convention():
+    """Clean-up topic 8, G2 (the user's D3a): the default band convention is "sourced_tdep" (``band_conventions.DEFAULT``;
+    "legacy" until then): the default population's bands and spectra are bitwise those of an explicit sourced_tdep one."""
     mol = _molecule()
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
     shape = population.field_shape(env)
     a = population.Population([mol], WINDOWS)
-    b = population.Population([mol], WINDOWS, band_convention="legacy")
+    b = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
+    assert bc.DEFAULT == "sourced_tdep" and a.band_convention is bc.SOURCED_TDEP
     assert np.array_equal(a._hydrogenation_bands(shape), b._hydrogenation_bands(shape))
+    nu = np.arange(600.0, 3300.0, 1.0)
+    assert np.array_equal(a.state_spectra(shape, nu), b.state_spectra(shape, nu))
+
+
+def test_legacy_bracket_is_the_lorentzian_of_the_members():
+    """The "legacy" bracket (the default until clean-up topic 8, G2): each state's spectrum is its members' modes as
+    Lorentzians of FWHM 15 cm^-1 shifted -15 cm^-1 (``emission.spectrum``)."""
+    mol = _molecule()
+    env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
+    shape = population.field_shape(env)
+    a = population.Population([mol], WINDOWS, band_convention="legacy")
     nu = np.arange(600.0, 3300.0, 1.0)
     bas = a.basis(mol, 0, shape)
     # the intact member's own lines and, under the default sequential products (clean-up topic 8, E1/E2), its products'

@@ -12,6 +12,8 @@ a FWHM and a profile (Lorentzian, or a pseudo-Voigt with Lorentzian fraction eta
   pahchem's cascade (``T_REP``): constant per class, no cascade needed.
 - ``SOURCED_TDEP``: each photon takes the laws at its own emission temperature, that of the cascade bin it leaves
   (Pech+02-style; ``Population`` builds the per-class temperature distributions, ``emission_temperature_shares``).
+  The default (``DEFAULT``) since clean-up topic 8, G2 (the user's D3a on the PDRs4All refit); ``LEGACY``, ``SOURCED``
+  and ``PAHDB400`` are named brackets.
 
 The laws, per class of the scaled frequency (``CLASSES``):
 
@@ -226,6 +228,11 @@ SOURCED_TDEP = BandConvention("sourced_tdep", kind="tdep")
 #: PAHdb v4.00's convention (clean-up topic 8, G1): the PDRs4All refit's control, without temperature physics
 PAHDB400 = BandConvention("pahdb400", kind="pahdb")
 CONVENTIONS = {c.name: c for c in (LEGACY, SOURCED, SOURCED_TDEP, PAHDB400)}
+#: ``Population``'s band convention by default (clean-up topic 8, G2; the user's D3a): on the Orion Bar refit (PDRs4All
+#: templates, stretch scale 1) it puts the atomic PDR's 11.2 um peak at 11.218 um (the gate: within 0.02 um of 11.207)
+#: with rms residual 0.250 against legacy's 0.339; "sourced" passes too (11.216, 0.269), "pahdb400" fails the peak
+#: (11.244) at the lowest residual (0.223). Before: "legacy"
+DEFAULT = "sourced_tdep"
 
 
 def get(name_or_convention):

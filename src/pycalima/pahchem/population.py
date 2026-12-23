@@ -4547,15 +4547,16 @@ class Population:
     the bands in ``local`` take off a linear baseline across their window, as
     the observations did (``_band_matrix``). ``cache_dir`` keeps the state
     bases on disk (None: memory only). ``band_convention`` (``band_conventions``; a name or a
-    ``BandConvention``) sets the band positions and profiles of the band fluxes and spectra; "legacy", the default,
-    is the Lorentzian 15 / -15 cm^-1 of ``_band_matrix``.
+    ``BandConvention``) sets the band positions and profiles of the band fluxes and spectra: by default
+    ``band_conventions.DEFAULT`` ("sourced_tdep" since clean-up topic 8, G2); "legacy" is the Lorentzian 15 / -15 cm^-1
+    of ``_band_matrix``.
 
     Recurrent fluorescence: population molecules get no Malloci+07 levels, so population RF is off unless
     ``Params.rf_levels="uvlib"`` (opt-in; it failed the C0 gate of 2026-12-13), pending clean-up topic 2.
     """
 
     def __init__(self, library, windows_um, local=(), de_cm=100.0, e_max_ev=21.5, params=Params(), cache_dir=None,
-                 dehydrogenated_emission=True, band_convention="legacy", deep_emission=False):
+                 dehydrogenated_emission=True, band_convention="sourced_tdep", deep_emission=False):
         from pycalima.pahchem import band_conventions
 
         self.band_convention = band_conventions.get(band_convention)

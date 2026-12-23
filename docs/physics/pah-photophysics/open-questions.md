@@ -6,10 +6,11 @@ gives the details.
 
 ## Decisions still open
 
-- **IR band shapes and positions.** The `legacy` convention puts the 11.2 µm
-  band at 11.39 µm. The sourced conventions change the 11.0/11.2 ratio by
-  about 2×, so band-ratio tests of the charge depend on the convention.
-  ({doc}`emission`)
+- **IR band shapes and positions.** The default `sourced_tdep` convention puts the
+  Orion Bar atomic PDR's 11.2 µm peak at 11.218 µm (observed 11.207 µm); the former
+  default, `legacy`, put it at 11.39 µm. The conventions change the 11.0/11.2 ratio by
+  about 2×, so band-ratio tests of the charge depend on the convention, and every
+  convention gives 11.0/11.2 4 to 15 times the observed ratio. ({doc}`emission`)
 - **UV band positions.** The neutrals' bands are shifted up by 0.4 eV, a calibration on seven measured bands
   in pyrene, ovalene and HBC (mean $-0.03$ eV, rms 0.18 eV); the ions are not shifted. A per-molecule shift
   from hybrid-functional spectra did not reproduce the measurements, so the choice between this and TD-LDA's

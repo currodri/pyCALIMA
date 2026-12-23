@@ -139,7 +139,8 @@ def _result_key(args):
                  shifts=repr(sorted(population.CALIBRATED_SHIFTS.items())), yield_euv=Params().yield_euv,
                  masks=repr(spectral_fit.MASKED_UM),
                  broad=repr(BROAD_START), card=json.dumps(conditions.load("orion_bar"), sort_keys=True),
-                 convention=repr(band_conventions.get(getattr(args, "band_convention", None) or "legacy")))
+                 convention=repr(band_conventions.get(getattr(args, "band_convention", None)
+                                                      or band_conventions.DEFAULT)))
     return hashlib.sha1(json.dumps(stamp, sort_keys=True).encode()).hexdigest()[:12]
 
 def observed_on_grid(lam, fnu, grid):
@@ -160,7 +161,7 @@ def run(args):
     shifts = {int(k): float(v) for k, v in (kv.split(":") for kv in args.ip_shift.split(",") if kv)}
     # --ip-shift replaces the default calibration (population.calibrate_thresholds): empty, the DFT thresholds
     lib = population.shift_thresholds(lib, shifts)
-    conv = getattr(args, "band_convention", None) or "legacy"
+    conv = getattr(args, "band_convention", None) or band_conventions.DEFAULT
     pop = population.Population(lib, FP.WINDOWS, cache_dir=FP.BASIS_CACHE, params=_params(args),
                                 dehydrogenated_emission=getattr(args, "hydrogenation", "emit") == "emit",
                                 band_convention=conv)
@@ -617,7 +618,8 @@ def main():
                          "at every cell (no hydrogenation constraint)")
     ap.add_argument("--band-convention", default=None, choices=sorted(band_conventions.CONVENTIONS),
                     help="the molecule columns under this band convention (Population.spectra), no shape fit; not with "
-                         "--fit-shape (the free reference). Default: legacy, as before")
+                         "--fit-shape (the free reference). Default: band_conventions.DEFAULT (sourced_tdep since "
+                         "clean-up topic 8, G2; legacy before)")
     ap.add_argument("--plot", action="store_true")
     ap.add_argument("--workers", type=int, default=min(len(C.TEMPLATES), os.cpu_count() or 1),
                     help="processes for the band-shape runs of --fit-shape, one template each (1: serial); "
