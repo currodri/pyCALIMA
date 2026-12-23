@@ -140,6 +140,31 @@ def test_default_population_is_the_legacy_convention():
     assert np.allclose(a.state_spectra(shape, nu)[0, -a.zmin], want, rtol=1e-12, atol=0.0)
 
 
+def test_tdep_window_memo_is_bitwise_the_unmemoised_path(monkeypatch):
+    """Clean-up topic 8, G2: ``Population._window_matrix`` memoises the "tdep" matrices (one shape at a time); the band
+    fluxes of two cells of a shape and of a cell of another shape are bitwise those built with the memo bypassed, the
+    matrices are built once per state and mode set, and a new shape replaces the memo."""
+    mol = _molecule()
+    cells = [Environment("a", 1e4, 5e4, 10.0, 500.0, 40000), Environment("b", 3e3, 1e4, 3.0, 300.0, 40000),
+             Environment("c", 1e4, 5e4, 10.0, 500.0, 25000)]
+    memo = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
+    calls = []
+    build = bc.tdep_window_matrix
+    monkeypatch.setattr(bc, "tdep_window_matrix",
+                        lambda *a: calls.append((memo._tdep_windows["shape"], a[3], a[1].tobytes())) or build(*a))
+    got = [memo.band_fluxes(e)[0] for e in cells]
+    assert len(calls) == len(set(calls)) and memo._tdep_windows["shape"] == population.field_shape(cells[2])
+
+    plain = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
+
+    def unmemoised(self, mol_, z, shape, freqs):
+        return build(self.band_convention, freqs, mol_.nc, z, self.windows, self.local,
+                     self.temperature_shares(mol_, z, shape))
+    monkeypatch.setattr(population.Population, "_window_matrix", unmemoised)
+    for e, g in zip(cells, got):
+        assert np.array_equal(plain.band_fluxes(e)[0], g)
+
+
 @pytest.mark.parametrize("name", ["sourced", "sourced_tdep"])
 def test_band_conventions_conserve_the_emitted_energy(name):
     """A window over the whole spectrum holds every state's IR power, as for the legacy lines."""

@@ -4609,6 +4609,7 @@ class Population:
         # Opt-in: the bare C24 skeleton that then dominates coronene in diffuse gas gives 6.2/11.2 of 9-32 (A3(ii))
         self.deep_emission = bool(deep_emission)
         self.local = tuple(local)
+        self._tdep_windows = {}                     # _window_matrix's memo of the "tdep" matrices (one shape)
         self.bands = tuple(self.windows)
         self.de_cm, self.e_max_cm = float(de_cm), e_max_ev * dos.CM_PER_EV
         self.cache_dir = None if cache_dir is None else Path(cache_dir)
@@ -4922,7 +4923,14 @@ class Population:
                 self._save_shares(f, W)
 
     def _window_matrix(self, mol, z, shape, freqs):
-        """M[i, band] of the population's band convention for modes ``freqs`` of ``mol`` at charge z."""
+        """M[i, band] of the population's band convention for modes ``freqs`` of ``mol`` at charge z.
+
+        The "tdep" matrices are memoised for the latest field shape (clean-up topic 8, G2): every deposit's members and
+        every environment of a shape ask for the same few mode sets, and each matrix is a sum of window matrices over the
+        temperature bins. The key holds all the matrix depends on: the molecule, the state's basis key (``_ckey``: shape,
+        z, the parameters, the thresholds), which sets its ``temperature_shares``, the modes' bytes, the convention, the
+        windows and ``local``. One shape at a time bounds the memory (v400 at the fits' 10 bands: ~0.4 GiB if every state
+        is live); the arrays are read-only (callers only contract them)."""
         from pycalima.pahchem import band_conventions as bc
 
         conv = self.band_convention
@@ -4931,8 +4939,20 @@ class Population:
         if conv.kind in ("constant", "pahdb"):
             sh, fw, et = conv.constant_lines(freqs, mol.nc, z)
             return bc.window_matrix(freqs, self.windows, self.local, sh, fw, et)
-        return bc.tdep_window_matrix(conv, freqs, mol.nc, z, self.windows, self.local,
-                                     self.temperature_shares(mol, z, shape))
+        mol = self._own(mol)
+        f = np.ascontiguousarray(freqs, dtype=float)
+        memo = self._tdep_windows
+        if memo.get("shape") != tuple(shape):
+            memo.clear()
+            memo["shape"] = tuple(shape)
+        ck = (mol.name, mol.nc, mol.nh) + self._ckey(shape, z, mol) + (
+            f.size, hashlib.sha1(f.tobytes()).hexdigest(), conv, tuple(self.windows.items()), tuple(self.local))
+        M = memo.get(ck)
+        if M is None:
+            M = bc.tdep_window_matrix(conv, f, mol.nc, z, self.windows, self.local, self.temperature_shares(mol, z, shape))
+            M.flags.writeable = False
+            memo[ck] = M
+        return M
 
     def _line_spectrum(self, mol, z, shape, freqs, emitted, nu, fwhm_cm, shift_cm):
         """IR power per cm^-1 on ``nu``: fixed Lorentzians (``fwhm_cm``, ``shift_cm``) if given, else the convention."""
