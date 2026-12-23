@@ -304,13 +304,16 @@ def line_spectrum(freqs_cm, strength, grid_cm, shift_cm, fwhm_cm, eta, chunk=409
 # -- emission temperatures ----------------------------------------------------------------------------
 def bin_temperatures(freqs_cm, energy_cm, grain_cm=2.0, window_cm=200.0):
     """T(E) [K] of the cascade bins: microcanonical (1/kT = d ln rho / dE, rho smoothed over ``window_cm``), canonical
-    where the count overflows or is empty."""
+    where the count is empty. Where the plain count would overflow float64 (large PAHs on high-energy grids, e.g. C150H30
+    in an EUV cell) it is tilted (``dos.count_tilt``), as the cascade's own rates are (``energy_me.CascadeModel``); before
+    clean-up topic 8, G2 such a state raised OverflowError. Untilted (beta 0) wherever the count fits, as before."""
     from pycalima.pahchem import dos
 
     e = np.asarray(energy_cm, dtype=float)
+    beta = dos.count_tilt(freqs_cm, e[-1] + window_cm, grain_cm)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        E, counts = dos.beyer_swinehart(freqs_cm, e[-1] + window_cm, grain_cm)
-        T = dos.microcanonical_temperature(E, dos.smoothed_log_density(E, counts, window_cm))
+        E, counts = dos.beyer_swinehart(freqs_cm, e[-1] + window_cm, grain_cm, beta=beta)
+        T = dos.microcanonical_temperature(E, dos.smoothed_log_density(E, counts, window_cm, beta=beta))
     T = np.interp(e, E, np.where(np.isfinite(T), T, -1.0))
     bad = ~(T > 0.0)
     if bad.any():

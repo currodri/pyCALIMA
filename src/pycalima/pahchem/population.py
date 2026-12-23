@@ -4969,12 +4969,14 @@ class Population:
         return bc.tdep_spectrum(conv, freqs, emitted, mol.nc, z, nu, self.temperature_shares(mol, z, shape))
 
     def _stack(self, shape):
-        """(k_up at G0 = 1, log k_H on K_H_G0_GRID, band power B[s, slot, band] at G0 = 1); 0 where absent."""
-        key = (shape, tuple(self.windows.items()), self.local, self.band_convention)
+        """(k_up at G0 = 1, log k_H on K_H_G0_GRID); 0 where absent. The band power is ``_stack_bands``: split off in
+        clean-up topic 8, G2, so that the charge solves, which need k_up alone, do not build the "tdep" convention's
+        temperature shares of every state."""
+        key = ("stack", shape)
         if key not in self._arrays:
             self.prepare(shape)
             n, m = len(self.library), len(self.zs)
-            k_up, B = np.zeros((n, m)), np.zeros((n, m, len(self.bands)))
+            k_up = np.zeros((n, m))
             lkh = np.full((n, m, K_H_G0_GRID.size), np.log(1e-300))
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
@@ -4982,8 +4984,21 @@ class Population:
                     i = z - self.zmin
                     k_up[s, i] = b.k_up
                     lkh[s, i] = np.log(np.maximum(b.k_h, 1e-300))
-                    B[s, i] = sum(e_ @ self._window_matrix(mol, z, shape, f_) for f_, e_ in self._member_modes(b)[0])
-            self._arrays[key] = (k_up, lkh, B)
+            self._arrays[key] = (k_up, lkh)
+        return self._arrays[key]
+
+    def _stack_bands(self, shape):
+        """B[s, slot, band]: each live state's band power at G0 = 1 (the population's convention); 0 where absent."""
+        key = (shape, tuple(self.windows.items()), self.local, self.band_convention)
+        if key not in self._arrays:
+            self.prepare(shape)
+            B = np.zeros((len(self.library), len(self.zs), len(self.bands)))
+            for s, mol in enumerate(self.library):
+                for z in self._live_charges(mol, shape):
+                    b = self.basis(mol, z, shape)
+                    B[s, z - self.zmin] = sum(e_ @ self._window_matrix(mol, z, shape, f_)
+                                              for f_, e_ in self._member_modes(b)[0])
+            self._arrays[key] = B
         return self._arrays[key]
 
     def _k_up(self, shape):
@@ -6891,7 +6906,7 @@ class Population:
             p = self.intact_fractions(env)[:, None]
             f = p * f_int + (1.0 - p) * f_deh
             ad_deh = (1.0 - p[:, 0]) * f_deh[:, 0] * ASSOCIATIVE_DETACHMENT * env.n_h
-        k_up, _, _ = self._stack(self._shape(env))
+        k_up = self._stack(self._shape(env))[0]
         photo_up = env.g0 * k_up
         photo_up[:, -1] = 0.0
         tops = np.array([max(m.charges) - self.zmin for m in self.library])

@@ -114,6 +114,26 @@ def test_tdep_window_matrix_at_one_temperature_is_the_window_matrix_there():
     assert np.allclose(M, bc.window_matrix(FREQS, WINDOWS, (), sh, fw, et))
 
 
+def test_bin_temperatures_tilt_where_the_count_overflows():
+    """Clean-up topic 8, G2: a large PAH on a high-energy grid (534 modes to 60 eV, where the plain state count
+    overflows float64) gets microcanonical bin temperatures from the tilted count, rising with E and within 2 % of the
+    canonical one at the top; on a grid where the plain count fits they are the untilted ones, bitwise."""
+    from pycalima.pahchem import dos
+
+    f = np.linspace(60.0, 3100.0, 534)
+    e = np.arange(0.0, 60.0 * dos.CM_PER_EV, 100.0)
+    assert dos.count_tilt(f, e[-1] + 200.0, 2.0) > 0.0                    # the plain count overflows here
+    T = bc.bin_temperatures(f, e)
+    assert np.all(np.diff(T[1:]) > 0.0)
+    assert T[-1] == pytest.approx(dos.canonical_temperature(f, e[-1:])[0], rel=0.02)
+    small = np.arange(0.0, 5.0 * dos.CM_PER_EV, 100.0)
+    assert dos.count_tilt(f, small[-1] + 200.0, 2.0) == 0.0                 # where it fits: the untilted count, as before
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        E, c = dos.beyer_swinehart(f, small[-1] + 200.0, 2.0)
+        ref = np.interp(small, E, dos.microcanonical_temperature(E, dos.smoothed_log_density(E, c, 200.0)))
+    np.testing.assert_array_equal(bc.bin_temperatures(f, small)[1:], ref[1:])
+
+
 # -- with the library -------------------------------------------------------------------------------------
 def _molecule():
     from pycalima._datasets import DatasetUnavailable
