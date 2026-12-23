@@ -59,7 +59,7 @@ discussed in the individual topic pages.
 
 | Process | Default | Page |
 |---|---|---|
-| UV absorption | `uv_cross_section = "octopus_library"` (Octopus TD-DFT library, neutrals shifted up 0.4 eV) | {doc}`absorption` |
+| UV absorption | `uv_cross_section = "octopus_library"` (Octopus TD-DFT library, neutrals shifted up 0.4 eV) | {doc}`absorption`, {doc}`octopus-library` |
 | Vibrational modes, cooling | `modes = "parent"`, `recurrent_fluorescence = True`, `rf_levels = "malloci07"` (RF in the baseline parents only; off in the population) | {doc}`molecules-cascade` |
 | Photoionisation yield | `yield_model = "jochims"`, `yield_cation = "wenzel"`, `yield_euv = "unity20"` (Coulomb window and double ionisation off: `coulomb_escape = "none"`, `double_ionisation = "none"`) | {doc}`photoionisation` |
 | Charge ladder | `charge_ladder = "cold_limit"`, `threshold_shifts = "dft_ladder"`, `threshold_calibration = "measured"` (per-step shifts, the ladder continued on the DFT step) | {doc}`photoionisation` |
@@ -94,6 +94,7 @@ the relevant page or leaves alternative prescriptions selectable through `Params
 
 molecules-cascade
 absorption
+octopus-library
 photoionisation
 charge-balance
 hydrogenation
