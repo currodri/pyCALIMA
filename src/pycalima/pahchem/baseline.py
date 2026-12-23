@@ -48,7 +48,10 @@ E_PH = np.linspace(5.0, 13.6, 345)
 #: lab / DFT ratio of the CH stretch to CH oop intensity, -0.29 dex: the median of 35 neutrals in the matrix-isolation
 #: calibration (check_lab_band_strengths.py: PAHdb v4.00 6-31G* against PAHdb experimental v3.10), calibrated on
 #: neutrals and applied to every charge. A matrix calibration, not for gas-phase emission (matrix and gas ratios
-#: disagree, Lemmens+23 Intro). Opt-in: the default ``stretch_scale`` is 1
+#: disagree, Lemmens+23 Intro). Opt-in: the default ``stretch_scale`` is 1, decided on the PDRs4All refit (clean-up
+#: topic 8, D4): at 1 the model's 3.3/(11.0+11.2) is 0.70 of the observed for sourced_tdep (0.56-0.80 across the band
+#: conventions), and "gas" and "matrix" lower it to 0.5-0.6 for a 2-4 % lower rms; the deficit is open (UNRESOLVED U57),
+#: "gas" and "matrix" are brackets
 MATRIX_STRETCH_SCALE = 10.0 ** -0.29
 #: the former name of MATRIX_STRETCH_SCALE (until 2026-12)
 LAB_STRETCH_SCALE = MATRIX_STRETCH_SCALE

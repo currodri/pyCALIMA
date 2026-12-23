@@ -290,6 +290,11 @@ isolation suppresses the stretch intensities. Both are calibrated on neutrals an
 gas-phase 3 $\mu$m band is redistributed by Fermi resonances (Maltseva et al. 2015, 2016), so a harmonic scale is
 an average over the band.
 
+The default of 1 was kept after the fit of the PDRs4All Orion Bar templates (clean-up topic 8). At 1 the model's
+3.3/(11.0+11.2) ratio is 0.70 of the observed one with the default band convention, and 0.56 to 0.80 across the
+conventions; the gas and matrix scales lower it to 0.5 to 0.6, for an rms residual only 2 to 4 % lower. The 3.3
+$\mu$m deficit is an open question ({doc}`open-questions`); the gas and matrix scales are brackets.
+
 A second factor, `Params.ir_scale`, multiplies every IR Einstein coefficient. It is **ad hoc**: a sensitivity
 knob (the entry "IR x3" of the sensitivity analysis), not a model. Anharmonic emission is expected to raise the
 IR rate by at most a factor 2 (Stockett et al. 2025). Both factors are applied in one place, `scaled_einstein_a`,

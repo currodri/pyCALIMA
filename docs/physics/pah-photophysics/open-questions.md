@@ -11,6 +11,11 @@ gives the details.
   default, `legacy`, put it at 11.39 µm. The conventions change the 11.0/11.2 ratio by
   about 2×, so band-ratio tests of the charge depend on the convention, and every
   convention gives 11.0/11.2 4 to 15 times the observed ratio. ({doc}`emission`)
+- **The 3.3 µm deficit.** With the PAHdb intensities as released (`stretch_scale = 1`),
+  the model's 3.3/(11.0+11.2) is 0.70 of the Orion Bar's (0.56 to 0.80 across the band
+  conventions); the gas-phase and matrix stretch scales make it weaker still. Gas-phase
+  stretch and out-of-plane intensities at PAHdb v4.00's level of theory would test it.
+  ({doc}`molecules-cascade`)
 - **UV band positions.** The neutrals' bands are shifted up by 0.4 eV, a calibration on seven measured bands
   in pyrene, ovalene and HBC (mean $-0.03$ eV, rms 0.18 eV); the ions are not shifted. A per-molecule shift
   from hybrid-functional spectra did not reproduce the measurements, so the choice between this and TD-LDA's
