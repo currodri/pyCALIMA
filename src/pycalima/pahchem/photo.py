@@ -456,8 +456,8 @@ def sigma_malloci_molecule(name, charge, energy_ev, nc=None) -> np.ndarray:
 #: "cut_1p1": none below NIR_CUT_EV, where no ion of N_C <= 24 is measured (Mattioda+05's Ar-matrix range starts at
 #: 0.7-2.5 um, its tables at 1.12 eV). Neutrals keep the model's under every choice. The two opt-ins are brackets.
 #: What the lab says over 1.12-1.80 eV (topic 8 literature check, f per ion): coronene+ f ~ 1e-2 (range 6e-3 to 3e-2; Ne
-#: and Ar matrices agree at 5-6e-3, Ehrenfreund+92 Table 3 and Mattioda+05, and a gas-phase check, Brechignac & Pino 99,
-#: within 1.5x), so "octopus" (6.1e-2) is 2-10x high there; pyrene+ ~8e-3 (4e-3 to 1.5e-2), "octopus" 1.4e-2 at the top;
+#: and Ar matrices agree at 5-6e-3, Ehrenfreund+92 Table 3 and Mattioda+05, and a gas-phase cross section at 457 nm,
+#: Useli-Bacchitta+10, is within 1.5x of the Ne one), so "octopus" (6.1e-2) is 2-10x high there; pyrene+ ~8e-3 (4e-3 to 1.5e-2), "octopus" 1.4e-2 at the top;
 #: C40-C50 ions 0.03-0.26 (Mattioda+05, lower limits: their ion counts are upper limits), between "octopus" (C42+ 0.23)
 #: and "dl07" (0.015, 2-4x low). Neither law fits every size
 NIR_IONS = ("octopus", "dl07", "cut_1p1")
