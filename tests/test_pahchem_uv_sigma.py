@@ -80,10 +80,13 @@ def test_malloci_molecule_takes_the_nearest_computed_charge_and_scales():
 #: (16641d0dfa47b7698b62, 0f735ac83499f5e26a5b, 63b6ea86a81902cf9d18, d00d1ba0b6fbef9603f8: topic 2's other changes
 #: kept every key); E2's photon grid from 0.5 eV (BASIS_VERSION 14, E_PH) changes all of them, these are its. Clean-up
 #: topic 6, E2: the pericondensed C2H2 channel (``Params.c2h2_peri``, on by default) enters this quartet-free molecule's
-#: Z = +1 inputs, so its Z = +1 keys move; with ``c2h2_peri=None`` they are E2's of topic 2 (BASE_KEYS_NO_PERI)
-BASE_KEYS = {("default", 0): "ba32caf20931023c3231", ("default", 1): "3913ce09c175303dcfc8",
-             ("li_draine", 0): "497bc072399256035f90", ("li_draine", 1): "480601d9bf154de100aa"}
+#: Z = +1 inputs, so its Z = +1 keys move; with ``c2h2_peri=None`` they are E2's of topic 2 (BASE_KEYS_NO_PERI). Topic 7
+#: follow-up 2: the "dft" law (8.05 eV / 70 at C24) moves the Z = +1 keys again; "trinquier17", topic 6's tuple, keeps
+#: topic 6's (BASE_KEYS_TOPIC6)
+BASE_KEYS = {("default", 0): "ba32caf20931023c3231", ("default", 1): "bf86c6261b61b724be43",
+             ("li_draine", 0): "497bc072399256035f90", ("li_draine", 1): "094bded2f3797c481bd2"}
 BASE_KEYS_NO_PERI = {("default", 1): "3327a3722511029c3073", ("li_draine", 1): "6f581200ad941d8a08b6"}
+BASE_KEYS_TOPIC6 = {("default", 1): "3913ce09c175303dcfc8", ("li_draine", 1): "480601d9bf154de100aa"}
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -104,6 +107,9 @@ def test_li_draine_bases_keep_their_cache_keys():
         q = replace(p, c2h2_peri=None)
         assert population._basis_key(population._basis_inputs(mol, 1, ("kurucz", 40000), 100.0, 21.5 * 8065.54, q)) \
             == BASE_KEYS_NO_PERI[(name, 1)], name
+        q = replace(p, c2h2_peri="trinquier17")
+        assert population._basis_key(population._basis_inputs(mol, 1, ("kurucz", 40000), 100.0, 21.5 * 8065.54, q)) \
+            == BASE_KEYS_TOPIC6[(name, 1)], name
 
 
 def test_li_draine_params_warn():

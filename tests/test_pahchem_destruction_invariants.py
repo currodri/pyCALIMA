@@ -13,7 +13,8 @@ import pytest
 
 from pycalima.pahchem import dos, impact, rates
 from pycalima.pahchem import population as P
-from pycalima.pahchem.baseline import CARBON_LOSS, Environment, Params
+from pycalima.pahchem.baseline import (C2H2_PERI_DFT, C2H2_PERI_DICATION, C2H2_PERI_NAMED, CARBON_LOSS, Environment,
+                                      Params, c2h2_peri_channel)
 
 NAMES = ("C22H14 (301)", "C24H12 (18)", "C54H18 (37)", "C96H24 (108)")
 WINDOWS = {"all": (1.0, 1e4)}
@@ -404,15 +405,15 @@ def test_bare_substitute_within_x3_of_pahdb(name):
 
 # -- E2: the pericondensed C2H2 channel (G-c2h2) -----------------------------------------------------------------------
 def test_pericondensed_c2h2_channel_is_tst_and_slower_than_the_end_ring():
-    """E2 (the user's D3): C24H12+ and ++ (no quartet H) carry "C2H2" with ``Params.c2h2_peri``'s E0 (7.86, 7.05 eV),
-    degeneracy 1, neutral and anion none; on C24H12+'s modes its RRKM thermal average is TST within 2 % at 800-1500 K
+    """E2 (the user's D3): C24H12+ and ++ (no quartet H) carry "C2H2" with ``Params.c2h2_peri``'s E0 and dS (the "dft"
+    default, topic 7 follow-up 2: 8.05 eV / 70 at z +1, 7.05 / 53.6 at +2), degeneracy 1, neutral and anion none; on C24H12+'s modes its RRKM thermal average is TST within 2 % at 800-1500 K
     (0.5 cm^-1 grain), and at a fixed E (10-30 eV) its k(E) lies below the end-ring channel's (4.50 eV, same dS) on the
     same modes; with ``c2h2_peri=None`` the channel is gone."""
     p = Params()
     mol = P.calibrate_thresholds(_raw(("C24H12 (18)",)), p)[0]
     ch = {z: {c[0]: c for c in P.loss_extras(mol, z, mol.nh, p)} for z in mol.charges}
     assert "C2H2" not in ch[0] and "C2H2" not in ch[-1]
-    assert ch[1]["C2H2"][1:4] == (7.86, 53.6, 1.0) and ch[2]["C2H2"][1] == 7.05
+    assert ch[1]["C2H2"][1:4] == (8.05, 70.0, 1.0) and ch[2]["C2H2"][1:4] == (7.05, 53.6, 1.0)
     assert all(c[0] != "C2H2" for c in P.loss_extras(mol, 1, mol.nh, replace(p, c2h2_peri=None)))
     _, e0, ds, deg, coord = ch[1]["C2H2"]
     f = np.sort(np.asarray(mol.species[1].freqs_cm, float))
@@ -426,6 +427,74 @@ def test_pericondensed_c2h2_channel_is_tst_and_slower_than_the_end_ring():
     sel = (E >= 10.0 * dos.CM_PER_EV) & (E <= 30.0 * dos.CM_PER_EV)
     assert np.all(k[sel] < k_end[sel])
 
+
+
+# -- topic 7 follow-up 2: the DFT size law of the pericondensed C2H2 (the user's decision of 2026-12-23) ---------------
+def test_c2h2_peri_dft_law_anchors_continuity_and_charges():
+    """"dft": the anchors exact (C16 7.60 eV / 80, C24 8.05 / 70), held outside them, continuous and monotone in N_C
+    between them (E0 up, dS down, steps of 1/8 of the span), z >= +2 C2H2_PERI_DICATION (7.05 / 53.6) at every N_C."""
+    (n1, e1, s1), (n2, e2, s2) = C2H2_PERI_DFT
+    assert c2h2_peri_channel(n1, 1, "dft") == (e1, s1) == (7.60, 80.0)
+    assert c2h2_peri_channel(n2, 1, "dft") == (e2, s2) == (8.05, 70.0)
+    assert c2h2_peri_channel(10, 1, "dft") == (e1, s1) and c2h2_peri_channel(384, 1, "dft") == (e2, s2)
+    v = np.array([c2h2_peri_channel(n, 1, "dft") for n in range(n1, n2 + 1)])
+    assert np.all(np.diff(v[:, 0]) > 0.0) and np.all(np.diff(v[:, 1]) < 0.0)
+    d = np.diff(v, axis=0)
+    np.testing.assert_allclose(d, np.broadcast_to(d[0], d.shape), rtol=1e-9, atol=0.0)    # linear: equal steps
+    for n in (10, 16, 20, 24, 54, 384):
+        for z in (2, 3, 5):
+            assert c2h2_peri_channel(n, z, "dft") == C2H2_PERI_DICATION == (7.05, 53.6)
+
+
+def test_c2h2_peri_tuple_and_named_values():
+    """The tuple form gives (E0 at z +1 or at z >= +2, dS) as before 2026-12-23, on any N_C; "trinquier17" is the topic-6
+    tuple and "fit_b" the ad hoc one; ``loss_extras`` carries them unchanged (degeneracy 1, 1600 cm^-1); an unknown name
+    raises; None is off."""
+    t = (7.35, 6.93, 53.6)
+    for n in (16, 24, 54):
+        assert c2h2_peri_channel(n, 1, t) == (7.35, 53.6) and c2h2_peri_channel(n, 3, t) == (6.93, 53.6)
+    assert C2H2_PERI_NAMED == {"trinquier17": (7.86, 7.05, 53.6), "fit_b": (7.86, 7.05, 135.0)}
+    for name, tup in C2H2_PERI_NAMED.items():
+        assert all(c2h2_peri_channel(54, z, name) == c2h2_peri_channel(54, z, tup) for z in (1, 2))
+    mol = P.calibrate_thresholds(_raw(("C54H18 (37)",)), Params())[0]
+    for v, z in ((t, 1), (t, 2), ("trinquier17", 1), ("fit_b", 2), ("dft", 1)):
+        c = {x[0]: x for x in P.loss_extras(mol, z, mol.nh, replace(Params(), c2h2_peri=v))}["C2H2"]
+        assert c == ("C2H2", *c2h2_peri_channel(mol.nc, z, v), 1.0, 1600.0)
+    assert c2h2_peri_channel(24, 1, None) is None
+    with pytest.raises(ValueError):
+        c2h2_peri_channel(24, 1, "dft_b3lyp")
+
+
+#: the DFT k_eff(E) [s^-1] of C2H2 loss (quantum, B3LYP symmetric-path VTST, pre-equilibrated with Trinquier's wells)
+#: at 15, 20, 25, 30, 35, 40 eV: pyrene+ and coronene+ (clean-up topic 7, routing/dft/REPORT.md sections P and C;
+#: its keff_pyr1.npz / keff_cor1.npz)
+DFT_KEFF_EV = (15.0, 20.0, 25.0, 30.0, 35.0, 40.0)
+DFT_KEFF = {16: (227.0, 4.78e6, 6.45e8, 1.80e10, 1.86e11, 9.94e11),
+            24: (3.66e-5, 16.7, 3.06e4, 3.37e6, 6.39e7, 5.59e8)}
+
+
+def test_c2h2_peri_dft_law_reproduces_the_dft_keff():
+    """The gate of topic 7 follow-up 2: pahchem's RRKM (PAHdb v4.00 modes, pyrene+ UID 360 and coronene+ UID 18, the
+    loss grid's tilted counts, ``loss_extras``' transition state and degeneracy) with the "dft" law reproduces the DFT
+    k_eff at 15-40 eV: rms of log10(k / k_DFT) within 0.2 dex. The fits' own rms over 12-40 eV is 0.149 / 0.166 dex;
+    the old channel (7.86 / 53.6) misses by 1.7 / 0.5 dex. Each point within 0.4 dex."""
+    import v400_records
+    from pycalima.pahchem import ames_suite
+
+    rec = next(r for r in v400_records.records() if r["uid"] == 360)
+    pyr = ames_suite.species_from_record(rec, "PAHdb v4.00 UID 360").freqs_cm
+    cor = P.calibrate_thresholds(_raw(("C24H12 (18)",)), Params())[0].species[1].freqs_cm
+    e = np.array(DFT_KEFF_EV)
+    for nc, freqs in ((16, pyr), (24, cor)):
+        f = np.sort(np.asarray(freqs, float))
+        top = P.LOSS_E_MAX_EV * dos.CM_PER_EV + 200.0
+        beta = dos.count_tilt(f, top)
+        E, counts = dos.beyer_swinehart(f, top, beta=beta)
+        e0, ds = c2h2_peri_channel(nc, 1, "dft")
+        k = rates.rrkm(E, counts, rates.transition_state_for_entropy(f, 1600.0, ds, n_scaled=5), e0 * dos.CM_PER_EV,
+                       degeneracy=1.0, beta=beta)
+        r = np.log10(np.interp(e * dos.CM_PER_EV, E, k) / np.array(DFT_KEFF[nc]))
+        assert np.sqrt(np.mean(r ** 2)) < 0.2 and np.all(np.abs(r) < 0.4), (nc, r)
 
 # -- D9: opt-in bare-skeleton RF ----------------------------------------------------------------------------------------
 def test_bare_rf_is_opt_in_and_cools():
