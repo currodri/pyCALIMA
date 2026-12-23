@@ -12,13 +12,17 @@
 6. energy_budget.png: the power the charge balance moves between the gas, the molecule and the atom, per absorbed
    photon power, against psi, in a diffuse and a translucent cell.
 
-It also prints the numbers the page quotes. Every field is cut at 13.6 eV and the library is three molecules, so it
-runs in a few minutes on the laptop (one process, four numba threads).
+7. charge_models_vs_psi.png: <Z> against psi at 100 K comparing CALIMA, Montillaud+13, Andrews+16, Murga+20/22 and WD01a.
+8. diffuse_fion_vs_dl.png: diffuse-ISM ionised fraction f_ion against Li & Draine (2001) / Draine & Li (2007) and Draine et al. (2021).
+
+It also prints the numbers the page quotes. Every field is cut at 13.6 eV; figures 1-7 use three molecules and run
+in a few minutes on the laptop, while figure 8 evaluates the 709 complete library molecules across CNM, WNM, and WIM.
 
     python diagnostics/pahchem/docs_figures/04_charge_balance.py [--outdir DIR] [--only NAME ...]
 """
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,9 +30,12 @@ import numpy as np
 
 from pycalima import _paths
 from pycalima._paths import get_external_data_path
-from pycalima.pahchem import chemistry
+from pycalima.pahchem import andrews16, chemistry, fields, montillaud13, murga_charge, photo
+from pycalima.pahchem import group_tables as G
 from pycalima.pahchem import population as P
+from pycalima.pahchem.attachment import Attachment
 from pycalima.pahchem.baseline import Environment, Params
+from pycalima.pahchem.cards import load_card
 
 REPO = Path(__file__).resolve().parents[3]
 OUTDIR = REPO / "docs" / "_static" / "pah_photophysics" / "04-charge-balance"
@@ -330,7 +337,203 @@ def fig_energy(mols, out):
     save(fig, out / "energy_budget.png")
 
 
-FIGS = ("cation_sticking", "attachment", "pentacene_survival", "charge_distribution", "anion_vs_nH", "energy_budget")
+# -- figure 7 ------------------------------------------------------------------------------------------------------
+def _solve_scalar_chain(up_dict, down_dict, zs):
+    logp = np.zeros(len(zs))
+    for i in range(len(zs) - 1):
+        u, d = up_dict[zs[i]], down_dict[zs[i + 1]]
+        if u <= 0.0 or d <= 0.0:
+            logp[i + 1 :] = -np.inf
+            break
+        logp[i + 1] = logp[i] + np.log(u) - np.log(d)
+    p = np.exp(logp - np.max(logp[np.isfinite(logp)]))
+    p = np.where(np.isfinite(p), p, 0.0)
+    return p / p.sum()
+
+
+def fig_models_vs_psi(mols, out):
+    import matplotlib.pyplot as plt
+
+    T, g0 = 100.0, 1.7
+    psi = np.geomspace(10.0, 1e6, 31)
+    pop = population(mols)
+    zs_pop = np.array(pop.zs, dtype=float)
+    z_cal = np.zeros((3, psi.size))
+    for j, x in enumerate(psi):
+        z_cal[:, j] = pop.charge_matrix(Environment("psi", g0, 0.0, g0 * np.sqrt(T) / x, T, None)) @ zs_pop
+
+    parents = ("C24", "C54", "C96")
+    m13_card = load_card("montillaud13")
+    field_m13 = fields.mathis1983(g0=g0)
+    z_m13 = np.zeros((3, psi.size))
+    for s, (par, m) in enumerate(zip(parents, mols)):
+        sig0 = photo.sigma_malloci_molecule(montillaud13.MALLOCI_SIGMA[par], 0, montillaud13.E_PH, nc=m.nc)
+        k_ion0 = photo.ionisation_rate(field_m13, sig0, photo.yield_lepage2001(montillaud13.E_PH, m13_card["ionisation"]["ip"][par]),
+                                       montillaud13.E_PH)
+        alpha = m13_card["run"]["recombination_alpha_300K"][par] * np.sqrt(300.0 / T)
+        for j, x in enumerate(psi):
+            z_m13[s, j] = k_ion0 / (k_ion0 + alpha * (g0 * np.sqrt(T) / x))
+
+    E_a16 = np.linspace(5.0, 13.6, 345)
+    field_a16 = fields.kurucz(15000, g0)
+    z_a16 = np.zeros((3, psi.size))
+    for s, (par, m) in enumerate(zip(parents, mols)):
+        ion_tab = andrews16.IONISATION[par]
+        zs_a = tuple(sorted(ion_tab)) + (max(ion_tab) + 1,)
+        at = Attachment(m.species[0], m.species[-1], ion_tab[-1], chemistry.disc_radius_cm(m.nc),
+                        e_excess_cm=8000.0, capture_fraction=1.0)
+        se = at.sticking(T, np.array([0.0]), np.array([1.0]))
+        k_up = {z: photo.ionisation_rate(field_a16, photo.sigma_malloci_molecule(andrews16.MALLOCI_SIGMA[par], z, E_a16, nc=m.nc),
+                                         photo.yield_jochims1996(E_a16, ion_tab[z]), E_a16) for z in zs_a[:-1]}
+        for j, x in enumerate(psi):
+            ne = g0 * np.sqrt(T) / x
+            down = {z: chemistry.electron_capture(m.nc, z, T, sticking=(se if z == 0 else 1.0)) * ne for z in zs_a[1:]}
+            z_a16[s, j] = np.array(zs_a) @ _solve_scalar_chain(k_up, down, zs_a)
+
+    chi = g0 / 1.13
+    z_m22, z_wd = np.zeros((3, psi.size)), np.zeros((3, psi.size))
+    for s, m in enumerate(mols):
+        a_cm = float(murga_charge.radius_cm(m.nc))
+        for j, x in enumerate(psi):
+            ne = g0 * np.sqrt(T) / x
+            zm, fm = murga_charge.f_murga2022(a_cm, chi, T, ne)
+            zw, fw = murga_charge.f_wd01(a_cm, chi, T, ne, 0.0, field="Mathis", cabs="nPAH",
+                                         sticking="wd01", z_min="floor", fold=True)
+            z_m22[s, j], z_wd[s, j] = zm @ fm, zw @ fw
+
+    fig, axes = plt.subplots(1, 3, figsize=(14.0, 4.5), sharey=True, gridspec_kw={"wspace": 0.07})
+    titles = (r"C$_{24}$H$_{12}$ ($N_{\rm C}=24$)", r"C$_{54}$H$_{18}$ ($N_{\rm C}=54$)", r"C$_{96}$H$_{24}$ ($N_{\rm C}=96$)")
+    specs = (
+        (z_cal, COL[0], "-", 2.4, r"CALIMA (default)"),
+        (z_m13, COL[3], "-.", 1.8, r"Montillaud et al. (2013)"),
+        (z_a16, COL[2], "--", 1.9, r"Andrews et al. (2016)"),
+        (z_m22, COL[1], ":", 2.1, r"Murga et al. (2020, 2022)"),
+        (z_wd, COL[5], (0, (5, 1.5, 1.2, 1.5)), 1.9, r"Weingartner \& Draine (2001a)"),
+    )
+    for s, (ax, tit) in enumerate(zip(axes, titles)):
+        ax.axhline(0.0, color="0.72", lw=0.8, zorder=0)
+        for arr, c, ls, lw, lab in specs:
+            ax.plot(psi, arr[s], color=c, ls=ls, lw=lw, label=lab if s == 0 else None)
+        ax.set(xscale="log", xlim=(10.0, 1e6), ylim=(-1.1, 2.3), xlabel=r"$\psi = G_0\sqrt{T}/n_e$ (K$^{1/2}$ cm$^3$)")
+        ax.set_title(tit, fontsize=11.5)
+        ticks(ax)
+    axes[0].set_ylabel(r"mean charge $\langle Z\rangle$")
+    h, lab = axes[0].get_legend_handles_labels()
+    fig.legend(h, lab, frameon=False, fontsize=10, ncol=5, loc="upper center", bbox_to_anchor=(0.5, -0.02))
+    save(fig, out / "charge_models_vs_psi.png")
+    for s, name in enumerate(NAMES):
+        print(f"models vs psi, {name}:")
+        for label, arr in (("CALIMA", z_cal), ("M13", z_m13), ("Andrews+16", z_a16), ("Murga+22", z_m22), ("WD01a", z_wd)):
+            zb = arr[s]
+            up = np.flatnonzero((zb[:-1] < 0) & (zb[1:] >= 0))
+            psi0 = float(np.exp(np.interp(0.0, zb[up[0]:up[0] + 2], np.log(psi[up[0]:up[0] + 2])))) if up.size else float("nan")
+            vals = [round(float(np.interp(x, psi, zb)), 3) for x in (1e2, 1e3, 1e4, 1e5)]
+            print(f"  {label:11s}: psi0 {psi0:6.0f}; <Z>(1e2,1e3,1e4,1e5) {vals}")
+
+
+# -- figure 8 ------------------------------------------------------------------------------------------------------
+def _bin_stats(nc, y, n_bins=12):
+    edges = np.geomspace(20.0, 271.0, n_bins + 1)
+    xc, med, p16, p84 = [], [], [], []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        m = (nc >= lo) & (nc < hi)
+        if m.sum() >= 3:
+            xc.append(np.sqrt(lo * hi))
+            med.append(np.median(y[m]))
+            p16.append(np.percentile(y[m], 16))
+            p84.append(np.percentile(y[m], 84))
+    return np.array(xc), np.array(med), np.array(p16), np.array(p84)
+
+
+def fig_diffuse_fion(lib, out):
+    import matplotlib.pyplot as plt
+    import matplotlib.ticker as mticker
+
+    sub = [m for m in lib if G.complete(m) and 20 <= m.nc <= 270]
+    g0 = 1.13
+    opt = g0 / 1.7
+    phases = {
+        "CNM": (0.43, Environment("CNM", g0, 30.0, 0.045, 100.0, None,
+                                  ions=(("C+", 1.4e-4 * 30.0), ("H+", 0.045 - 1.4e-4 * 30.0)), optical_isrf=opt)),
+        "WNM": (0.43, Environment("WNM", g0, 0.4, 0.04, 6000.0, None, ions=(("H+", 0.04),), optical_isrf=opt)),
+        "WIM": (0.14, Environment("WIM", g0, 0.1, 0.099, 8000.0, None, ions=(("H+", 0.099),), optical_isrf=opt)),
+    }
+    pop = P.Population(sub, {"all": (1.0, 1e4)}, params=Params(fission=False),
+                       cache_dir=_paths.get_model_data_dir() / "pahchem_population_basis")
+    zs = np.array(pop.zs, int)
+    i0, im1, ipos = list(zs).index(0), list(zs).index(-1), [k for k, z in enumerate(zs) if z >= 1]
+    nc_all = np.array([m.nc for m in sub], dtype=float)
+    cal = {}
+    for ph, (_, env) in phases.items():
+        f = pop.charge_matrix(env)
+        cal[ph] = {"f_ion": 1.0 - f[:, i0], "f_neg": f[:, im1], "f_pos": f[:, ipos].sum(axis=1)}
+    cal["Composite"] = {k: sum(w * cal[ph][k] for ph, (w, _) in phases.items()) for k in ("f_ion", "f_neg", "f_pos")}
+
+    nc_wd = np.geomspace(20.0, 270.0, 35)
+    wd = {ph: {"f_ion": np.zeros(nc_wd.size), "f_neg": np.zeros(nc_wd.size), "f_pos": np.zeros(nc_wd.size)} for ph in phases}
+    for ph, (_, env) in phases.items():
+        ncp = dict(env.ions).get("C+", 0.0)
+        for j, x in enumerate(nc_wd):
+            zw, fw = murga_charge.f_wd01(float(murga_charge.radius_cm(x)), 1.0, env.temperature_k, env.n_e,
+                                         n_cplus=ncp, field="Mathis", cabs="nPAH", sticking="wd01", z_min="floor", fold=True)
+            wd[ph]["f_ion"][j] = 1.0 - fw[list(zw).index(0)]
+            wd[ph]["f_neg"][j] = fw[zw < 0].sum()
+            wd[ph]["f_pos"][j] = fw[zw > 0].sum()
+    wd["Composite"] = {k: sum(w * wd[ph][k] for ph, (w, _) in phases.items()) for k in ("f_ion", "f_neg", "f_pos")}
+    dl21 = 1.0 - 1.0 / (1.0 + 10.0 * (nc_wd / 468.0) ** (1.0 / 3.0) / 10.0)
+
+    fig, (ax, bx) = plt.subplots(1, 2, figsize=(12.6, 4.9), sharey=True, gridspec_kw={"wspace": 0.08})
+    xc, med, p16, p84 = _bin_stats(nc_all, cal["Composite"]["f_ion"])
+    ax.scatter(nc_all, cal["Composite"]["f_ion"], s=6, color=COL[0], alpha=0.22, lw=0)
+    ax.fill_between(xc, p16, p84, color=COL[0], alpha=0.18, lw=0)
+    ax.plot(xc, med, color=COL[0], lw=2.4, label=r"CALIMA $f_{\rm ion}$ (median, 16--84\%)")
+    ax.plot(xc, _bin_stats(nc_all, cal["Composite"]["f_pos"])[1], color=COL[1], ls="-.", lw=1.7,
+            label=r"CALIMA cations $f(Z \ge +1)$")
+    ax.plot(xc, _bin_stats(nc_all, cal["Composite"]["f_neg"])[1], color=COL[2], ls=":", lw=1.9,
+            label=r"CALIMA anions $f(Z = -1)$")
+    ax.plot(nc_wd, wd["Composite"]["f_ion"], color=COL[5], ls="--", lw=2.2, label=r"LD01 / DL07 (WD01 three-phase)")
+    ax.plot(nc_wd, dl21, color="0.3", ls=(0, (5, 1.5, 1.2, 1.5)), lw=1.9, label=r"Draine et al. (2021) standard")
+    ax.set_title(r"(a) diffuse-ISM composite (0.43 CNM + 0.43 WNM + 0.14 WIM)", fontsize=11)
+
+    for ph, col in (("CNM", COL[0]), ("WNM", COL[3]), ("WIM", COL[1])):
+        xp, mp, _, _ = _bin_stats(nc_all, cal[ph]["f_ion"])
+        bx.plot(xp, mp, color=col, lw=2.2, label=rf"{ph}, CALIMA")
+        bx.plot(nc_wd, wd[ph]["f_ion"], color=col, ls="--", lw=1.8, label=rf"{ph}, WD01")
+    bx.set_title(r"(b) phase-by-phase $f_{\rm ion}$ ($G_{\rm MMP83} = 1$, $G_0 = 1.13$)", fontsize=11)
+
+    for a in (ax, bx):
+        a.set(xscale="log", xlim=(20.0, 270.0), ylim=(-0.02, 1.02), xlabel=r"$N_{\rm C}$")
+        a.set_xticks([20, 30, 50, 100, 200])
+        a.xaxis.set_major_formatter(mticker.ScalarFormatter())
+        a.xaxis.set_minor_formatter(mticker.NullFormatter())
+        ticks(a)
+        top = a.secondary_xaxis("top", functions=(lambda nc: 10.0 * (nc / 468.0) ** (1.0 / 3.0),
+                                                  lambda rad: 468.0 * (rad / 10.0) ** 3))
+        top.set_xlabel(r"spherical radius $a_{\rm sph}$ (\AA)", fontsize=10.5)
+        top.set_xticks([3.5, 4.0, 5.0, 6.0, 7.0, 8.0])
+        top.xaxis.set_major_formatter(mticker.FormatStrFormatter("%g"))
+        top.xaxis.set_minor_formatter(mticker.NullFormatter())
+        top.tick_params(which="major", direction="in", length=4)
+    ax.set_ylabel(r"ionised fraction $f_{\rm ion} = 1 - f(0)$")
+    legend(ax, fontsize=9.5, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=2)
+    legend(bx, fontsize=9.5, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=3)
+    save(fig, out / "diffuse_fion_vs_dl.png")
+    for nc0 in (24, 35, 54, 96, 150, 216):
+        mask = (nc_all >= 0.85 * nc0) & (nc_all <= 1.15 * nc0)
+        print(f"diffuse f_ion, N_C ~ {nc0} ({mask.sum()} mols):")
+        for ph in ("CNM", "WNM", "WIM", "Composite"):
+            c_i = float(np.median(cal[ph]["f_ion"][mask]))
+            c_n = float(np.median(cal[ph]["f_neg"][mask]))
+            c_p = float(np.median(cal[ph]["f_pos"][mask]))
+            w_i = float(np.interp(nc0, nc_wd, wd[ph]["f_ion"]))
+            w_n = float(np.interp(nc0, nc_wd, wd[ph]["f_neg"]))
+            w_p = float(np.interp(nc0, nc_wd, wd[ph]["f_pos"]))
+            print(f"  {ph:9s}: CALIMA {c_i:.3f} ({c_n:.3f}/{c_p:.3f}) | WD01 {w_i:.3f} ({w_n:.3f}/{w_p:.3f})")
+        print(f"  DL21     : {float(np.interp(nc0, nc_wd, dl21)):.3f}")
+
+
+FIGS = ("cation_sticking", "attachment", "pentacene_survival", "charge_distribution", "anion_vs_nH", "energy_budget",
+        "charge_models_vs_psi", "diffuse_fion_vs_dl")
 
 
 def main():
@@ -354,6 +557,10 @@ def main():
         fig_anion_vs_nh(mols, args.outdir)
     if "energy_budget" in args.only:
         fig_energy(mols, args.outdir)
+    if "charge_models_vs_psi" in args.only:
+        fig_models_vs_psi(mols, args.outdir)
+    if "diffuse_fion_vs_dl" in args.only:
+        fig_diffuse_fion(lib, args.outdir)
 
 
 if __name__ == "__main__":
