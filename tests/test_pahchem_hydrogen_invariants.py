@@ -824,3 +824,27 @@ def test_sequential_over_share_is_the_jumps_past_the_budget():
         on = tot > 0.0
         np.testing.assert_allclose(sh[on], ((jh + jh2)[:, :, P.SEQ_OVER])[on] / tot[on], rtol=1e-14, atol=0.0)
         assert np.all(sh >= 0.0) and sh.max() <= 1e-3, cell
+
+
+def test_sequential_responses_are_batched_and_stored_bitwise(tmp_path, monkeypatch):
+    """Review2 §8: ``_response_seq`` is built in ``_responses_seq``' batch (through ``_run_jobs``) and stored on disk;
+    each R is bitwise the old in-memory call, ``deposit_response_seq`` on the inputs' head with the molecule's n_solo and
+    ``Params.loss_ker``, and a fresh Population reads the same R back from disk without building any."""
+    env = CELLS["translucent"]
+    mol = _raw(("C24H12 (18)",))
+    a = P.Population(mol, WINDOWS, cache_dir=tmp_path)
+    a._loss_kernel(env, seq=True)
+    assert a._resp_seq and (tmp_path / "responses_seq").is_dir()
+    for (i, z, which), R in a._resp_seq.items():
+        m = a.library[0]
+        inp = P._response_inputs(m, z, a.de_cm, a.e_max_cm, a.p, which)
+        old = P.deposit_response_seq(*inp[:10], n_solo=m.edges.get("solo", 0), loss_ker=a.p.loss_ker)
+        assert np.array_equal(old, R), which
+    monkeypatch.setattr(P, "_RESPONSE_SEQ_MEMO", {})
+    monkeypatch.setattr(P, "_build_response_seq", lambda inp: pytest.fail("rebuilt a stored response"))
+    b = P.Population(mol, WINDOWS, cache_dir=tmp_path)
+    b._loss_kernel(env, seq=True)
+    assert set(a._resp_seq) != set() and len(b._resp_seq) == len(a._resp_seq)
+    for k, R in a._resp_seq.items():
+        kb = (id(b.library[0]),) + k[1:]
+        assert np.array_equal(b._resp_seq[kb], R)

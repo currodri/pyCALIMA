@@ -805,6 +805,7 @@ ESCAPE_VERSION = 3
 #: ``escape_table`` and ``deposit_response`` results of this process, keyed by what they depend on, so that every
 #: Population shares them (populations differing only in other parameters, the tests, the checks' on/off pairs)
 _ESCAPE_TABLES, _RESPONSE_MEMO = {}, {}
+_RESPONSE_SEQ_MEMO = {}                 # ``_response_seq_key`` -> ``deposit_response_seq``
 
 
 def _collision_constants():
@@ -4515,6 +4516,19 @@ def _build_response(inp):
     return deposit_response(*inp)
 
 
+def _response_seq_key(inp):
+    """Cache key of ``deposit_response_seq`` for ``_response_inputs``' ``inp`` (which ends in the (n_solo, loss_ker) tail
+    under "sequential"): ``_response_key``'s inputs with RESPONSE_VERSION, SEQ_VERSION and SEQ_N_MAX."""
+    h = hashlib.sha1(f"q{RESPONSE_VERSION}.{SEQ_VERSION}".encode())
+    for v in (LOSS_E_MAX_EV, LOSS_DE_CM, SEQ_N_MAX, *inp):
+        _feed(h, v)
+    return h.hexdigest()[:20]
+
+
+def _build_response_seq(inp):
+    return deposit_response_seq(*inp)
+
+
 def _build(inp):
     return build_state_basis(**inp)
 
@@ -5578,8 +5592,11 @@ class Population:
         m = len(self.zs)
         terms = self._flow_terms(env)
         use = lambda which: which != "rec" or self.p.recombination_dissociation      # noqa: E731
-        self._responses(dict.fromkeys([(s, z, w) for s, plain, _ in terms for z, w, *_ in plain if use(w)]
-                                      + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]))
+        sets = dict.fromkeys([(s, z, w) for s, plain, _ in terms for z, w, *_ in plain if use(w)]
+                             + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages])
+        self._responses(sets)
+        if seq:
+            self._responses_seq(sets)
         rows = {}                                   # (s, z, which) -> [members, 4] per index
         dst, src, P = [], [], []
 
@@ -5607,14 +5624,68 @@ class Population:
         memo[env] = kernel
         return kernel
 
+    def _seq_response_inputs(self, mol, z, which):
+        """``_response_inputs`` under "sequential" (they end in the (n_solo, loss_ker) tail ``deposit_response_seq``
+        reads); raises otherwise."""
+        inp = _response_inputs(mol, z, self.de_cm, self.e_max_cm, self.p, which)
+        if len(inp) != 11:
+            raise ValueError(f"{mol.name}: sequential responses need Params.loss_products = 'sequential'")
+        return inp
+
+    def _response_seq_file(self, key):
+        return None if self.cache_dir is None else self.cache_dir / "responses_seq" / f"{key}.npy"
+
     def _response_seq(self, mol, z, which):
-        """R[row, member, c, o] of ``deposit_response_seq`` for set ``which`` of state z (``_response_inputs``), kept in
-        memory (not on disk)."""
+        """R[row, member, c, o] of ``deposit_response_seq`` for set ``which`` of state z (``_response_inputs``): from
+        memory, the disk cache (``cache_dir``/responses_seq) or computed (``_responses_seq`` builds the missing ones of a
+        batch in parallel; review2 §8: until then every one was built here, serially, in memory only)."""
         k = (id(mol), z, which)
         if k not in self._resp_seq:
-            inp = _response_inputs(mol, z, self.de_cm, self.e_max_cm, self.p, which)
-            self._resp_seq[k] = deposit_response_seq(*inp[:10], n_solo=mol.edges.get("solo", 0), loss_ker=self.p.loss_ker)
+            inp = self._seq_response_inputs(mol, z, which)
+            key = _response_seq_key(inp)
+            path = self._response_seq_file(key)
+            if key in _RESPONSE_SEQ_MEMO:
+                R = _RESPONSE_SEQ_MEMO[key]
+            elif path is not None and path.exists():
+                R = np.load(path)
+            else:
+                R = _build_response_seq(inp)
+                self._save_response_seq(path, R)
+            _RESPONSE_SEQ_MEMO[key] = R
+            self._resp_seq[k] = R
         return self._resp_seq[k]
+
+    @staticmethod
+    def _save_response_seq(path, R):
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{os.getpid()}.tmp.npy")
+        np.save(tmp, R)
+        os.replace(tmp, path)
+
+    def _responses_seq(self, sets, workers=None):
+        """``_response_seq`` of each (s, z, which) of ``sets``, those in neither memory nor the disk cache computed
+        together (``_run_jobs``), as ``_responses``."""
+        todo, seen = [], set()
+        for s, z, which in sets:
+            mol = self.library[s]
+            if (id(mol), z, which) in self._resp_seq:
+                continue
+            inp = self._seq_response_inputs(mol, z, which)
+            key = _response_seq_key(inp)
+            path = self._response_seq_file(key)
+            if key not in _RESPONSE_SEQ_MEMO and key not in seen and (path is None or not path.exists()):
+                seen.add(key)
+                todo.append(inp)
+
+        def keep(inp, R):
+            key = _response_seq_key(inp)
+            self._save_response_seq(self._response_seq_file(key), R)
+            _RESPONSE_SEQ_MEMO[key] = R
+        _run_jobs(_build_response_seq, todo, default_workers(workers), keep)
+        for s, z, which in sets:
+            self._response_seq(self.library[s], z, which)
 
     @_in_cell
     def _deposit_jumps(self, env, f):
@@ -7921,9 +7992,12 @@ class Population:
         ad_all = anion_associative_detachment(replace(p, associative_detachment="all")) * n_h
         terms = self._flow_terms(env)
         use = lambda which: which != "rec" or p.recombination_dissociation      # noqa: E731
-        self._responses(dict.fromkeys([(s, z, w) for s, plain, _ in terms for z, w, *_ in plain if use(w)]
-                                      + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]
-                                      + self._photo_deposit_sets(shape)))
+        sets = dict.fromkeys([(s, z, w) for s, plain, _ in terms for z, w, *_ in plain if use(w)]
+                             + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]
+                             + self._photo_deposit_sets(shape))
+        self._responses(sets)
+        if seq:
+            self._responses_seq(sets)
         out = []
         for s, mol in enumerate(self.library):
             on = np.nonzero(live[s])[0]
