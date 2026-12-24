@@ -457,9 +457,11 @@ def sigma_malloci_molecule(name, charge, energy_ev, nc=None) -> np.ndarray:
 #: 0.7-2.5 um, its tables at 1.12 eV). Neutrals keep the model's under every choice. The two opt-ins are brackets.
 #: What the lab says over 1.12-1.80 eV (topic 8 literature check, f per ion): coronene+ f ~ 1e-2 (range 6e-3 to 3e-2; Ne
 #: and Ar matrices agree at 5-6e-3, Ehrenfreund+92 Table 3 and Mattioda+05, and a gas-phase cross section at 457 nm,
-#: Useli-Bacchitta+10, is within 1.5x of the Ne one), so "octopus" (6.1e-2) is 2-10x high there; pyrene+ ~8e-3 (4e-3 to 1.5e-2), "octopus" 1.4e-2 at the top;
-#: C40-C50 ions 0.03-0.26 (Mattioda+05, lower limits: their ion counts are upper limits), between "octopus" (C42+ 0.23)
-#: and "dl07" (0.015, 2-4x low). Neither law fits every size
+#: Useli-Bacchitta+10, is within 1.5x of the Ne one), so "octopus" (6.1e-2) is 2-10x high there and "dl07" (1.2e-2)
+#: inside; pyrene+ ~8e-3 (4e-3 to 1.5e-2), "octopus" 1.4e-2 at the top, "dl07" 8.2e-3 inside. C40-C50 ions are measured
+#: over 0.50-1.80 eV only: 0.03-0.26 (Mattioda+05, lower limits: their ion counts are upper limits), with "octopus"
+#: (C42+ 0.23) inside and "dl07" (C42+ 0.026) 1.1-2.5x below the C40-C44 values (0.028-0.063). Over 1.12-1.80 eV C42+
+#: has 0.17 ("octopus") and 0.022 ("dl07"). Neither law fits every size
 NIR_IONS = ("octopus", "dl07", "cut_1p1")
 NIR_DL07_EV, NIR_CUT_EV = 1.8, 1.12
 #: DL07 Table 1 (p. 6), the Drude terms of their eq. 1 (p. 7, summed over j = 1-25 at every wavelength) that reach below

@@ -356,20 +356,23 @@ Just above, over $1.12\text{–}1.80\,\mathrm{eV}$, the laboratory constrains th
 integrated oscillator strength $f$ per ion ({numref}`tbl-abs-nir-ions`). For coronene⁺ the
 neon-matrix {cite:p}`abs-Ehrenfreund1992` and argon-matrix {cite:p}`abs-Mattioda2005b`
 values agree ($5\text{–}6\times 10^{-3}$ for the $1.31\text{–}1.56\,\mathrm{eV}$
-progression), and the library is $2\text{–}10\times$ high. For pyrene⁺ the library sits at
-the top of the range; for $\mathrm{C_{40}}\text{–}\mathrm{C_{50}}$ ions it lies inside the
-range, while the {cite:t}`abs-DraineLi2007` law (`Params.nir_ions = "dl07"`) is
-$2\text{–}4\times$ low. Neither law fits every size, so the library stays the default and
-`"dl07"` and `"cut_1p1"` are brackets.
+progression), and the library is $2\text{–}10\times$ high; the {cite:t}`abs-DraineLi2007`
+law (`Params.nir_ions = "dl07"`) lies inside the range. For pyrene⁺ the library sits at the
+top of the range and `"dl07"` inside it. For $\mathrm{C_{40}}\text{–}\mathrm{C_{50}}$ ions
+the measurements cover $0.50\text{–}1.80\,\mathrm{eV}$ only {cite:p}`abs-Mattioda2005b`; over
+that window the library lies inside their range, and `"dl07"` is $1.1\text{–}2.5\times$
+below the $\mathrm{C_{40}}\text{–}\mathrm{C_{44}}$ values ($0.028\text{–}0.063$). Neither
+law fits every size, so the library stays the default and `"dl07"` and `"cut_1p1"` are
+brackets.
 
-:::{table} Integrated oscillator strength per ion over $1.12\text{–}1.80\,\mathrm{eV}$: laboratory ranges against CALIMA's library (`Params.nir_ions = "octopus"`) and the `"dl07"` bracket.
+:::{table} Integrated oscillator strength per ion over $1.12\text{–}1.80\,\mathrm{eV}$ ($0.50\text{–}1.80\,\mathrm{eV}$ in the last row, the window of the measurements): laboratory ranges against CALIMA's library (`Params.nir_ions = "octopus"`) and the `"dl07"` bracket.
 :name: tbl-abs-nir-ions
 
 | Ion | Laboratory $f$ | Library | `"dl07"` |
 |---|---|---|---|
-| coronene⁺ ($\mathrm{C_{24}H_{12}^+}$) | $\sim 10^{-2}$ ($6\times 10^{-3}\text{–}3\times 10^{-2}$; {cite:t}`abs-Ehrenfreund1992` Table 3, {cite:t}`abs-Mattioda2005b`) | $0.061$ | — |
-| pyrene⁺ ($\mathrm{C_{16}H_{10}^+}$) | $\sim 8\times 10^{-3}$ ($4\times 10^{-3}\text{–}1.5\times 10^{-2}$) | $0.014$ | — |
-| $\mathrm{C_{40}}\text{–}\mathrm{C_{50}}$ ions | $0.03\text{–}0.26$ (lower limits; {cite:t}`abs-Mattioda2005b`) | $0.23$ ($\mathrm{C_{42}^+}$) | $0.015$ |
+| coronene⁺ ($\mathrm{C_{24}H_{12}^+}$) | $\sim 10^{-2}$ ($6\times 10^{-3}\text{–}3\times 10^{-2}$; {cite:t}`abs-Ehrenfreund1992` Table 3, {cite:t}`abs-Mattioda2005b`) | $0.061$ | $0.012$ |
+| pyrene⁺ ($\mathrm{C_{16}H_{10}^+}$) | $\sim 8\times 10^{-3}$ ($4\times 10^{-3}\text{–}1.5\times 10^{-2}$) | $0.014$ | $0.0082$ |
+| $\mathrm{C_{40}}\text{–}\mathrm{C_{50}}$ ions, $0.50\text{–}1.80\,\mathrm{eV}$ | $0.03\text{–}0.26$ (lower limits; {cite:t}`abs-Mattioda2005b`) | $0.23$ ($\mathrm{C_{42}^+}$; $0.17$ over $1.12\text{–}1.80\,\mathrm{eV}$) | $0.026$ ($0.022$ over $1.12\text{–}1.80\,\mathrm{eV}$) |
 
 :::
 
