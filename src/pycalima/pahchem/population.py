@@ -6418,18 +6418,31 @@ class Population:
         """[K[m, n - 1, h]] of every molecule (``_chain_jump_rates``) from ``_chain_terms``' single steps and
         ``_chain_jumps``; warns once when the events past SEQ_N_MAX exceed SEQ_OVER_WARN of a member's events."""
         jh, jh2 = self._chain_jumps(env, f, f_deh)
-        tot = (jh + jh2).sum(axis=2)
-        share = np.divide((jh + jh2)[:, :, SEQ_OVER], tot, out=np.zeros_like(tot), where=tot > 0.0)
-        if not self._seq_warned and share.max(initial=0.0) > SEQ_OVER_WARN:
-            import warnings
-
-            self._seq_warned = True
-            s, k = np.unravel_index(np.argmax(share), share.shape)
-            warnings.warn(f"sequential losses: {share[s, k]:.2e} of the events of {self.library[s].name} N_H0-{k} would "
-                          f"remove more than {SEQ_N_MAX} H (counted as {SEQ_N_MAX} H atoms, no H2) at G0 {env.g0:g}",
-                          stacklevel=3)
+        self._warn_seq_over(jh + jh2, env)
         return [_chain_jump_rates(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], jh[s], jh2[s], per_mol[s], per_h[s])
                 for s, mol in enumerate(self.library)]
+
+    def _warn_seq_over(self, events, env, live=None):
+        """Warns once per Population when the events past SEQ_N_MAX (slot SEQ_OVER) exceed SEQ_OVER_WARN of a member's
+        sequential loss events; ``events`` [s, k, o] (the averaged chain) or [s, slot, k, o] (the joint chain, per
+        charge; ``live`` [s, slot] masks the states without molecules)."""
+        if self._seq_warned:
+            return
+        tot = events.sum(axis=-1)
+        share = np.divide(events[..., SEQ_OVER], tot, out=np.zeros_like(tot), where=tot > 0.0)
+        if live is not None:
+            share = np.where(live[..., None], share, 0.0)
+        if share.max(initial=0.0) <= SEQ_OVER_WARN:
+            return
+        import warnings
+
+        self._seq_warned = True
+        at = np.unravel_index(np.argmax(share), share.shape)
+        s, k = at[0], at[-1]
+        where = f" Z = {self.zs[at[1]]:+d}" if share.ndim == 3 else ""
+        warnings.warn(f"sequential losses: {share[at]:.2e} of the events of {self.library[s].name}{where} N_H0-{k} "
+                      f"would remove more than {SEQ_N_MAX} H (counted as {SEQ_N_MAX} H atoms, no H2) at G0 {env.g0:g}",
+                      stacklevel=4)
 
     @_in_cell
     def seq_over_share(self, env):
@@ -7890,6 +7903,11 @@ class Population:
             tab_s, tab_s2 = self._seq_ladders(shape)[:2]
             rh = self._interp_share(tab_s, tab_h, g0, shape) * lh[..., None]
             rh2 = self._interp_share(tab_s2, tab_h2, g0, shape) * lh2[..., None]
+            # the warning of ``_h_jump_rates``, per charge: photon events plus the deposits' by source state (review R2-L1)
+            dst, src, P = self._loss_kernel(env, seq=True)
+            ev = rh + rh2
+            np.add.at(ev.reshape(-1, SEQ_SLOTS), src * N_EMITTING + dst % N_EMITTING, P.sum(axis=1))
+            self._warn_seq_over(ev, env, live)
         if K:
             SH, SC = (self._interp_g0(t, g0, shape) for t in self._superh_stack(shape))
         k_add = self._addition_rates(env, anions=False)    # below N_H0 anions take associative detachment alone (B1)

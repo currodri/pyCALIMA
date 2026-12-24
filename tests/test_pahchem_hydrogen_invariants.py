@@ -6,6 +6,7 @@ cold-limit ladder.
 Ported from the topic's code-scan checks (results/pahchem/cleanup_2026-12/05-hydrogenation/code, c02, c04, c05, c11).
 The chain's inputs are captured where ``Population._chain_distributions`` hands them to ``_chain_distribution``.
 """
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -75,6 +76,33 @@ def chains():
     return out
 
 
+@pytest.fixture(scope="module")
+def seq_chains():
+    """{cell: (pop, distributions, [(K, k_add)] per molecule)} of the default chain ("sequential" products, -n jumps),
+    captured where ``_chain_distributions`` hands them to ``_chain_distribution_jumps`` (review R2-L2: the twins of the
+    cold checks below that had none)."""
+    mp = pytest.MonkeyPatch()
+    pop = _pop(Params())
+    assert pop.p.loss_products == "sequential"
+    orig = P._chain_distribution_jumps
+    out = {}
+    for cell in ("C54 transition", "V14 diffuse", "translucent", "dense (topic 4)"):
+        env, caps = CELLS[cell], []
+
+        def spy(*a):
+            caps.append(a)
+            return orig(*a)
+
+        pop.charge_matrix(env)
+        pop._chains.pop(env, None)
+        mp.setattr(P, "_chain_distribution_jumps", spy)
+        dists = pop._chain_distributions(env)
+        mp.undo()
+        assert len(caps) == len(pop.library)
+        out[cell] = (pop, dists, caps)
+    return out
+
+
 # -- the H budget -------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("cell", list(CELLS))
 def test_h_added_equals_h_lost_plus_twice_the_h2(chains, cell):
@@ -101,6 +129,24 @@ def test_hydrogen_tracking_chains_carry_the_populations_rates(chains, cell):
         rate = {p.name: p.rate[0] for p in net.processes}
         assert np.array_equal(rate["H loss"], kH) and np.array_equal(rate["H2 loss"], kH2)
         assert np.array_equal(rate["H addition"], np.where(np.arange(nh0 + 1) < nh0, k_add, 0.0))
+
+
+@pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse"])
+def test_hydrogen_tracking_chains_carry_the_sequential_jumps(seq_chains, cell):
+    """The sequential twin of the test above: ``population_chains``' processes are the jumps K[m, n - 1, h] the
+    population's chain solves and its addition, bitwise; every non-zero (n, h) has its process."""
+    from pycalima.pahchem import hydrogen_tracking as ht
+
+    pop, _, caps = seq_chains[cell]
+    for net, (K, k_add) in zip(ht.population_chains(pop, CELLS[cell]), caps):
+        nh0 = K.shape[0] - 1
+        rate = {(-p.dnh, p.h2_released): p.rate[0] for p in net.processes if p.dnh < 0}
+        for n in range(1, K.shape[1] + 1):
+            for h in range(K.shape[2]):
+                if K[:, n - 1, h].any():
+                    assert np.array_equal(rate[(n, h)], K[:, n - 1, h]), (n, h)
+        add = next(p.rate[0] for p in net.processes if p.dnh > 0)
+        assert np.array_equal(add, np.where(np.arange(nh0 + 1) < nh0, k_add, 0.0))
 
 
 # -- each deposit counted once --------------------------------------------------------------------------------------------
@@ -298,6 +344,19 @@ def test_chain_addition_of_anions_is_associative_detachment(chains, cell):
     h = pop.hydrogenation_fractions(env)[0]
     assert np.allclose(W[:, :, 0], f * h[:, None, 0], rtol=1e-12, atol=0.0)
     assert np.allclose(W[:, :, 1:], fd[:, :, None] * h[:, None, 1:], rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse"])
+def test_sequential_chain_addition_of_anions_is_associative_detachment(seq_chains, cell):
+    """The sequential twin of the test above: the jump chain's addition is the same dehydrogenated-fraction average,
+    the anion's ASSOCIATIVE_DETACHMENT n(H) alone."""
+    pop, _, caps = seq_chains[cell]
+    env = CELLS[cell]
+    fd = pop._charge_deh(env)
+    add = pop._addition_rates(env)
+    add[:, 0] = P.ASSOCIATIVE_DETACHMENT * env.n_h
+    for s, (_, k_add) in enumerate(caps):
+        assert k_add == pytest.approx(float(fd[s] @ add[s]), rel=1e-12)
 
 
 def test_no_atomic_h_no_anion_or_ad_all_keep_one_charge_solve():
@@ -516,6 +575,47 @@ def test_joint_sequential_jumps_conserve_probability_and_follow_the_averaged_cha
     assert gaps["sequential"] <= 1.05 * gaps["cold"] + 1e-3, gaps
 
 
+def _one_charge(name):
+    """``name``'s neutral alone (no ion or anion species, ``charge_ladder = "library"``): a population with one live
+    charge, where the joint chain has nothing to resolve in Z."""
+    mol = _raw((name,))[0]
+    keep = lambda d: {z: v for z, v in d.items() if z == 0}             # noqa: E731
+    return replace(mol, species=keep(mol.species), uids=keep(mol.uids), ionisation_ev=keep(mol.ionisation_ev),
+                   ea_ev=None, _cache={})
+
+
+@pytest.mark.parametrize("lp", ["cold", "sequential"])
+@pytest.mark.parametrize("name", ["C24H12 (18)", "C54H18 (37)"])
+def test_joint_chain_with_one_charge_is_the_averaged_chain(name, lp):
+    """Review R2-L3, the exact gate: with one live charge, unshifted thresholds and no super-H states the joint chain's
+    N_H marginal is the charge-averaged chain's, to 1e-10 in ln f (f > 1e-300) and 1e-12 absolute, under both loss
+    products (under "sequential" the joint per-charge events, H2-first ones included, map as the averaged chain's)."""
+    base = Params(threshold_shifts="none", superh_levels=0, loss_products=lp, charge_ladder="library")
+    mol = _one_charge(name)
+    avg = P.Population([mol], WINDOWS, params=base)
+    joint = P.Population([mol], WINDOWS, params=replace(base, hydrogen_chain="joint"))
+    env = CELLS["C54 transition"]
+    assert avg.zs == (0,) and avg._live(avg._shape(env)).all()
+    a, j = avg._chain_distributions(env)[0], joint._chain_distributions(env)[0]
+    on = a > 1e-300
+    assert np.array_equal(on, j > 1e-300)
+    assert np.max(np.abs(np.log(j[on]) - np.log(a[on]))) <= 1e-10
+    assert np.abs(j - a).max() <= 1e-12
+
+
+def test_joint_chain_warns_on_events_past_the_budget(monkeypatch):
+    """Review R2-L1: the joint chain warns once, per charge, on the events past SEQ_N_MAX as ``_h_jump_rates`` does
+    (the threshold forced to -1 here so that any event trips it)."""
+    base = Params(threshold_shifts="none", superh_levels=0, charge_ladder="library", hydrogen_chain="joint")
+    joint = P.Population([_one_charge("C24H12 (18)")], WINDOWS, params=base)
+    monkeypatch.setattr(P, "SEQ_OVER_WARN", -1.0)
+    with pytest.warns(UserWarning, match=r"sequential losses: .* Z = \+0 N_H0-"):
+        joint.joint_networks(CELLS["C54 transition"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        joint._warn_seq_over(np.ones((1, 1, P.N_EMITTING, P.SEQ_SLOTS)), CELLS["C54 transition"])   # once only
+
+
 def test_population_chains_take_the_sequential_jumps():
     """E2: ``hydrogen_tracking.population_chains`` under "sequential" carries the chain's events by outcome, and its
     steady state is the population's (``_chain_distributions``)."""
@@ -562,6 +662,14 @@ def test_h_sink_holds_proton_source_to_proton_downs_approximation(chains, cell):
     ``_proton_down`` (its deposits on f for every N_H, the chain's N_H0-1 ... on f_deh), within 1e-3 (5.5e-4 in the
     translucent cell, 8e-6 dense)."""
     pop = chains[cell][0]
+    r, ps = _proton_mismatch(pop, CELLS[cell], np.array([1e-7, 3e-7, 2e-7]))
+    assert ps > 0.0 and r <= 1e-3, (cell, r)
+
+
+@pytest.mark.parametrize("cell", ["translucent", "dense (topic 4)"])
+def test_sequential_h_sink_holds_proton_source_to_proton_downs_approximation(seq_chains, cell):
+    """The sequential twin of the test above (its protons are the jumps' n - 2h atoms that are protons), within 1e-3."""
+    pop = seq_chains[cell][0]
     r, ps = _proton_mismatch(pop, CELLS[cell], np.array([1e-7, 3e-7, 2e-7]))
     assert ps > 0.0 and r <= 1e-3, (cell, r)
 

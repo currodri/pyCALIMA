@@ -105,14 +105,15 @@ def test_joint_observables_equal_public_functions(chain, cell):
 
 
 @pytest.mark.slow
-def test_joint_gth_matches_mpmath():
+@pytest.mark.parametrize("lp, span", [("cold", 1e-100), ("sequential", 1e-80)])
+def test_joint_gth_matches_mpmath(lp, span):
     """The banded GTH solve (``PAHNetwork.steady_state_closed``) of C54H18's deep chain (8 levels) in the dense cell,
-    whose shares span 1e-118 ... 1 with cold products, against a 200-digit dense LU solve of the same closed class: ln F
-    within 1e-10 (the code scan found 1.4e-14; a float64 dense solve is off by x2400 there)."""
+    whose shares span 1e-118 ... 1 with cold products (1e-90 ... 1 with the sequential default; review R2-L2), against a
+    200-digit dense LU solve of the same closed class: ln F within 1e-10 (the code scan found 1.4e-14; a float64 dense
+    solve is off by x2400 there)."""
     mp = pytest.importorskip("mpmath")
     mp.mp.dps = 200
-    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS,                     # cold products: the stiffest chain (the
-                       params=replace(Params(loss_products="cold"), **CHAINS["deep K8"]))  # sequential default spans 1e-90)
+    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS, params=replace(Params(loss_products=lp), **CHAINS["deep K8"]))
     net, = pop.joint_networks(CELLS["dense (topic 4)"])
     F = net.steady_state_closed()
     R = net.transition_matrix()
@@ -133,7 +134,7 @@ def test_joint_gth_matches_mpmath():
     ref = np.array([float(v) for v in mp.lu_solve(Q, b)])
     got = F.ravel()[keep]
     ok = ref > 1e-300
-    assert ref[ok].min() < 1e-100
+    assert ref[ok].min() < span
     assert np.max(np.abs(np.log(got[ok]) - np.log(ref[ok]))) <= 1e-10
 
 
