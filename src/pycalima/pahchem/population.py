@@ -186,8 +186,8 @@ from pycalima.pahchem import chemistry, dos, emission, energy_me, fields, impact
 from pycalima.pahchem.andrews16 import CORONENE_GEOMETRIC_A2
 from pycalima.pahchem.baseline import E_PH as E_PH_FUV
 from pycalima.pahchem.baseline import (  # noqa: F401
-    CH_STRETCH_CM, GAS_STRETCH_SCALE, LAB_STRETCH_SCALE, MATRIX_STRETCH_SCALE, Params, scaled_einstein_a,
-    stretch_scale_value)
+    CH_STRETCH_CM, GAS_STRETCH_SCALE, LAB_STRETCH_SCALE, MATRIX_STRETCH_SCALE, Params, c2h2_peri_channel,
+    scaled_einstein_a, stretch_scale_value)
 
 try:  # optional accelerator (the ``accel`` extra); the NumPy path gives the same numbers
     from numba import njit
@@ -668,9 +668,14 @@ def loss_extras(mol, z, n_h, params):
       computed for a neutral or an anion, whose hot relatives (benzene, 1-naphthol, azulene at 193 nm) lose H instead.
       Dications and above take the cation's, untested (their C2Hx+ losses are mostly charge separation).
       Pericondensed cations take ``Params.c2h2_peri`` instead (the user's D3 of 2026-12-16, clean-up topic 6 E2; on by
-      default): Trinquier+17b's coronene+ / ++ direct-route barriers, 7.86 / 7.05 eV, anthracene+'s dS (a probable upper
-      bound), degeneracy 1; same E0 at every N_H >= 2 (assumed). It feeds the same "C2H2" name: a molecule has one of the
-      two channels.
+      default), resolved by ``baseline.c2h2_peri_channel``. The default "dft" (the user's decision of 2026-12-23) is
+      the B3LYP symmetric-path VTST of clean-up topic 7 (routing/dft/REPORT.md sections P and C; B3LYP/6-31G*, 6-311G**
+      and D3(BJ) checks). For z = +1, its quantum k_eff(E), fitted over 12-40 eV on PAHdb modes, gives 7.60 eV / 80
+      J/K/mol for pyrene+ and 8.05 / 70 for coronene+ (rms 0.15-0.17 dex), linear in N_C between them and held outside
+      (``baseline.C2H2_PERI_DFT``). z >= +2 keeps Trinquier+17b's coronene++ 7.05 eV with anthracene+'s dS 53.6
+      (``baseline.C2H2_PERI_DICATION``; DFT 6.70-6.75 / 45, x0.7-2.5). "trinquier17" is the topic-6 value (7.86 / 7.05
+      eV, 53.6), a bracket; "fit_b" is ad hoc (dS 135). Degeneracy 1 (the fits put the path degeneracy in dS); the same
+      E0 at every N_H >= 2 (assumed). It feeds the same "C2H2" name: a molecule has one of the two channels.
     - "Hp" (``Params.fission``): proton emission from z >= +1 (to z - 1, one H less), over max(D, B): D = the member's H-loss
       E0 + IE_H_EV - IP(z - 1 -> z) (the ladder's; within 0.4 eV of Holm+11's Table V: 11.0 against 11.4 eV at q 1, 7.7
       against 8.0 at q 2), B = ``impact.fission_barrier``;
@@ -684,8 +689,8 @@ def loss_extras(mol, z, n_h, params):
     if params.c2h2_loss is not None and quartets > 0 and n_h >= 2 and z >= 1:
         out.append(("C2H2", float(params.c2h2_loss[0]), float(params.c2h2_loss[1]), 0.5 * quartets, 1600.0))
     elif params.c2h2_peri is not None and quartets == 0 and n_h >= 2 and z >= 1:
-        e1, e2, ds = params.c2h2_peri
-        out.append(("C2H2", float(e1 if z == 1 else e2), float(ds), 1.0, 1600.0))
+        e0, ds = c2h2_peri_channel(mol.nc, z, params.c2h2_peri)
+        out.append(("C2H2", e0, ds, 1.0, 1600.0))
     if params.fission and z >= 1 and n_h >= 1:
         (e0_h, ds_h), deg = _h_values(n_h, params.h_even, params.h_odd, mol.nh % 2 == 1)
         d_hp = e0_h + IE_H_EV - float(state_threshold(mol, z - 1))
@@ -1284,7 +1289,7 @@ PASSAGE_MF_H_KE_EV = 1.0
 #: max(0, a - b q sqrt(N_ref / N_C)), through Huo+22 (PRA 106, 063104) Fig. 7c's coronene dissociation energies, 7.0 eV
 #: at q 2 and 3.8 eV at q 3 (0.6 eV at q 4, where they have 1.0), with the charge over the disc's radius, q / sqrt(N_C),
 #: as ``impact.FISSION_BARRIER``'s Coulomb lowering: a lower bound, E0 is its maximum with that barrier law
-#: (``charge_separation_barrier``, U51). The transition state is the molecule's neutral-fragment C2H2 one (``Params.c2h2_peri`` / ``c2h2_loss``'s dS,
+#: (``charge_separation_barrier``, U51). The transition state is the molecule's neutral-fragment C2H2 one (the z >= 2 dS of ``Params.c2h2_peri`` / ``c2h2_loss``'s dS,
 #: PASSAGE_CS_DS without one), degeneracy 1: an assumption too
 PASSAGE_CS_BARRIER = (13.4, 3.2, 24.0)
 PASSAGE_CS_DS = 53.6
@@ -1339,7 +1344,8 @@ def _hybrid_members(mol, q0, params):
         return index[key]
 
     cata = mol.edges.get("quartet", 0) > 0
-    own = params.c2h2_loss if cata else params.c2h2_peri
+    # the q >= 2 channel's dS (C2H2_PERI_DICATION's under "dft")
+    own = params.c2h2_loss if cata else c2h2_peri_channel(mol.nc, 2, params.c2h2_peri)
     ds_cs = float(own[-1]) if own is not None else PASSAGE_CS_DS
     for b, q in enumerate(qs):
         for h in range(per):
@@ -1549,8 +1555,8 @@ def _routing_key(mol, z, params):
         form, frags = CARBON_LOSS[params.carbon_loss]
         out = [route, PASSAGE_MF_EV_PER_C, PASSAGE_MF_WINDOW, PASSAGE_MF_BOND_EV, PASSAGE_MF_H_KE_EV, PASSAGE_CS_BARRIER, PASSAGE_CS_DS,
                PASSAGE_HYBRID_DE_CM, PASSAGE_FC_DE_EV, impact.FISSION_BARRIER, IE_H_EV, BARE_FOLD, BARE_FOLD_MIN_NC,
-               tuple(params.h_even), tuple(params.h_odd), tuple(params.h2), params.c2h2_loss, params.c2h2_peri,
-               params.fission, params.passage_charge_separation, form, tuple(sorted(frags.items())),
+               tuple(params.h_even), tuple(params.h_odd), tuple(params.h2), params.c2h2_loss,
+               tuple(c2h2_peri_channel(mol.nc, q, params.c2h2_peri) or () for q in (1, 2)), params.fission, params.passage_charge_separation, form, tuple(sorted(frags.items())),
                mol.edges.get("quartet", 0), mol.edges.get("solo", 0), top,
                tuple(float(state_threshold(mol, q)) for q in range(0, top))]
         for q in range(z, min(top, z + CR_DZ_MAX) + 1):     # the products' charges: each chain's modes and rates

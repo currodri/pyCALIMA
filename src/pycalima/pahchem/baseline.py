@@ -264,13 +264,13 @@ class Params:
     # evidence is West+18 CID, Wolf+16 and Hrodmarsson+23 (~1e-5 to 1e-4 of their H loss; topic 6, E1)
     c2h2_loss: tuple | None = (4.50, 53.6)
     # population only: C2H2 loss of pericondensed cations (no quartet H, z >= 1; the user's D3 of 2026-12-16, clean-up topic
-    # 6 E2): (E0 at z = +1 [eV], E0 at z >= +2 [eV], dS(1000 K) [J/K/mol]). E0: Trinquier+17b Table 9, coronene+ and ++,
-    # ZPE-corrected transition state of the direct route (computed; 0.5-0.6 eV above the dissociation energy; brackets:
-    # pyrene's (7.35, 6.93, 53.6) and Holm+11/Wolf+16's D, (6.3, 6.4, 53.6)). No size law (two sizes computed, C16 and
-    # C24) and the same E0 at every N_H >= 2 (an assumption: no N_H-dependent barrier is known). dS: anthracene+'s
-    # (Ling & Lifshitz 1998), a probable upper bound (Trinquier's four-membered-ring TS is tighter), until a coronene+ TS
-    # frequency run replaces it. Path degeneracy 1 (an assumption). Neutrals and anions get none (audit m9). None: off
-    c2h2_peri: tuple | None = (7.86, 7.05, 53.6)
+    # 6 E2), resolved per molecule by ``c2h2_peri_channel``. "dft" (the default; the user's decision of 2026-12-23, clean-up
+    # topic 7): z = +1 the B3LYP size law C2H2_PERI_DFT (7.60 eV / 80 J/K/mol at C16 to 8.05 / 70 at C24, linear in N_C,
+    # held outside), z >= +2 C2H2_PERI_DICATION (7.05 / 53.6). A key of C2H2_PERI_NAMED: "trinquier17" (the topic-6 value
+    # (7.86, 7.05, 53.6), a bracket) or "fit_b" (ad hoc, opt-in: (7.86, 7.05, 135)). Or a tuple (E0 at z = +1 [eV], E0 at
+    # z >= +2 [eV], dS(1000 K) [J/K/mol]). Path degeneracy 1 throughout, the same E0 at every N_H >= 2 (an assumption:
+    # no N_H-dependent barrier is known). Neutrals and anions get none (audit m9). None: off
+    c2h2_peri: str | tuple | None = "dft"
     # population only: hot ions emit protons (charge -1, one H less) over the larger of impact.fission_barrier (Holm+11)
     # and the H+ dissociation energy (the H-loss E0 + IE(H) - IP(z-1)), with the H-loss transition state; False: none
     fission: bool = True
@@ -507,6 +507,52 @@ CARBON_LOSS = {
     "micelotta10b": ("rrkm", {"C2": (2, 10.0 * 4.184, 4.6)}),
 }
 
+
+#: z = +1 C2H2 loss of pericondensed cations (``Params.c2h2_peri`` "dft"; the user's decision of 2026-12-23): ((N_C, E0
+#: [eV], dS(1000 K) [J/K/mol]) of pyrene+ and coronene+). The source is the B3LYP/6-31G* symmetric-path variational TST
+#: of clean-up topic 7 (routing/dft/REPORT.md sections P and C). It is pre-equilibrated with Trinquier+17a/b's isomer
+#: wells, with quantum state counts, and its path degeneracies (2 and 4 for pyrene+, 6 for coronene+) are inside dS.
+#: 6-311G** and D3(BJ) checks shift the bottleneck by -0.2 to -0.46 eV and +0.3 eV.
+#: The values are its k_eff(E) refitted over 12-40 eV in pahchem's own RRKM: PAHdb v4.00 modes (pyrene+ UID 360,
+#: coronene+ UID 18), the transition state ``rates.transition_state_for_entropy(f, 1600, dS, n_scaled=5)``, degeneracy 1;
+#: rms 0.149 and 0.166 dex. The report's fit on the B3LYP parent modes, 7.70 / 80 and 8.10 / 70 (rms 0.15 and 0.17),
+#: lies 0.05-0.10 eV higher, inside the method uncertainty above. Linear in N_C between the anchors; pyrene's below C16
+#: and coronene's above C24 (``c2h2_peri_channel``): two sizes computed, no size law beyond them
+C2H2_PERI_DFT = ((16, 7.60, 80.0), (24, 8.05, 70.0))
+#: z >= +2 (E0 [eV], dS(1000 K) [J/K/mol]) under "dft": Trinquier+17b Table 9's coronene++ direct-route transition state
+#: (ZPE-corrected) with anthracene+'s dS (Ling & Lifshitz 1998), the topic-6 value, kept by the user's decision of
+#: 2026-12-23. The DFT of clean-up topic 7 gives coronene++ 6.75 / 45 (B3LYP modes; 6.70 / 45 refitted on PAHdb modes,
+#: routing/dft/REPORT.md section C), x0.7-2.5 of this one at 20-40 eV
+C2H2_PERI_DICATION = (7.05, 53.6)
+#: named tuple values of ``Params.c2h2_peri`` ((E0 at z = +1 [eV], E0 at z >= +2 [eV], dS(1000 K) [J/K/mol])):
+#: - "trinquier17": the topic-6 default (until 2026-12-23), a bracket. E0: Trinquier+17b Table 9, coronene+ and ++ direct
+#:   route (computed); dS: anthracene+'s (Ling & Lifshitz 1998), at every size;
+#: - "fit_b": AD HOC, opt-in (the user's decision of 2026-12-23). The topic-7 phase-1 fit to the DFTB MD (Gatchell+15,
+#:   Simon+17) and Huo+22 data, keeping Trinquier's E0. No DFT transition state is that loose: the bottleneck entropies
+#:   found are 45-96 J/K/mol (routing/dft/REPORT.md section C), and the DFTB data may carry DFTB's own barrier deficit.
+C2H2_PERI_NAMED = {"trinquier17": (7.86, 7.05, 53.6), "fit_b": (7.86, 7.05, 135.0)}
+
+
+def c2h2_peri_channel(nc, z, choice):
+    """(E0 [eV], dS(1000 K) [J/K/mol]) of the C2H2 loss of a pericondensed PAH of ``nc`` C at charge z >= 1 under
+    ``Params.c2h2_peri`` = ``choice``, or None for choice None.
+
+    "dft": C2H2_PERI_DFT at z = +1, linear in N_C between its anchors and held outside them, and C2H2_PERI_DICATION at
+    z >= +2. A key of C2H2_PERI_NAMED or a tuple (E0 at z = +1, E0 at z >= +2, dS): E0 by charge, one dS."""
+    if choice is None:
+        return None
+    if isinstance(choice, str):
+        if choice == "dft":
+            if z >= 2:
+                return C2H2_PERI_DICATION
+            (n1, e1, s1), (n2, e2, s2) = C2H2_PERI_DFT
+            x = min(max((float(nc) - n1) / (n2 - n1), 0.0), 1.0)
+            return ((1.0 - x) * e1 + x * e2, (1.0 - x) * s1 + x * s2)
+        if choice not in C2H2_PERI_NAMED:
+            raise ValueError(f"c2h2_peri must be 'dft', one of {sorted(C2H2_PERI_NAMED)}, a tuple or None, not {choice!r}")
+        choice = C2H2_PERI_NAMED[choice]
+    e1, e2, ds = choice
+    return (float(e1 if z == 1 else e2), float(ds))
 
 NGC7023_EDGE = Environment("NGC 7023 NW edge (A_V ~ 0)", 4100.0, 1.35e4, 3.9, 470.0, 15000)
 ORION_BAR_ATOMIC = Environment("Orion Bar atomic PDR", 2.0e4, 5.0e4, 7.0, 500.0, 40000)
