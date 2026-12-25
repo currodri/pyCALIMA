@@ -12,14 +12,15 @@
    (K1).
 4. ratios.png: 6.2, 7.7 and 3.3 over 11.0 + 11.2, and 11.0/11.2, of each charge state of C24H12 and C54H18 at G0 = 1
    (V14's field) per convention and CH stretch scale (1, gas, matrix).
-5. pdrs4all.png: the PDRs4All Orion Bar refit per convention and stretch scale (G-PDR; ``--gpdr DIR`` holds the
-   pickles of fit_pdrs4all_spectra): residual, 11.2 um peak and band ratios against the observed.
+5. pdrs4all.png: the PDRs4All Orion Bar refit per convention and stretch scale (G-PDR; ``--gpdr DIR[=LABEL] ...``
+   hold the pickles of fit_pdrs4all_spectra, each labelled with the commit it ran at, a later directory's fit replacing
+   an earlier one's of the same convention and stretch): residual, 11.2 um peak and band ratios against the observed.
 6. hydrogenation.png: (a) C24H12 in V14's cell with and without the deep states (F1); (b) the 3.2-3.6 um band of
    coronene N_H0 + 2 and + 4 (neutral and cation) under the parent's modes and under ``superh_emission = "ch_split"``.
 
 Fields are cut at 13.6 eV; figures 1-4 and 6 run on the laptop (about 15 minutes with CALIMA_WORKERS=1).
 
-    python diagnostics/pahchem/docs_figures/08_emission.py --outdir DIR [--only N ...] [--cache DIR] [--gpdr DIR]
+    python diagnostics/pahchem/docs_figures/08_emission.py --outdir DIR [--only N ...] [--cache DIR] [--gpdr DIR[=LABEL] ...]
 """
 import argparse
 import pickle
@@ -264,18 +265,23 @@ GPDR_KNOT = 1.5
 
 def gpdr_best(gpdr):
     """[(tag, template, rms, 11.2 peak, observed 11.2 peak)]: per G-PDR pickle (``fit_pdrs4all_spectra.run``) and VdP25
-    template, the best cell (least sse at GPDR_KNOT), as the G-PDR table selects it (topic 8 review L3)."""
-    rows = []
-    for f in sorted(Path(gpdr).glob("pahchem_spectral_fit_*.pkl")):
-        with open(f, "rb") as fh:
-            d = pickle.load(fh)
-        tag = f"{d.get('band_convention', 'legacy')} / stretch {d['args'].get('stretch_scale')}"
-        for t, v in d.items():
-            if not isinstance(v, dict) or "cells" not in v:
-                continue
-            best = min(v["cells"], key=lambda c: c[GPDR_KNOT]["sse"])
-            rows.append((tag, t, best[GPDR_KNOT]["rms"], best[GPDR_KNOT]["peak_um"], d["observed_peak_um"][t]))
-    return rows
+    template, the best cell (least sse at GPDR_KNOT), as the G-PDR table selects it (topic 8 review L3). ``gpdr``: one
+    directory or several "DIR[=LABEL]" (LABEL, the commit, appended to the tag; a later directory's fit of a convention
+    and stretch replaces an earlier one's)."""
+    rows = {}
+    for item in ([gpdr] if isinstance(gpdr, (str, Path)) else gpdr):
+        where, _, label = str(item).partition("=")
+        for f in sorted(Path(where).glob("pahchem_spectral_fit_*.pkl")):
+            with open(f, "rb") as fh:
+                d = pickle.load(fh)
+            tag = f"{d.get('band_convention', 'legacy')} / stretch {d['args'].get('stretch_scale')}"
+            for t, v in d.items():
+                if not isinstance(v, dict) or "cells" not in v:
+                    continue
+                best = min(v["cells"], key=lambda c: c[GPDR_KNOT]["sse"])
+                rows[(tag, t)] = (tag + (f" ({label})" if label else ""), t, best[GPDR_KNOT]["rms"],
+                                  best[GPDR_KNOT]["peak_um"], d["observed_peak_um"][t])
+    return list(rows.values())
 
 
 def fig_pdrs4all(gpdr, outdir):
@@ -290,6 +296,7 @@ def fig_pdrs4all(gpdr, outdir):
 
     def by_convention(tag):                         # convention, then stretch 1, gas, matrix
         conv, stretch = tag.split(" / stretch ")
+        stretch = stretch.split(" (")[0]
         return conv, order.get(stretch, 3), stretch
     tags = sorted(dict.fromkeys(r[0] for r in rows), key=by_convention)
     fig, axes = plt.subplots(1, 2, figsize=(10.0, 3.6))
@@ -359,7 +366,8 @@ def main():
     ap.add_argument("--outdir", default=str(OUTDIR))
     ap.add_argument("--only", nargs="*", type=int, default=[1, 2, 3, 4, 6])
     ap.add_argument("--cache", default=None, help="Population cache_dir")
-    ap.add_argument("--gpdr", default=None, help="directory of the G-PDR pickles (figure 5)")
+    ap.add_argument("--gpdr", nargs="+", default=None,
+                    help="directories of the G-PDR pickles (figure 5), each DIR or DIR=LABEL (the commit); later ones win")
     a = ap.parse_args()
     outdir = Path(a.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
