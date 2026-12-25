@@ -485,3 +485,57 @@ def test_joint_member_temperature_shares_are_their_shifted_bases():
                                               pop.local, W)
                    for f_, e_ in pop._member_modes(pop.basis(mol, z, shape))[j])
         np.testing.assert_allclose(B[0, z - pop.zmin, j], want, rtol=1e-12, atol=0.0)
+
+
+def test_joint_superh_states_emit_from_their_shifted_bases():
+    """Under the joint chain (``superh_emission`` "parent") the super-hydrogenated states at a shifted threshold leave
+    ``emission_weights``' k = 0 for their own shares (``_superh_states``), which together keep the joint shares of
+    N_H0 and above, row by row; each emits member 0 of its ``shifted_basis`` (M2), and ``band_fluxes`` is the sum of
+    the bases', the deposits', the deep states' and theirs."""
+    pop = P.Population(_raw(("C24H12 (18)",)), {"3.3": (3.2, 3.4), "all": (1.0, 1e4)},
+                       params=Params(hydrogen_chain="joint"))
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    sh = pop._superh_states(env)
+    assert sh and all(d != 0.0 for _, _, d, _ in sh)
+    lo, F = pop._joint_distributions(env)[0][:2]
+    W = pop.emission_weights(env)
+    k0 = W[0, lo:lo + F.shape[0], 0].copy()
+    for _, z, _, w in sh:
+        k0[z - pop.zmin - lo] += w
+    np.testing.assert_allclose(k0, F[:, mol.nh] + F[:, mol.nh + 1:].sum(axis=1), rtol=1e-12, atol=0.0)
+    want = np.zeros(len(pop.bands))
+    for _, z, d, w in sh:
+        b = pop.shifted_basis(mol, z, shape, d)
+        want += env.g0 * w * sum(e_ @ pop._window_matrix(mol, z, shape, f_, d) for f_, e_ in pop._member_modes(b)[0])
+    np.testing.assert_allclose(pop.superh_bands(env)[0], want, rtol=1e-12, atol=0.0)
+    Fb = pop.band_fluxes(env)[0]
+    parts = (env.g0 * np.einsum("szk,szkb->sb", W, pop._hydrogenation_bands(shape)) + pop._deposit_bands_any(env, W)
+             + pop._deep_bands(env) + pop.superh_bands(env))
+    np.testing.assert_allclose(Fb, parts, rtol=1e-12, atol=0.0)
+    tab = pop.superh_mode_table(env)[0]
+    np.testing.assert_allclose(sum(float(np.sum(e_)) for _, e_ in tab),
+                               sum(env.g0 * w * float(np.sum(e_)) for _, z, d, w in sh
+                                   for _, e_ in pop._superh_modes(mol, z, shape, d)), rtol=1e-12)
+
+
+def test_joint_deep_states_take_their_own_cascade_start():
+    """With ``deep_emission`` under the joint chain each state below the ladder is heated from the cascade start of
+    its own threshold (``_extra_shifts``; M2): its IR is ``deep_state_emission`` on the inputs at its d alone, bitwise,
+    and differs from the intact start's where d is not 0."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"), deep_emission=True)
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    moved = False
+    for s, z, deep, r in pop._deep_states(shape):
+        ds = pop._extra_shifts(mol, z)
+        for j, (member, (e_, rf_)) in enumerate(zip(deep, r)):
+            inp = P._basis_inputs(mol, z, shape, pop.de_cm, pop.e_max_cm, pop.p, ds[j]) | {"deep": (member,)}
+            e1, rf1 = P.deep_state_emission(**inp)[0]
+            assert np.array_equal(e_, e1) and rf_ == rf1
+            if ds[j] and np.sum(e_) > 0.0:
+                inp0 = P._basis_inputs(mol, z, shape, pop.de_cm, pop.e_max_cm, pop.p) | {"deep": (member,)}
+                moved |= not np.allclose(P.deep_state_emission(**inp0)[0][0], e_)
+    assert moved

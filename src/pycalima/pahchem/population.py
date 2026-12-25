@@ -3761,6 +3761,21 @@ def _deep_emit_inputs(mol, z, shape, de_cm, e_max_cm, params, deep=True):
     return _basis_inputs(mol, z, shape, de_cm, e_max_cm, params) | {"deep": _extra_members(mol, z, params, deep)}
 
 
+def _deep_emit_groups(mol, z, shape, de_cm, e_max_cm, params, deep, shifts):
+    """[(indices, inputs)]: ``_deep_emit_inputs`` split by the members' threshold shifts ``shifts`` (one per
+    ``_extra_members`` entry; the joint chain's, clean-up topic 8 M2): each group's "deep" the members at one shift d, on
+    ``_basis_inputs`` at d. One group, the unsplit inputs, when every shift is 0."""
+    inp = _deep_emit_inputs(mol, z, shape, de_cm, e_max_cm, params, deep)
+    if not any(shifts):
+        return [(tuple(range(len(inp["deep"]))), inp)]
+    out = []
+    for d in sorted(set(shifts)):
+        idx = tuple(j for j, dj in enumerate(shifts) if dj == d)
+        out.append((idx, _basis_inputs(mol, z, shape, de_cm, e_max_cm, params, d)
+                    | {"deep": tuple(inp["deep"][j] for j in idx)}))
+    return out
+
+
 def _deep_emit_key(inp):
     return f"d{DEEP_EMIT_VERSION}-{_basis_key(inp)}"
 
@@ -3786,6 +3801,22 @@ def deep_state_emission(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm
 
 def _build_deep_emission(inp):
     return deep_state_emission(**inp)
+
+
+def _basis_input_power(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sigma_scale, recomb_ev=0.0,
+                       threshold_ev=0.0, ionising_heat=False, electron_ev=None, uv_cross_section=None, detach_ea=None,
+                       rf_levels=(), **_):
+    """absorbed + recombination [cm^-1 s^-1 at G0 = 1] of ``build_state_basis`` for these ``_basis_inputs``, by the same
+    expressions (bitwise its ``StateBasis.absorbed + recombination``) without the cascade: the input of a state that
+    takes no basis of its own (the joint chain's shifted states below the ladder; clean-up topic 8, M2)."""
+    h, _, recomb_power, cm, _, e_dep = _cascade_start(np.asarray(freqs, dtype=float), einstein_a, nc, z, yield_, shape,
+                                                      de_cm, e_max_cm, sigma_scale, recomb_ev, threshold_ev,
+                                                      ionising_heat, electron_ev, uv_cross_section, detach_ea, rf_levels)
+    if cm is None:
+        return 0.0
+    if not np.any(h > 0.0):
+        return 0.0 + float(recomb_power)
+    return float(np.trapezoid(h * e_dep * dos.CM_PER_EV, e_dep)) + float(recomb_power)
 
 
 def _composite_basis(b, shifted):
@@ -5020,8 +5051,95 @@ class Population:
         return d
 
     def _basis_shifts(self, mol, z):
-        """The distinct non-zero shifts whose bases (mol, z) needs (``shifted_basis``): its members'."""
-        return tuple(sorted({d for d in self._member_shifts(mol, z) if d}))
+        """The distinct non-zero shifts whose bases (mol, z) needs (``shifted_basis``): its members' and its emitting
+        super-hydrogenated states' (``_superh_shifts``)."""
+        return tuple(sorted({d for d in self._member_shifts(mol, z) + self._superh_shifts(mol, z) if d}))
+
+    def _superh_shifts(self, mol, z):
+        """(d_1, ..., d_K) [eV]: the threshold shifts of charge z at N_H0 + j, j = 1 ... superh_levels, where those states
+        emit as the parent (the joint chain with ``dehydrogenated_emission`` and ``Params.superh_emission`` "parent");
+        () elsewhere. Each emits from ``shifted_basis`` at its d_j, member 0 (``_superh_states``; clean-up topic 8,
+        M2)."""
+        if not (self._joint_on() and self.dehydrogenated_emission and self.p.superh_emission != "ch_split"):
+            return ()
+        mol = self._own(mol)
+        return tuple(float(self._threshold_shift(mol, mol.nh + j, z)) for j in range(1, int(self.p.superh_levels) + 1))
+
+    def _input_power(self, mol, z, shape, shift):
+        """absorbed + recombination [cm^-1 s^-1 at G0 = 1] of (mol, z) at threshold ``shift``: the intact basis's at 0,
+        a built shifted basis's, else ``_basis_input_power`` (memory cached); bitwise the same either way (M2)."""
+        mol = self._own(mol)
+        if not shift:
+            b = self.shifted_basis(mol, z, shape, 0.0)
+            return b.absorbed + b.recombination
+        ck = self._ckey(shape, z, mol) + (("shift", float(shift)),)
+        if ck in mol._cache:
+            return mol._cache[ck].absorbed + mol._cache[ck].recombination
+        ck = ("inpower",) + ck
+        if ck not in mol._cache:
+            mol._cache[ck] = _basis_input_power(**_basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, shift))
+        return mol._cache[ck]
+
+    def _superh_states(self, env):
+        """[(s, z, d, w)]: the super-hydrogenated states that emit at a shifted threshold (``_superh_shifts``), their
+        joint shares w summed per (z, d) over N_H0 + j; those at d = 0 stay in ``emission_weights``' k = 0 (M2)."""
+        out = []
+        if not any(self._superh_shifts(mol, z) for mol in self.library for z in mol.charges):
+            return out
+        shape = self._shape(env)
+        for s, ((lo, F, *_), mol) in enumerate(zip(self._joint_distributions(env), self.library)):
+            live = set(self._live_charges(mol, shape))
+            for a in range(F.shape[0]):
+                z = self.zs[lo + a]
+                if z not in live:
+                    continue
+                acc = {}
+                for j, d in enumerate(self._superh_shifts(mol, z), start=1):
+                    if d and mol.nh + j < F.shape[1]:
+                        acc[d] = acc.get(d, 0.0) + float(F[a, mol.nh + j])
+                out.extend((s, z, d, w) for d, w in sorted(acc.items()) if w > 0.0)
+        return out
+
+    def _superh_modes(self, mol, z, shape, d):
+        """[(freqs, IR power per mode at G0 = 1)]: member 0 of ``shifted_basis`` at d, its products' after it."""
+        return self._member_modes(self.shifted_basis(mol, z, shape, d))[0]
+
+    @_in_cell
+    def superh_bands(self, env):
+        """dF[s, band]: the band power of the super-hydrogenated states at shifted thresholds (``_superh_states``) per
+        molecule, each on its shifted basis's member 0 and temperature shares (M2); 0 without them."""
+        shape = self._shape(env)
+        dF = np.zeros((len(self.library), len(self.bands)))
+        for s, z, d, w in self._superh_states(env):
+            mol = self.library[s]
+            dF[s] += w * sum(e_ @ self._window_matrix(mol, z, shape, f_, d) for f_, e_ in self._superh_modes(mol, z, shape, d))
+        return env.g0 * dF
+
+    @_in_cell
+    def superh_spectra(self, env, nu_cm, fwhm_cm=None, shift_cm=None, band_shape=None):
+        """dP[s, i]: the IR spectrum of the super-hydrogenated states at shifted thresholds per molecule, with the line
+        profiles of ``_line_spectrum`` or ``band_shape``, as ``deep_spectra`` (M2)."""
+        from pycalima.pahchem import spectral_fit
+
+        nu = np.asarray(nu_cm, dtype=float)
+        shape = self._shape(env)
+        dP = np.zeros((len(self.library), nu.size))
+        for s, z, d, w in self._superh_states(env):
+            mol = self.library[s]
+            dP[s] += w * sum(spectral_fit.shaped_spectrum(f_, e_, nu, band_shape) if band_shape is not None
+                             else self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm, d)
+                             for f_, e_ in self._superh_modes(mol, z, shape, d))
+        return env.g0 * dP
+
+    @_in_cell
+    def superh_mode_table(self, env):
+        """{s: [(freqs [cm^-1], IR power per mode [cm^-1 s^-1 per molecule])]}: the modes of the super-hydrogenated states
+        at shifted thresholds, weighted by their shares and G0 (what ``spectral_fit.molecule_table`` packs; M2)."""
+        out = {}
+        shape = self._shape(env)
+        for s, z, d, w in self._superh_states(env):
+            out.setdefault(s, []).extend((f_, env.g0 * w * e_) for f_, e_ in self._superh_modes(self.library[s], z, shape, d))
+        return out
 
     # -- band conventions --------------------------------------------------------------------------
     def _shares_file(self, inp):
@@ -5070,7 +5188,8 @@ class Population:
         todo = []
         for mol in self.library:
             for z in self._live_charges(mol, shape):
-                for d in (0.0,) + self._basis_shifts(mol, z):
+                extra = self._extra_shifts(mol, z) if (self._deep_on() or self.p.superh_emission == "ch_split") else ()
+                for d in (0.0,) + tuple(sorted(set(self._basis_shifts(mol, z)) | {x for x in extra if x})):
                     ck = ("tshares",) + self._ckey(shape, z, mol) + ((("shift", d),) if d else ())
                     if ck in mol._cache:
                         continue
@@ -6095,7 +6214,11 @@ class Population:
             jh, jh2 = (np.zeros((len(self.library), len(self.zs), 4, SEQ_SLOTS, nn)) for _ in range(2))
             sp, rp = (np.zeros((len(self.library), len(self.zs), 4, nn)) for _ in range(2))
 
-            def place(s, z, t, rows):
+            superh = {}
+
+            def place(s, z, t, rows, d=None):
+                if d is not None and d in self._superh_shifts(self.library[s], z):
+                    superh[(s, z, d)] = np.array(t.sink_power[0])
                 i = z - self.zmin
                 jh[s, i, rows], jh2[s, i, rows], sp[s, i, rows], rp[s, i, rows] = (t.jh[rows], t.jh2[rows],
                                                                                    t.sink_power[rows], t.reinjected[rows])
@@ -6104,7 +6227,7 @@ class Population:
                 return None if self.cache_dir is None else self.cache_dir / "seq" / f"{_seq_key(inp)}.npz"
 
             def keep(job, t):
-                place(job[0], job[1], t, job[3])
+                place(job[0], job[1], t, job[3], job[2].get("threshold_shift", 0.0))
                 f = path(job[2])
                 if f is not None:
                     f.parent.mkdir(parents=True, exist_ok=True)
@@ -6129,11 +6252,12 @@ class Population:
                         if f is not None and f.exists():
                             with np.load(f) as dd:
                                 place(s, z, SeqTables(dd["jh"], dd["jh2"], dd["sink_power"], dd["reinjected"],
-                                                      dd["sink_extras"]), rows)
+                                                      dd["sink_extras"]), rows, d)
                         else:
                             todo.append((s, z, inp, rows))
             _run_jobs(_build_seq, todo, default_workers(workers), keep)
             self._arrays[key] = (jh, jh2, sp, rp)
+            self._arrays[("seq_superh",) + key[1:]] = superh
         return self._arrays[key]
 
     @_in_cell
@@ -6150,6 +6274,14 @@ class Population:
         sink = self._interp_g0(sp, env.g0, shape)
         return {"sink": sink, "reinjected": self._interp_share(rp[..., None, :], sp, env.g0, shape)[..., 0] * sink,
                 "deposits": self._deposit_book(env)["sink_by_state"]}
+
+    def _superh_sink(self, env):
+        """{(s, z, d): sink power} [cm^-1 s^-1 per molecule in the state]: ``loss_power``'s "sink" of member 0 of the
+        sequential tables at d, the super-hydrogenated states of ``_superh_states`` (built by ``_seq_ladders``; M2)."""
+        shape = self._shape(env)
+        self._seq_ladders(shape)
+        tab = self._arrays[("seq_superh", shape, _seq_ker(self.p.loss_ker))]
+        return {k: float(self._interp_g0(v[None, :], env.g0, shape)[0]) for k, v in tab.items()}
 
     @_in_cell
     def _deposit_book(self, env):
@@ -6284,18 +6416,25 @@ class Population:
                     book = self._basis_book(b, k)
                     for t in terms:
                         bk[t][s] += env.g0 * W[s, i, k] * book[t]
+        sh = self._superh_states(env)
+        for s, z, d, w in sh:              # M2: the super-hydrogenated states at shifted thresholds, member 0 of their basis
+            book = self._basis_book(self.shifted_basis(self.library[s], z, shape, d), 0)
+            for t in terms:
+                bk[t][s] += env.g0 * w * book[t]
         D = self.deep_weights(env)
         deep_ir, deep_rf = np.zeros(n), np.zeros(n)
         for s, z, deep, r in self._deep_states(shape):          # F1: the states below the ladder, sink-free
-            b = self.basis(self.library[s], z, shape)
+            mol = self.library[s]
+            ds = self._extra_shifts(mol, z)                      # M2: each at its own threshold
             for j, (e_, rf_) in enumerate(r):
                 w = env.g0 * D[s][z - self.zmin, j]
                 if w > 0.0:
                     ir_j = float(np.sum(e_))
-                    bk["input"][s] += w * (b.absorbed + b.recombination)
+                    x = self._input_power(mol, z, shape, ds[j])
+                    bk["input"][s] += w * x
                     deep_ir[s] += w * ir_j
                     deep_rf[s] += w * rf_
-                    bk["floor"][s] += w * (b.absorbed + b.recombination - ir_j - rf_)
+                    bk["floor"][s] += w * (x - ir_j - rf_)
         dep = self._deposit_book(env)
         h0 = self._deposit_shares(env)[:, 0]
         heat = np.zeros(n)
@@ -6344,6 +6483,10 @@ class Population:
                                                  "joint_threshold_mismatch")))
         lp = self.loss_power(env)
         out["multiphoton"] = np.einsum("szk,szk->s", W, lp["sink"]) - bk["sink"]
+        if sh:                             # M2: theirs from the sequential tables at their thresholds, member 0
+            sps = self._superh_sink(env)
+            for s, z, d, w in sh:
+                out["multiphoton"][s] += w * sps[(s, z, d)]
         out["nonemitting_share"] = np.divide(out["nonemitting"], out["absorbed"], out=np.zeros(n),
                                              where=out["absorbed"] > 0)
         return out
@@ -6416,14 +6559,29 @@ class Population:
         O = self._charge_occupancy(env)
         D = self.deep_weights(env)
         new = []
+        sh = {}
+        for s, z, d, w in self._superh_states(env):
+            sh[(s, z)] = sh.get((s, z), 0.0) + w * self._input_power(self.library[s], z, shape, d)
         for s, mol in enumerate(self.library):
             if s in self._nonemit_warned:
                 continue
             tot, emit = 0.0, 0.0
             for z in self._live_charges(mol, shape):
                 b = self.basis(mol, z, shape)
-                tot += O[s, z - self.zmin] * (b.absorbed + b.recombination)
-                emit += (W[s, z - self.zmin].sum() + D[s][z - self.zmin].sum()) * (b.absorbed + b.recombination)
+                x = b.absorbed + b.recombination
+                tot += O[s, z - self.zmin] * x
+                if b.member_absorbed is None:
+                    emit += W[s, z - self.zmin].sum() * x
+                else:                       # M2: each member at its own threshold
+                    emit += sum(W[s, z - self.zmin, k] * (b.member_absorbed[k] + b.member_recombination[k])
+                                for k in range(N_EMITTING))
+                ds = self._extra_shifts(mol, z)
+                if not any(ds):
+                    emit += D[s][z - self.zmin].sum() * x
+                else:
+                    emit += sum(w * self._input_power(mol, z, shape, ds[j])
+                                for j, w in enumerate(D[s][z - self.zmin]) if w > 0.0)
+                emit += sh.get((s, z), 0.0)
             if tot > 0.0 and (tot - emit) > NONEMITTING_WARN * tot:
                 self._nonemit_warned.add(s)
                 new.append(((tot - emit) / tot, mol.name))
@@ -6441,26 +6599,38 @@ class Population:
         or computed in parallel."""
         todo = []
         deep = self._deep_on()
+        parts = {}                  # (id(mol), ck) -> [mol, members, {j: (IR, RF)}]: the shift groups' results (M2)
+
+        def done(mol, ck, idx, r):
+            entry = parts[(id(mol), ck)]
+            entry[2].update(zip(idx, r))
+            if len(entry[2]) == len(entry[1]):
+                mol._cache[ck] = (entry[1], tuple(entry[2][j] for j in range(len(entry[1]))))
+
         for mol in self.library:
             for z in self._live_charges(mol, shape):
                 ck = ("deep_emit", shape, z, self.de_cm, self.e_max_cm, self.p, deep)
                 if ck in mol._cache:
                     continue
-                inp = _deep_emit_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, deep)
-                if not inp["deep"]:
+                groups = _deep_emit_groups(mol, z, shape, self.de_cm, self.e_max_cm, self.p, deep,
+                                           self._extra_shifts(mol, z))
+                members = _extra_members(mol, z, self.p, deep)
+                if not members:
                     mol._cache[ck] = ((), ())
                     continue
-                f = None if self.cache_dir is None else self.cache_dir / "deep_emit" / f"{_deep_emit_key(inp)}.npz"
-                if f is not None and f.exists():
-                    with np.load(f) as d:
-                        r = tuple((d[f"e_{j}"], float(d["rf"][j])) for j in range(len(inp["deep"])))
-                    mol._cache[ck] = (inp["deep"], r)
-                else:
-                    todo.append((mol, ck, f, inp))
+                parts[(id(mol), ck)] = [mol, members, {}]
+                for idx, inp in groups:
+                    f = None if self.cache_dir is None else self.cache_dir / "deep_emit" / f"{_deep_emit_key(inp)}.npz"
+                    if f is not None and f.exists():
+                        with np.load(f) as d:
+                            r = tuple((d[f"e_{j}"], float(d["rf"][j])) for j in range(len(inp["deep"])))
+                        done(mol, ck, idx, r)
+                    else:
+                        todo.append((mol, ck, f, inp, idx))
 
         def keep(t, r):
-            mol, ck, f, inp = t
-            mol._cache[ck] = (inp["deep"], r)
+            mol, ck, f, inp, idx = t
+            done(mol, ck, idx, r)
             if f is not None:
                 f.parent.mkdir(parents=True, exist_ok=True)
                 tmp = f.with_suffix(f".{os.getpid()}.tmp.npz")
@@ -6493,6 +6663,16 @@ class Population:
 
     def _deep_on(self):
         return self.deep_emission and self.dehydrogenated_emission
+
+    def _extra_shifts(self, mol, z):
+        """(d_j, ...) [eV]: the threshold shift of each of ``_extra_members``' states of (mol, z) at its N_H
+        (``_extra_nh``) under the joint chain, which heats each from the cascade start of its own threshold
+        (``_deep_emit_groups``; clean-up topic 8, M2); zeros with any other chain."""
+        mol = self._own(mol)
+        nhs = self._extra_nh(mol)
+        if not self._joint_on():
+            return (0.0,) * len(nhs)
+        return tuple(float(self._threshold_shift(mol, n, z)) for n in nhs)
 
     @_in_cell
     def deep_weights(self, env):
@@ -6529,8 +6709,9 @@ class Population:
             if not np.any(w > 0.0):
                 continue
             if (s, z) not in RB:
-                RB[(s, z)] = np.array([e_ @ self._window_matrix(self.library[s], z, shape, f_)
-                                       for (f_, _, _), (e_, _) in zip(deep, r)])
+                ds = self._extra_shifts(self.library[s], z)
+                RB[(s, z)] = np.array([e_ @ self._window_matrix(self.library[s], z, shape, f_, ds[j])
+                                       for j, ((f_, _, _), (e_, _)) in enumerate(zip(deep, r))])
             dF[s] += w @ RB[(s, z)]
         return env.g0 * dF
 
@@ -6566,9 +6747,10 @@ class Population:
                 continue
             if (s, z) not in rows:
                 mol = self.library[s]
+                ds = self._extra_shifts(mol, z)
                 rows[(s, z)] = np.array([spectral_fit.shaped_spectrum(f_, e_, nu, band_shape) if band_shape is not None
-                                         else self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm)
-                                         for (f_, _, _), (e_, _) in zip(deep, r)])
+                                         else self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm, ds[j])
+                                         for j, ((f_, _, _), (e_, _)) in enumerate(zip(deep, r))])
             dP[s] += w @ rows[(s, z)]
         return env.g0 * dP
 
@@ -7560,6 +7742,7 @@ class Population:
         F = env.g0 * np.einsum("szk,szkb->sb", W, self._hydrogenation_bands(self._shape(env)))
         F = F + self._deposit_bands_any(env, W)              # captures at their actual rate, the Auger excitation
         F = F + self._deep_bands(env)                        # the states below the ladder (clean-up topic 8, F1)
+        F = F + self.superh_bands(env)                       # the super-H states at shifted thresholds (M2)
         fz = {m.name: {z: float(f[s, z - self.zmin]) for z in m.charges} for s, m in enumerate(self.library)}
         return F, fz
 
@@ -7618,7 +7801,8 @@ class Population:
         self._warn_nonemitting(env, W)
         dep = (self.joint_deposit_spectra(env, nu_cm, **profile) if self._joint_on()
                else self.deposit_spectra(env, nu_cm, **profile))
-        return env.g0 * S.combine(W) + dep + self.deep_spectra(env, nu_cm, **profile)
+        return env.g0 * S.combine(W) + dep + self.deep_spectra(env, nu_cm, **profile) + self.superh_spectra(env, nu_cm,
+                                                                                                           **profile)
 
     @_in_cell
     def state_band_fluxes(self, mol, z, env):
@@ -7823,7 +8007,8 @@ class Population:
         taken as independent within the intact and the dehydrogenated molecules, as in the chain): k = 0 on
         ``charge_matrix``'s f(Z), k >= 1 on ``_charge_deh``'s (clean-up topic 5a, D1); or with ``Params.hydrogen_chain =
         "joint"`` the joint shares, the super-hydrogenated states in k = 0 (with ``Params.superh_emission`` "ch_split" in
-        ``deep_weights`` instead); otherwise f(Z) at k = 0."""
+        ``deep_weights`` instead; those at a shifted threshold in ``_superh_states``, clean-up topic 8 M2); otherwise
+        f(Z) at k = 0."""
         f = self.charge_matrix(env)
         if self._joint_on() and self.dehydrogenated_emission:       # the joint shares, not a product
             W = np.zeros((len(self.library), len(self.zs), N_EMITTING))
@@ -7832,7 +8017,12 @@ class Population:
                 for k in range(min(N_EMITTING, mol.nh)):
                     W[s, rows, k] = F[:, mol.nh - k]
                 if self.p.superh_emission != "ch_split":            # else they emit their own (``deep_weights``)
-                    W[s, rows, 0] += F[:, mol.nh + 1:].sum(axis=1)  # the super-hydrogenated states emit as the parent
+                    sh = np.array([[bool(d) for d in self._superh_shifts(mol, z)][:F.shape[1] - mol.nh - 1]
+                                   for z in self.zs[lo:lo + F.shape[0]]], dtype=bool).reshape(F.shape[0], -1)
+                    if not sh.any():
+                        W[s, rows, 0] += F[:, mol.nh + 1:].sum(axis=1)  # the super-hydrogenated states emit as the parent
+                    else:                    # those at a shifted threshold emit their own (``_superh_states``, M2)
+                        W[s, rows, 0] += np.where(sh, 0.0, F[:, mol.nh + 1:]).sum(axis=1)
             return W
         if not self.dehydrogenated_emission:
             h = np.zeros((len(self.library), N_EMITTING))
