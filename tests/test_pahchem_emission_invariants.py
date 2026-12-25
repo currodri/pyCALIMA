@@ -445,8 +445,9 @@ def test_nir_ions_change_the_ions_below_their_edge_only(nir):
 def test_joint_cells_book_the_joint_deposits(cell):
     """K1 (D8) and review M2/M3: with the joint chain, band_fluxes and energy_budget take the joint deposits (every term
     from ``joint_deposit_powers``' flows): their band power over all wavelengths is their IR (legacy windows keep
-    >= 0.995 of a line); the cell closes to 1e-3 of the absorbed power (G-E2 joint), the intact thresholds' shortfall
-    booked as "joint_threshold_mismatch", which vanishes with unshifted thresholds; and there (review L6, independent of
+    >= 0.995 of a line); the cell closes to 1e-3 of the absorbed power (G-E2 joint), "joint_threshold_mismatch" zeros
+    since every state takes its own threshold (M2; ``test_pahchem_joint_invariants`` holds the 1e-8 closure), also with
+    unshifted thresholds; and there (review L6, independent of
     the tensor's contraction) the joint deposit tensor on the product of the joint marginals is ``deposit_powers``."""
     pop = _pop(Params(hydrogen_chain="joint"))
     env = CELLS[cell]

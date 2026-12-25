@@ -539,3 +539,49 @@ def test_joint_deep_states_take_their_own_cascade_start():
                 inp0 = P._basis_inputs(mol, z, shape, pop.de_cm, pop.e_max_cm, pop.p) | {"deep": (member,)}
                 moved |= not np.allclose(P.deep_state_emission(**inp0)[0][0], e_)
     assert moved
+
+
+@pytest.mark.parametrize("cell", ["translucent", "orion_shielded"])
+def test_joint_budget_closes_with_no_threshold_mismatch(cell):
+    """With every (Z, N_H) at its own threshold (its basis, absorbed power, captures at IP + d and the neutral's
+    attachment kinetic energy at its own rate; M2) the joint chain's energy budget closes to 1e-8 of the absorbed power
+    (1e-10 measured; 4e-6 in the shielded cell before) and "joint_threshold_mismatch" is zeros (kept one release)."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    B = pop.energy_budget(CELLS[cell])
+    assert np.all(B["joint_threshold_mismatch"] == 0.0)
+    assert np.all(np.abs(B["closure"]) <= 1e-8 * B["absorbed"])
+
+
+def test_shifted_bases_book_the_old_threshold_mismatch():
+    """Cross-check of M2 against the formula it replaces (review M2's term (a), ``_joint_ion_energy``): at each shifted
+    member and super-hydrogenated state, the photon heating its own basis books less the intact basis's, less the
+    change of its absorbed power (the anion's sigma moves with its EA), is the photon energy the intact yield ionises
+    that the shifted one does not; and each capture set at a shift deposits IP + d plus the electron's energies."""
+    from pycalima.pahchem import dos
+
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    jion, jpe = pop._joint_ion_energy(shape)[0], pop._joint_pe(shape)[0]
+    A0 = pop._pe_stack(shape)[1][0]
+    seen = 0
+    for z in pop._live_charges(mol, shape):
+        i = z - pop.zmin
+        h0 = pop.basis(mol, z, shape).absorbed
+        ms = [mol.nh - k for k in range(1, 4)] + [mol.nh + j for j in range(1, int(pop.p.superh_levels) + 1)]
+        for m in ms:
+            d = float(pop._threshold_shift(mol, m, z))
+            if not d:
+                continue
+            got = (pop.shifted_basis(mol, z, shape, d).absorbed - h0) / dos.CM_PER_EV - (jpe[1][i, m] - A0[i])
+            want = jion[i, 0] - jion[i, 1 + m]
+            assert abs(got - want) <= 2e-3 * abs(jion[i, 0]), (z, m, got, want)
+            seen += 1
+        if z < max(mol.charges):
+            e0 = pop._flow_energies(mol, z, "rec")[0]
+            for w, mask in pop._rec_groups(mol, z, mol.nh + int(pop.p.superh_levels) + 1):
+                d = 0.0 if w == "rec" else w[1]
+                assert all(float(pop._threshold_shift(mol, m, z)) == d for m in np.nonzero(mask)[0])
+                np.testing.assert_allclose(pop._flow_energies(mol, z, w)[0], e0 + d, rtol=0, atol=1e-12)
+    assert seen > 0

@@ -3806,17 +3806,18 @@ def _build_deep_emission(inp):
 def _basis_input_power(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm, sigma_scale, recomb_ev=0.0,
                        threshold_ev=0.0, ionising_heat=False, electron_ev=None, uv_cross_section=None, detach_ea=None,
                        rf_levels=(), **_):
-    """absorbed + recombination [cm^-1 s^-1 at G0 = 1] of ``build_state_basis`` for these ``_basis_inputs``, by the same
-    expressions (bitwise its ``StateBasis.absorbed + recombination``) without the cascade: the input of a state that
-    takes no basis of its own (the joint chain's shifted states below the ladder; clean-up topic 8, M2)."""
-    h, _, recomb_power, cm, _, e_dep = _cascade_start(np.asarray(freqs, dtype=float), einstein_a, nc, z, yield_, shape,
+    """(absorbed + recombination [cm^-1 s^-1 at G0 = 1], k_up [s^-1 at G0 = 1]) of ``build_state_basis`` for these
+    ``_basis_inputs``, by the same expressions (bitwise its ``StateBasis.absorbed + recombination`` and ``k_up``)
+    without the cascade: a state that takes no basis of its own (the joint chain's shifted states below the ladder;
+    clean-up topic 8, M2)."""
+    h, k_up, recomb_power, cm, _, e_dep = _cascade_start(np.asarray(freqs, dtype=float), einstein_a, nc, z, yield_, shape,
                                                       de_cm, e_max_cm, sigma_scale, recomb_ev, threshold_ev,
                                                       ionising_heat, electron_ev, uv_cross_section, detach_ea, rf_levels)
     if cm is None:
-        return 0.0
+        return 0.0, k_up
     if not np.any(h > 0.0):
-        return 0.0 + float(recomb_power)
-    return float(np.trapezoid(h * e_dep * dos.CM_PER_EV, e_dep)) + float(recomb_power)
+        return 0.0 + float(recomb_power), k_up
+    return float(np.trapezoid(h * e_dep * dos.CM_PER_EV, e_dep)) + float(recomb_power), k_up
 
 
 def _composite_basis(b, shifted):
@@ -4569,7 +4570,8 @@ REC_KE_NODES_EV = np.array([0.0, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0])
 #: the field-independent sets of responses a state may need: "rec", one capture into it (its threshold plus the
 #: REC_KE_NODES_EV of the captured electron; none for the top
 #: state); "aug", a C 1s product, K_AUGER_EXCITATION_EV plus each of HEAT_NODES_EV (only in fields that reach the edge);
-#: "heat", a cosmic-ray passage's product, each of HEAT_NODES_EV (``Params.cosmic_rays``).
+#: "heat", a cosmic-ray passage's product, each of HEAT_NODES_EV (``Params.cosmic_rays``); ("rec", shift), the joint
+#: chain's capture into an N_H whose threshold is shifted (``Population._rec_groups``; clean-up topic 8, M2).
 #: A third, ("ion", shape), holds the photoionisations landing on it in that field shape (``ionisation_products``)
 RESPONSE_SETS = ("rec", "aug")
 
@@ -4594,6 +4596,9 @@ def _response_inputs(mol, z, de_cm, e_max_cm, params, which):
 
     if which == "rec":
         ip = float(state_threshold(mol, z)) if z < max(mol.charges) else 0.0
+        return head + (tuple(ip + REC_KE_NODES_EV),) + tail(None)
+    if which[0] == "rec":                          # ("rec", shift): a capture at the shifted threshold (topic 8, M2)
+        ip = float(state_threshold(mol, z)) + float(which[1]) if z < max(mol.charges) else 0.0
         return head + (tuple(ip + REC_KE_NODES_EV),) + tail(None)
     if which == "aug":
         return head + (tuple(K_AUGER_EXCITATION_EV + HEAT_NODES_EV),) + tail(None)
@@ -5068,17 +5073,46 @@ class Population:
     def _input_power(self, mol, z, shape, shift):
         """absorbed + recombination [cm^-1 s^-1 at G0 = 1] of (mol, z) at threshold ``shift``: the intact basis's at 0,
         a built shifted basis's, else ``_basis_input_power`` (memory cached); bitwise the same either way (M2)."""
+        return self._input_and_k_up(mol, z, shape, shift)[0]
+
+    def _input_and_k_up(self, mol, z, shape, shift):
+        """(``_input_power``, k_up [s^-1 at G0 = 1]) of (mol, z) at threshold ``shift``."""
         mol = self._own(mol)
         if not shift:
             b = self.shifted_basis(mol, z, shape, 0.0)
-            return b.absorbed + b.recombination
+            return b.absorbed + b.recombination, b.k_up
         ck = self._ckey(shape, z, mol) + (("shift", float(shift)),)
         if ck in mol._cache:
-            return mol._cache[ck].absorbed + mol._cache[ck].recombination
+            b = mol._cache[ck]
+            return b.absorbed + b.recombination, b.k_up
         ck = ("inpower",) + ck
         if ck not in mol._cache:
             mol._cache[ck] = _basis_input_power(**_basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, shift))
         return mol._cache[ck]
+
+    def _rec_groups(self, mol, z, nn):
+        """[(which, mask[N_H])]: the capture sets into charge z of the joint chain, per group of N_H = 0 ... nn - 1 with
+        the same threshold shift d (``_threshold_shift``): "rec" at d = 0, ("rec", d) else, each capture depositing its
+        state's own threshold IP + d plus the electron's energy (clean-up topic 8, M2)."""
+        key = ("rec_groups", id(mol), z, nn)
+        if key not in self._arrays:
+            groups = {}
+            for m in range(nn):
+                groups.setdefault(float(self._threshold_shift(mol, m, z)), []).append(m)
+            out = []
+            for d, ms in sorted(groups.items()):
+                mask = np.zeros(nn, dtype=bool)
+                mask[ms] = True
+                out.append(("rec" if d == 0.0 else ("rec", d), mask))
+            self._arrays[key] = out
+        return self._arrays[key]
+
+    def _rec_sets(self, shape):
+        """[(s, z, which)]: the shifted capture sets of ``_rec_groups`` of every live state, for ``_responses``."""
+        K = int(self.p.superh_levels)
+        return [(s, z, w) for s, mol in enumerate(self.library) for z in self._live_charges(mol, shape)
+                if z < max(mol.charges) and z + 1 in self._live_charges(mol, shape)
+                for w, _ in self._rec_groups(mol, z, mol.nh + K + 1) if w != "rec"]
 
     def _superh_states(self, env):
         """[(s, z, d, w)]: the super-hydrogenated states that emit at a shifted threshold (``_superh_shifts``), their
@@ -6368,8 +6402,11 @@ class Population:
         """{term: [s]} [cm^-1 s^-1 per molecule]: where the energy each molecule takes in goes at ``env`` (clean-up topic
         8, B4).
 
-        In: "absorbed" (the photons, G0 sum_Z O(Z) A(Z) on E_PH, ``_pe_stack``; O ``_charge_occupancy``), "capture_ke"
-        (the captured electrons' kinetic energy, ``recombination_cooling``'s rates on O) and "heat_in" (the "heat"
+        In: "absorbed" (the photons, G0 sum_Z O(Z) A(Z) on E_PH, ``_pe_stack``; O ``_charge_occupancy``; with the joint
+        chain each (Z, N_H) its own, ``_joint_pe``), "capture_ke" (the captured electrons' kinetic energy,
+        ``recombination_cooling``'s rates on O; with the joint chain the neutral's attachment at each N_H's own rate,
+        ``_attachment_factors``, as its capture deposits take it: clean-up topic 8 M2, until then a 4e-6 residual of the
+        closure in the shielded Orion Bar cell) and "heat_in" (the "heat"
         deposits: charge transfer of thermal ions, cosmic-ray and hot-gas passages). Out: "ir_bases", "ir_deposits" (the
         products' IR included with sequential products), "ir_deep" and "rf_deep" (the states below the ladder, F1:
         ``deep_weights``, sink-free), "rf_bases", "rf_deposits" (B7), "pe" (photoelectrons on O),
@@ -6380,13 +6417,12 @@ class Population:
         ``dehydrogenated_emission``), "ionisation_stored" (the ionisation energy the photo-ups and
         photodetachments store less what the captures release in the molecule: nonzero where charge transfer, mutual
         neutralisation or associative detachment change the charge; with the joint chain at its own shifted
-        photo-ups and attachments, ``_joint_stored``), "joint_threshold_mismatch" (joint chain only, else 0; review M2):
-        what the intact thresholds of the bases and of the capture deposits leave unbooked under the joint chain's
-        shifted ones: (a) the photon energy the bases' yields ionise that the shifted yields do not
-        (``_joint_ion_energy``; absorbed power whose true home is the stripped states' own deposits) and (b) the shift
-        times each photoionisation (the energy above the intact threshold, which the capture deposits, held at the
-        intact IP, do not return); never stored ionisation; 0 once the bases and the capture deposits take the shifted
-        thresholds (UNRESOLVED proposal of topic 8). "closure" is in - out.
+        photo-ups and attachments at their own thresholds IP + d, ``_joint_stored``), "joint_threshold_mismatch"
+        (zeros, kept for one release; review M2: what the intact thresholds of the bases and of the capture deposits
+        left unbooked under the joint chain's shifted ones, (a) the photon energy the bases' yields ionise that the
+        shifted yields do not, ``_joint_ion_energy``, and (b) the shift times each photoionisation; since clean-up
+        topic 8 M2 every (Z, N_H) takes the basis of its own threshold, its absorbed power, ``_joint_pe``, and its
+        captures at IP + d, ``_rec_groups``, so nothing is left). "closure" is in - out.
         Outside the books: "multiphoton" (``loss_power``'s multiphoton loss energy less the bases' whole single-event
         sinks, ``StateBasis.sink_total``, the products' re-emission included: what the single-photon bases radiate
         although multiphoton losses take it; under "cold" the bases are sink-free and it is the whole loss energy; review
@@ -6461,14 +6497,45 @@ class Population:
         if self._joint_on():         # review M2: the joint chain's own photo-ups, attachments and photoelectrons
             stored_j, shift_j = self._joint_stored(env, shape)
             out["ionisation_stored"] = stored_j * dos.CM_PER_EV
-            pe, miss = np.zeros(n), np.zeros(n)
-            jpe, jion = self._joint_pe(shape), self._joint_ion_energy(shape)
+            pe = np.zeros(n)
+            jpe = self._joint_pe(shape)
             for s, (lo, F, *_) in enumerate(self._joint_distributions(env)):
                 sl = slice(lo, lo + F.shape[0])
                 pe[s] = float(np.sum(jpe[s][0][sl] * F))
-                miss[s] = float(np.sum((jion[s][sl, :1] - jion[s][sl, 1:]) * F))
             out["pe"] = env.g0 * pe * dos.CM_PER_EV
-            out["joint_threshold_mismatch"] = (env.g0 * miss + shift_j) * dos.CM_PER_EV
+            # M2: each (Z, N_H) absorbs and takes in at its own threshold (the anion's sigma with its EA, _with_ea; the
+            # shifted bases' heating and recombination, _input_power), where it is shifted
+            dA, dX = np.zeros(n), np.zeros(n)
+            K = int(self.p.superh_levels)
+            for s, (lo, F, *_) in enumerate(self._joint_distributions(env)):
+                mol = self.library[s]
+                live = set(self._live_charges(mol, shape))
+                for a in range(F.shape[0]):
+                    z = self.zs[lo + a]
+                    if z not in live:
+                        continue
+                    i = z - self.zmin
+                    x0 = None
+                    for m in range(min(F.shape[1], mol.nh + K + 1)):
+                        d = float(self._threshold_shift(mol, m, z))
+                        if jpe[s][1][i, m] != A[s, i]:
+                            dA[s] += F[a, m] * (jpe[s][1][i, m] - A[s, i])
+                        if d:
+                            x0 = self._input_power(mol, z, shape, 0.0) if x0 is None else x0
+                            dX[s] += F[a, m] * (self._input_power(mol, z, shape, d) - x0)
+            out["absorbed"] = out["absorbed"] + env.g0 * dA * dos.CM_PER_EV
+            inp_states = inp_states + env.g0 * dX
+            # and the neutral's attachments at each N_H's own rate (``_attachment_factors``, as the capture deposits)
+            r_att = self._attachment_factors(env.temperature_k)
+            if self.p.recombination_heating:
+                for s, (lo, F, *_) in enumerate(self._joint_distributions(env)):
+                    a0 = -self.zmin - lo
+                    if s in r_att and 1 <= a0 < F.shape[0]:
+                        i0 = -self.zmin
+                        out["capture_ke"][s] += (env.n_e * self._capture_rates(env.temperature_k)[s, i0]
+                                                 * self._capture_energy(env.temperature_k)[s, i0]
+                                                 * float(np.sum(F[a0] * (r_att[s][:F.shape[1]] - 1.0))) * dos.CM_PER_EV)
+            out["joint_threshold_mismatch"] = np.zeros(n)
         if self._joint_on():               # K1, review M3: every deposit term and heat_in from the joint chain's own flows
             dep = self._joint_deposit_book(env)
             out["heat_in"] = dep["heat"]
@@ -6495,9 +6562,9 @@ class Population:
         """([s], [s]) [eV s^-1 per molecule]: ``energy_budget``'s stored ionisation energy with the joint chain's own rates
         (topic 8 review M2): each (Z, N_H) state's valence photoionisation (detachment) at its shifted threshold, as
         ``_joint_build`` takes it (``_threshold_factors``), and the neutral's attachment by ``_attachment_factors``,
-        on the joint distribution F, times the intact threshold the captures release (their deposits, "rec", are held
-        at it); and sum shift x photo-up rate, the energy above the intact threshold those photoionisations take, which
-        neither the stored term nor the intact-threshold capture deposits return."""
+        on the joint distribution F, times each N_H's threshold IP + d, which its captures release (their deposits at
+        it, ``_rec_groups``; clean-up topic 8, M2: until then the intact IP, the shift x photo-up rate returned as the
+        second array). The second array is zeros (kept for ``energy_budget``'s "joint_threshold_mismatch")."""
         k_up = self._stack(shape)[0]
         ks = self._kshell_stack(shape)
         vps = np.maximum(env.g0 * (self._k_up(shape) - (ks["over"] if ks is not None else 0.0) - self._double_stack(shape)),
@@ -6517,7 +6584,8 @@ class Population:
                 down = cap[s, i + 1] * (r_att[s] if (z + 1 == 0 and s in r_att) else 1.0)
                 out[s] += float(state_threshold(mol, z)) * float(np.sum(F[a] * up - F[a + 1] * down))
                 d = np.array([self._threshold_shift(mol, m, z) for m in range(F.shape[1])], dtype=float)
-                extra[s] += float(np.sum(d * up * F[a]))
+                if d.any():              # M2: each N_H's own threshold IP + d, which its captures release (_rec_groups)
+                    out[s] += float(np.sum(d * (F[a] * up - F[a + 1] * down)))
         return out, extra
 
     def _joint_ion_energy(self, shape):
@@ -8317,7 +8385,8 @@ class Population:
         use = lambda which: which != "rec" or p.recombination_dissociation      # noqa: E731
         sets = dict.fromkeys([(s, z, w) for s, plain, _ in terms for z, w, *_ in plain if use(w)]
                              + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]
-                             + self._photo_deposit_sets(shape))
+                             + self._photo_deposit_sets(shape)
+                             + (self._rec_sets(shape) if p.recombination_dissociation and p.recombination_heating else []))
         self._responses(sets)
         if seq:
             self._responses_seq(sets)
@@ -8503,8 +8572,17 @@ class Population:
         solo = mol.edges.get("solo", 0)
         _, plain, passages = terms[s]
         single = lambda z, which, i: isinstance(which, tuple) and which[0] == "ion" and (z - self.zmin) - i == 1  # noqa: E731
-        flows = [(z, which, idx, i, a * b) for z, which, idx, i, a, b, *_ in plain
-                 if use(which) and a * b != 0.0 and not single(z, which, i)]
+        flows = []
+        for z, which, idx, i, a, b, *_ in plain:
+            if not (use(which) and a * b != 0.0 and not single(z, which, i)):
+                continue
+            groups = self._rec_groups(mol, z, nn) if which == "rec" else ()
+            if len(groups) > 1 or (groups and groups[0][0] != "rec"):      # M2: each N_H's capture at IP + d
+                att = (z - self.zmin) - i == -1 and r_cap is not None and self.zs[i] == 0
+                for w, mask in groups:
+                    flows.append((z, w, idx, i, np.where(mask, a * b, 0.0) * (r_cap if att else 1.0)))
+            else:
+                flows.append((z, which, idx, i, a * b))
         flows += [(zp, "heat", int(node), i, float(k[node])) for zp, parents in passages for i, k in parents
                   for node in np.nonzero((k > 0.0) & (HEAT_NODES_EV > 0.0))[0]]
         if p.ionisation_heating:
@@ -8718,7 +8796,7 @@ class Population:
         terms = self._flow_terms(env)
         self._responses(dict.fromkeys([(s, z, w) for s, plain, _ in terms for z, w, *_ in plain]
                                       + [(s, zp, "heat") for s, _, passages in terms for zp, _ in passages]
-                                      + self._photo_deposit_sets(shape)))
+                                      + self._photo_deposit_sets(shape) + self._rec_sets(shape)))
         out = []
         dists = self._joint_distributions(env) if contract else None
         for s, plain, passages in terms:
@@ -8760,14 +8838,22 @@ class Population:
                 dz = (z - self.zmin) - i
                 if isinstance(which, tuple) and which[0] == "ion" and dz == 1:
                     continue                                          # per N_H below (_photo_deposits)
-                e = emitted(z, which, idx)
+                groups = self._rec_groups(mol, z, nn) if which == "rec" else ()
+                if len(groups) > 1 or (groups and groups[0][0] != "rec"):
+                    # M2: each N_H's capture at its own IP + d, and the bases bake it at their own k_up (that threshold's)
+                    e = sum(mask[:, None] * emitted(z, w, idx) for w, mask in groups)
+                    ku = np.array([self._input_and_k_up(mol, z, shape, self._threshold_shift(mol, m, z))[1]
+                                   for m in range(nn)])
+                    baked = ku / self._input_and_k_up(mol, z, shape, 0.0)[1] if ib is not None and ba * bb else None
+                else:
+                    e, baked = emitted(z, which, idx), None
                 if a * b != 0.0:
                     c = a * b * np.ones(nn)
                     if dz == -1 and r_cap is not None and self.zs[i] == 0:
                         c = c * r_cap
                     D[j, i - lo] += c[:, None] * e
                 if ib is not None and ba * bb != 0.0:                  # what the bases already emit
-                    D[j, ib - lo] -= ba * bb * e
+                    D[j, ib - lo] -= ba * bb * (e if baked is None else baked[:, None] * e)
             if self.p.ionisation_heating:
                 for a in range(nz - 1):
                     i = lo + a
