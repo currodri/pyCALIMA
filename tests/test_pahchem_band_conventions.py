@@ -191,9 +191,9 @@ def test_tdep_window_memo_is_bitwise_the_unmemoised_path(monkeypatch):
 
     plain = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
 
-    def unmemoised(self, mol_, z, shape, freqs):
+    def unmemoised(self, mol_, z, shape, freqs, shift=0.0):
         return build(self.band_convention, freqs, mol_.nc, z, self.windows, self.local,
-                     self.temperature_shares(mol_, z, shape))
+                     self.temperature_shares(mol_, z, shape, shift))
     monkeypatch.setattr(population.Population, "_window_matrix", unmemoised)
     for e, g in zip(cells, got):
         assert np.array_equal(plain.band_fluxes(e)[0], g)
