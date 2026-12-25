@@ -5040,12 +5040,13 @@ class Population:
             _feed(h, v)
         return self.cache_dir / "tshares" / f"{_basis_key(inp)}-t{TSHARES_VERSION}-{h.hexdigest()[:12]}.npy"
 
-    def temperature_shares(self, mol, z, shape):
-        """W[class, T bin] of ``emission_temperature_shares`` for ``mol`` at charge z (memory and disk cached)."""
+    def temperature_shares(self, mol, z, shape, shift=0.0):
+        """W[class, T bin] of ``emission_temperature_shares`` for ``mol`` at charge z (memory and disk cached), at the
+        threshold ``shift`` (``_basis_inputs``; the joint chain's shifted members, clean-up topic 8 M2)."""
         mol = self._own(mol)
-        ck = ("tshares",) + self._ckey(shape, z, mol)
+        ck = ("tshares",) + self._ckey(shape, z, mol) + ((("shift", float(shift)),) if shift else ())
         if ck not in mol._cache:
-            inp = _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p)
+            inp = _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, shift)
             f = self._shares_file(inp)
             if f is not None and f.exists():
                 W = np.load(f)
@@ -5069,15 +5070,16 @@ class Population:
         todo = []
         for mol in self.library:
             for z in self._live_charges(mol, shape):
-                ck = ("tshares",) + self._ckey(shape, z, mol)
-                if ck in mol._cache:
-                    continue
-                inp = _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p)
-                f = self._shares_file(inp)
-                if f is not None and f.exists():
-                    mol._cache[ck] = np.load(f)
-                else:
-                    todo.append((mol, ck, f, inp))
+                for d in (0.0,) + self._basis_shifts(mol, z):
+                    ck = ("tshares",) + self._ckey(shape, z, mol) + ((("shift", d),) if d else ())
+                    if ck in mol._cache:
+                        continue
+                    inp = _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, d)
+                    f = self._shares_file(inp)
+                    if f is not None and f.exists():
+                        mol._cache[ck] = np.load(f)
+                    else:
+                        todo.append((mol, ck, f, inp))
         workers = default_workers(workers)
         if workers > 1 and len(todo) > 4:
             from concurrent.futures import ProcessPoolExecutor
@@ -5091,8 +5093,9 @@ class Population:
                 mol._cache[ck] = W = emission_temperature_shares(**inp)
                 self._save_shares(f, W)
 
-    def _window_matrix(self, mol, z, shape, freqs):
-        """M[i, band] of the population's band convention for modes ``freqs`` of ``mol`` at charge z.
+    def _window_matrix(self, mol, z, shape, freqs, shift=0.0):
+        """M[i, band] of the population's band convention for modes ``freqs`` of ``mol`` at charge z (a "tdep" one with
+        the temperature shares at threshold ``shift``: the joint chain's shifted members, M2).
 
         The "tdep" matrices are memoised for the latest field shape (clean-up topic 8, G2): every deposit's members and
         every environment of a shape ask for the same few mode sets, and each matrix is a sum of window matrices over the
@@ -5115,15 +5118,17 @@ class Population:
             memo.clear()
             memo["shape"] = tuple(shape)
         ck = (mol.name, mol.nc, mol.nh) + self._ckey(shape, z, mol) + (
-            f.size, hashlib.sha1(f.tobytes()).hexdigest(), conv, tuple(self.windows.items()), tuple(self.local))
+            f.size, hashlib.sha1(f.tobytes()).hexdigest(), conv, tuple(self.windows.items()), tuple(self.local),
+            float(shift))
         M = memo.get(ck)
         if M is None:
-            M = bc.tdep_window_matrix(conv, f, mol.nc, z, self.windows, self.local, self.temperature_shares(mol, z, shape))
+            M = bc.tdep_window_matrix(conv, f, mol.nc, z, self.windows, self.local,
+                                      self.temperature_shares(mol, z, shape, shift))
             M.flags.writeable = False
             memo[ck] = M
         return M
 
-    def _line_spectrum(self, mol, z, shape, freqs, emitted, nu, fwhm_cm, shift_cm):
+    def _line_spectrum(self, mol, z, shape, freqs, emitted, nu, fwhm_cm, shift_cm, threshold_shift=0.0):
         """IR power per cm^-1 on ``nu``: fixed Lorentzians (``fwhm_cm``, ``shift_cm``) if given, else the convention."""
         from pycalima.pahchem import band_conventions as bc
 
@@ -5134,7 +5139,8 @@ class Population:
         if conv.kind in ("constant", "pahdb"):
             sh, fw, et = conv.constant_lines(freqs, mol.nc, z)
             return bc.line_spectrum(freqs, emitted, nu, sh, fw, et)
-        return bc.tdep_spectrum(conv, freqs, emitted, mol.nc, z, nu, self.temperature_shares(mol, z, shape))
+        return bc.tdep_spectrum(conv, freqs, emitted, mol.nc, z, nu,
+                                self.temperature_shares(mol, z, shape, threshold_shift))
 
     def _stack(self, shape):
         """(k_up at G0 = 1, log k_H on K_H_G0_GRID); 0 where absent. The band power is ``_stack_bands``: split off in
@@ -6031,9 +6037,11 @@ class Population:
             B = np.zeros((len(self.library), len(self.zs), N_EMITTING, len(self.bands)))
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
+                    ds = self._member_shifts(mol, z)
                     for k, modes in enumerate(self._member_modes(self.basis(mol, z, shape))):
                         if modes:
-                            B[s, z - self.zmin, k] = sum(e_ @ self._window_matrix(mol, z, shape, f_) for f_, e_ in modes)
+                            B[s, z - self.zmin, k] = sum(e_ @ self._window_matrix(mol, z, shape, f_, ds[k])
+                                                         for f_, e_ in modes)
             self._arrays[key] = B
         return self._arrays[key]
 
@@ -7575,7 +7583,8 @@ class Population:
 
     def hydrogenation_state_spectra(self, shape, nu_cm, fwhm_cm=None, shift_cm=None, band_shape=None):
         """``StateSpectra``: IR power per cm^-1 of N_H0 - k of every live state with modes at G0 = 1 (``state_spectra``
-        per k; the dehydrogenated states take the emission-temperature shares of N_H0); with ``band_shape``
+        per k; the dehydrogenated states take the emission-temperature shares of N_H0, under the joint chain at their own
+        threshold shift, M2); with ``band_shape``
         (``spectral_fit.BandShape``) that shape's profiles, as ``deposit_spectra`` (clean-up topic 8, C5)."""
         from pycalima.pahchem import spectral_fit
 
@@ -7589,10 +7598,11 @@ class Population:
             rows, index = [], []
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
+                    ds = self._member_shifts(mol, z)
                     for k, modes in enumerate(self._member_modes(self.basis(mol, z, shape))):
                         if modes:
                             rows.append(sum(spectral_fit.shaped_spectrum(f_, e_, nu, band_shape) if band_shape is not None
-                                            else self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm)
+                                            else self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm, ds[k])
                                             for f_, e_ in modes))
                             index.append((s, z - self.zmin, k))
             s_, slot, k_ = np.array(index, dtype=np.int64).reshape(-1, 3).T

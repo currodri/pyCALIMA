@@ -459,3 +459,29 @@ def test_unshifted_joint_chain_builds_no_shifted_bases():
         assert pop.basis(mol, z, shape) is pop.shifted_basis(mol, z, shape, 0.0)
     assert not any(isinstance(k[-1], tuple) and k[-1][:1] == ("shift",) for k in mol._cache if isinstance(k, tuple) and k)
     assert not any(isinstance(k, tuple) and k[:1] == ("composite",) for k in mol._cache)
+
+
+def test_joint_member_temperature_shares_are_their_shifted_bases():
+    """Under the default ("tdep") band convention each shifted member N_H0 - k weighs its modes with the emission-
+    temperature shares of its own threshold (``temperature_shares`` at d_k; M2): its ``_hydrogenation_bands`` row is its
+    modes through the window matrix of those shares, which differ from the intact ones; member 0 keeps the intact shares."""
+    from pycalima.pahchem import band_conventions as bc
+
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    assert pop.band_convention.kind == "tdep"
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    B = pop._hydrogenation_bands(shape)
+    z = 0
+    d = pop._member_shifts(mol, z)
+    k = int(np.argmax(np.abs(d)))
+    assert d[k] != 0.0
+    W0, Wk = pop.temperature_shares(mol, z, shape), pop.temperature_shares(mol, z, shape, d[k])
+    assert not np.allclose(W0, Wk)
+    for j, dj in ((0, 0.0), (k, d[k])):
+        W = pop.temperature_shares(mol, z, shape, dj)
+        want = sum(e_ @ bc.tdep_window_matrix(pop.band_convention, np.asarray(f_, dtype=float), mol.nc, z, pop.windows,
+                                              pop.local, W)
+                   for f_, e_ in pop._member_modes(pop.basis(mol, z, shape))[j])
+        np.testing.assert_allclose(B[0, z - pop.zmin, j], want, rtol=1e-12, atol=0.0)
