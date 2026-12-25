@@ -10,6 +10,9 @@
 4. lifetime.png: the lifetime against G0 of two catacondensed and four pericondensed molecules.
 5. bare_ir.png: (a) the bare-skeleton IR laws against PAHdb's pairs; (b) the bare carbon loss of the stand-in against PAHdb's
    own skeletons.
+6. bare_rf_fullerene.png: (a) bare-skeleton carbon loss at G0 = 1 with and without bare_rf (26 -> 22 C survival shift);
+   (b) C66H20 destruction lifetime vs. n(H) at NGC 7023 5'' (G0 = 2e5) and 2e4, showing the cavity-density regime
+   against the bare folding floor (1.04 days), C60 cage survival (c60_berne15), and NGC 7023 age.
 
 It also prints the numbers the page quotes. Every field is cut at 13.6 eV (Kurucz 40 kK, n_H = 1e4, n_e = 1 cm^-3, T = 500 K),
 so it runs on a laptop. Figures 3 and 4 build the deep-state C2H2 tables of their molecules (a few minutes each, cached).
@@ -19,6 +22,7 @@ so it runs on a laptop. Figures 3 and 4 build the deep-state C2H2 tables of thei
 import argparse
 import re
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -142,7 +146,12 @@ def fig_k_of_e(lib, out):
         legend(ax, fontsize=8, loc="upper left")
         ticks(ax)
         cross = {nm: crossing(ev, k_, kir) for nm, k_ in (("H", kh), ("H2", kh2))}
-        print(f"{name}+: k = k_IR at H {cross['H']:.1f} eV, H2 {cross['H2']:.1f} eV")
+        for nm, e0x, dsx, deg, coord in P.loss_extras(mol, 1, nh, p):
+            if nm == "C2H2":
+                k_c2h2 = rates.rrkm(E, counts, rates.transition_state_for_entropy(f, coord, dsx, n_scaled=5),
+                                    e0x * dos.CM_PER_EV, degeneracy=deg)
+                cross["C2H2"] = crossing(ev, k_c2h2, kir)
+        print(f"{name}+: k = k_IR at H {cross['H']:.1f} eV, H2 {cross['H2']:.1f} eV, C2H2 {cross.get('C2H2', np.nan):.2f} eV")
     mont = {"C24H12 (18)": 15.0, "C66H20 (115)": 37.0, "C96H24 (108)": 54.0}
     for ax, name in zip(axs[1], mont):
         mol = by[name]
@@ -216,14 +225,14 @@ def fig_top_charge(out):
     X, Y = np.array(X), np.array(Y)
     a, b = impact.FISSION_BARRIER
     xs = np.linspace(0, 3, 50)
-    bx.plot(xs, a - b * xs, "k-", lw=1.8, label=rf"$B$ = {a} $-$ {b} $q/\sqrt{{N_{{\rm C}}}}$ eV")
+    bx.plot(xs, a - b * xs, "k-", lw=1.8, label=rf"$B_{{\rm H^+}}$ = {a:.2f} $-$ {b:.2f} $Z/\sqrt{{N_{{\rm C}}}}$ eV")
     res = Y - (a - b * X)
     print(f"B fit: rms {np.sqrt(np.mean(res ** 2)):.3f} eV over {len(X)} points, max |residual| {abs(res).max():.2f} eV")
     for nc, c in ((24, COL[1]), (54, COL[2]), (96, COL[3])):
         t = impact.coulomb_limit(nc)
         bx.axvline((t + 1) / np.sqrt(nc), color=c, ls=":", lw=1.4, label=rf"C$_{{{nc}}}$ at its top charge + 1")
         print(f"C{nc}: top {t} ({impact.coulomb_channel(nc)}), B(top + 1) = {a - b * (t + 1) / np.sqrt(nc):.2f} eV")
-    bx.set(xlabel=r"$q/\sqrt{N_{\rm C}}$", ylabel="proton-emission barrier $B$ (eV)", xlim=(0, 3.3), ylim=(-0.5, 4.5))
+    bx.set(xlabel=r"$Z/\sqrt{N_{\rm C}}$", ylabel=r"proton-emission barrier $B_{\rm H^+}$ (eV)", xlim=(0, 3.3), ylim=(-0.5, 4.5))
     bx.set_title("(b) the proton-emission barrier", fontsize=12)
     legend(bx, fontsize=8, loc="upper right")
     ins = bx.inset_axes([0.07, 0.08, 0.3, 0.26])
@@ -366,7 +375,17 @@ def fig_bare_ir(lib, out):
         arr = pairs[z]
         ax.plot(arr[:, 0], arr[:, 1], m, color=c, ms=4, alpha=0.65, label=f"PAHdb pairs, charge {z:+d} ({len(arr)})")
         law = (P.BARE_IR_LAW[0] * arr[:, 0] ** P.BARE_IR_LAW[1] if z == 0 else a_c * np.clip(arr[:, 0], *lim) ** b_c)
-        print(f"bare IR law, charge {z:+d}: {len(arr)} pairs, rms x{np.exp(np.std(np.log(arr[:, 1] / law))):.2f}")
+        rms_about = np.exp(np.sqrt(np.mean(np.log(arr[:, 1] / law) ** 2)))
+        rms_cen = np.exp(np.std(np.log(arr[:, 1] / law)))
+        print(f"bare IR law, charge {z:+d}: {len(arr)} pairs, min {arr[:, 1].min():.2f}, med {np.median(arr[:, 1]):.2f}, "
+              f"max {arr[:, 1].max():.2f}, rms_about x{rms_about:.3f}, rms_cen x{rms_cen:.3f}")
+    for nm in ("C24H12 (18)", "C54H18 (37)", "C66H20 (115)", "C96H24 (108)"):
+        mol_z = by[nm]
+        p0_z = power(mol_z.bare[0])
+        msg = f"bare 800 K power ratios {nm.split()[0]}: +1/0={power(mol_z.bare[1]) / p0_z:.2f}"
+        if 2 in mol_z.bare:
+            msg += f", +2/0={power(mol_z.bare[2]) / p0_z:.2f}"
+        print(msg)
     ax.plot(n, P.BARE_IR_LAW[0] * n ** P.BARE_IR_LAW[1], "-", color=COL[0], lw=2, label=r"neutral law $64.3\,N_{\rm C}^{-0.571}$")
     ax.plot(n, a_c * np.clip(n, *lim) ** b_c, "-", color=COL[1], lw=2,
             label=r"cation law $0.0505\,N_{\rm C}^{0.921}$ ($N_{\rm C}$ held at 24 to 96)")
@@ -400,7 +419,82 @@ def fig_bare_ir(lib, out):
     save(fig, out / "bare_ir.png")
 
 
-FIGURES = ("k_of_E", "top_charge", "survival", "bare_ir")
+# -- figure 6 ------------------------------------------------------------------------------------------------------
+def fig_bare_rf_fullerene(lib, out):
+    import matplotlib.pyplot as plt
+
+    by = {m.name: m for m in lib}
+    p0, p1 = Params(), replace(Params(), bare_rf=True)
+    cache = _paths.get_model_data_dir() / "pahchem_population_basis"
+    fig, (ax, bx) = plt.subplots(1, 2, figsize=(12.2, 4.9), gridspec_kw={"wspace": 0.27})
+
+    # Panel (a): Bare survival limit at G0 = 1 with bare_rf off vs on (C22 .. C30)
+    rf_names = ("C22H12 (284)", "C24H12 (18)", "C26H14 (2294)", "C28H14 (2226)", "C30H16 (2044)")
+    mols_rf = [by[n] for n in rf_names]
+    ncs = np.array([m.nc for m in mols_rf], float)
+    pop_off = P.Population(mols_rf, {"all": (1.0, 1e4)}, params=p0, cache_dir=cache)
+    pop_on = P.Population(mols_rf, {"all": (1.0, 1e4)}, params=p1, cache_dir=cache)
+    for lbl, e_ref, c, mk in (("Kurucz 40 kK", Environment("k40", 1.0, 100.0, 0.1, 100.0, 40000, optical_isrf=0.0), COL[0], "o"),
+                              ("Draine 1978", Environment("dr", 1.0, 100.0, 0.1, 100.0, None, optical_isrf=0.0), COL[3], "s")):
+        sh = P.field_shape(e_ref)
+        r_off, r_on = [], []
+        for i, m in enumerate(mols_rf):
+            n_ch = {nm: nn for nm, nn, *_ in P.bare_channels(m, p0)}
+            r_off.append(sum(n_ch.get(k, 0) * float(pop_off._interp_g0(t, 1.0, sh)[i, 1]) for k, t in pop_off._bare_stack(sh).items()))
+            r_on.append(sum(n_ch.get(k, 0) * float(pop_on._interp_g0(t, 1.0, sh)[i, 1]) for k, t in pop_on._bare_stack(sh).items()))
+        ax.plot(ncs, r_off, "-", color=c, lw=2.0, marker=mk, ms=5, label=f"{lbl}, RF off")
+        ax.plot(ncs, r_on, "--", color=c, lw=2.0, marker=mk, ms=5, mfc="white", label=f"{lbl}, bare RF on")
+        print(f"bare_rf G0=1 {lbl}: off={[f'{x:.2e}' for x in r_off]} on={[f'{x:.2e}' for x in r_on]}")
+    ax.axhline(3.5e-12, color=COL[1], ls=":", lw=1.6, label=r"Le Page+03 C$^+$ insertion ($3.5\times 10^{-12}$ s$^{-1}$)")
+    ax.set(yscale="log", xlabel=r"bare carbon count $N_{\rm C}$", ylabel=r"bare carbon loss rate at $G_0 = 1$, $Z = 0$ (C s$^{-1}$)",
+           xlim=(21.5, 30.5), ylim=(1e-17, 1e-9))
+    ax.set_title("(a) Bare-skeleton RF lowers survival threshold", fontsize=11.5)
+    legend(ax, fontsize=8.3, loc="lower left")
+    ticks(ax)
+
+    # Panel (b): C66H20 lifetime vs n(H) in NGC 7023 cavity vs dense PDR, plus C60 survival
+    m66, m54 = by["C66H20 (115)"], by["C54H18 (37)"]
+    pop66 = P.Population([m66], {"all": (1.0, 1e4)}, params=p0, cache_dir=cache)
+    nhs = np.geomspace(50.0, 2e4, 15)
+    bx.axvspan(1e2, 1e3, color=COL[2], alpha=0.13, label=r"NGC 7023 cavity $n({\rm H})$ (Bern\'e+15 Fig. 3)")
+    bx.axhspan(1e4, 5e5, color="0.75", alpha=0.28, label=r"NGC 7023 nebula age ($10^4$--$5\times 10^5$ yr)")
+    for lbl, g0, teff, T, c, ls in (
+        (r"5'' ($G_0 = 2\times 10^5$, 40 kK)", 2e5, 40000, 300.0, COL[0], "-"),
+        (r"5'' ($G_0 = 2\times 10^5$, 15 kK)", 2e5, 15000, 300.0, COL[5], "--"),
+        (r"$\approx 12''$ ($G_0 = 2\times 10^4$, 40 kK)", 2e4, 40000, 300.0, COL[3], "-."),
+    ):
+        taus = []
+        for n_h in nhs:
+            ev = pop66.destruction_rates(Environment("b15", g0, float(n_h), 1e-4 * float(n_h), T, teff, optical_isrf=0.0))["events"][0]
+            taus.append(1.0 / max(float(ev), 1e-300) / YR)
+        bx.plot(nhs, taus, ls=ls, color=c, lw=2.1, label=lbl)
+    # Computed reference floors and C60 survival (no hardcoded constants)
+    e5_cav = Environment("b15_5cav", 2e5, 100.0, 0.01, 300.0, 40000, optical_isrf=0.0)
+    sh5 = P.field_shape(e5_cav)
+    pop66.prepare(sh5)
+    pop66.prepare_responses(sh5)
+    pop66.prepare_bare(sh5)
+    r_fold_bare = float(pop66._interp_g0(pop66._bare_stack(sh5)["fold"], e5_cav.g0, sh5)[0, 1])
+    tau_fold_bare = 1.0 / r_fold_bare / YR
+    pop54_c60 = P.Population([m54], {"all": (1.0, 1e4)}, params=replace(p0, carbon_loss="c60_berne15"), cache_dir=cache)
+    pop54_c60.prepare(sh5)
+    pop54_c60.prepare_responses(sh5)
+    pop54_c60.prepare_bare(sh5)
+    r_c60_bare = 2.0 * float(pop54_c60._interp_g0(pop54_c60._bare_stack(sh5)["C2"], e5_cav.g0, sh5)[0, 1]) / 2.0
+    tau_c60 = 1.0 / r_c60_bare / YR
+    tau_default_1e4 = 1.0 / max(float(pop66.destruction_rates(Environment("b15_1e4", 2e5, 1e4, 1.0, 300.0, 40000, optical_isrf=0.0))["events"][0]), 1e-300) / YR
+    bx.axhline(tau_fold_bare, color="k", ls=":", lw=1.3, label=rf"Bare C$_{{66}}$ fold time at 5'' ({tau_fold_bare * 365.25:.1f} days)")
+    bx.axhline(tau_c60, color=COL[1], ls=(0, (5, 2)), lw=1.5, label=r"C$_{60}$ C$_2$-loss lifetime at 5'' (c60-berne15, C$_{54}$ proxy)")
+    bx.plot([1e4], [tau_default_1e4], "ks", ms=6, label=r"dense PDR default ($n({\rm H}) = 10^4$ cm$^{-3}$)")
+    bx.set(xscale="log", yscale="log", xlabel=r"atomic hydrogen density $n({\rm H})$ (cm$^{-3}$)",
+           ylabel=r"$\mathrm{C_{66}H_{20}}$ destruction / fold lifetime (yr)", xlim=(50.0, 2e4), ylim=(1.5e-3, 3e15))
+    bx.set_title(r"(b) C$_{66}$H$_{20}$ stripping and fullerene window at NGC 7023", fontsize=11.5)
+    legend(bx, fontsize=7.4, loc="upper left", ncol=2)
+    ticks(bx)
+    save(fig, out / "bare_rf_fullerene.png")
+
+
+FIGURES = ("k_of_E", "top_charge", "survival", "bare_ir", "bare_rf_fullerene")
 
 
 def main():
@@ -418,6 +512,8 @@ def main():
         fig_top_charge(a.outdir)
     if "bare_ir" in a.only:
         fig_bare_ir(lib, a.outdir)
+    if "bare_rf_fullerene" in a.only:
+        fig_bare_rf_fullerene(lib, a.outdir)
     if "survival" in a.only:
         names, g0s, ev = sweep(lib, a.workers)
         fig_survival(names, g0s, ev, a.outdir)
