@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Figures of docs/physics/pah-photophysics/energetic-particles.md (cosmic rays, the CR-induced UV field and hot gas),
-into results/plots/pahchem/cleanup_2026-12/07-energetic-particles/ (clean-up topic 7).
+into docs/_static/pah_photophysics/07-energetic-particles/.
 
 1. stopping.png: the stopping per electron of C24H12 for protons and alphas (per nucleon) and of C54H18 for electrons,
    on the octopus df/dW (solid) and Li & Draine's (dashed), against NIST's polystyrene; inset: the TRK sum over 6 N_C + N_H.
@@ -229,7 +229,7 @@ def fig_estar(d, outdir):
         for q, ls in ((1, "-."), (2, "--")):
             em = float(impact.multifragmentation_energy(nc, q))
             if np.isfinite(em):                                         # none below Q/N_C = 3/60
-                ax.axvline(em, color=COL[5], ls=ls, lw=0.9, label=f"Chabot line, q = {q} (opt-in)")
+                ax.axvline(em, color=COL[5], ls=ls, lw=0.9, label=f"Chabot line, $Z = {q}$ (opt-in)")
         e_open, e_full = d[f"ramp/{nc}"]
         ax.axvspan(e_open, min(e_full, 1e4), color=COL[3], alpha=0.15, lw=0, label="hybrid ramp (opt-in)")
         ax.axvline(P.CR_E_MAX_EV, color="k", ls="-", lw=0.7, label="grid top (320 eV)")
@@ -304,7 +304,7 @@ def data_cr_vs_zeta(pop):
 def fig_cr_vs_zeta(d, outdir):
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.3))
+    fig, axes = plt.subplots(1, 3, figsize=(15.4, 4.3), gridspec_kw={"wspace": 0.30})
     for s, (nc, lab) in enumerate(((24, LABELS[0]), (54, LABELS[1]))):
         ion, heat, uv_ion, uv_heat = d[f"zeta/{nc}"]
         star = d[f"zeta_star/{nc}"]
@@ -317,12 +317,12 @@ def fig_cr_vs_zeta(d, outdir):
         ax = axes[2]
         ax.plot(ZETAS, d["events"][:, s], ls, color=COL[1], lw=1.6, label=f"with CR-UV, {lab}")
         ax.plot(ZETAS, d["events_no_cr_uv"][:, s], ls, color=COL[0], lw=1.6, label=f"without CR-UV, {lab}")
-        ax.axhline(d["events_no_cr"][s], color=COL[4], ls=ls, lw=0.9, label=rf"$\zeta = 0$, {lab}")
-    for ax, yl in zip(axes, (r"ionisations per neutral [s$^{-1}$]", r"E$^*$ (passages) / absorbed power (photons) [eV s$^{-1}$]",
+        ax.axhline(d["events_no_cr"][s], color=COL[4], ls=ls, lw=0.9, label=rf"$\zeta_{{\rm CR}} = 0$, {lab}")
+    for ax, yl in zip(axes, (r"ionisations per neutral [s$^{-1}$]", r"$E^*$ (passages) / absorbed power (photons) [eV s$^{-1}$]",
                              r"destruction events, dark cell [s$^{-1}$]")):
         ax.set_xscale("log")
         ax.set_yscale("log")
-        ax.set_xlabel(r"$\zeta_{\rm H}$ [s$^{-1}$]")
+        ax.set_xlabel(r"$\zeta_{\rm CR}$ [s$^{-1}$]")
         ax.set_ylabel(yl)
         ticks(ax)
     axes[0].legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(0.0, -0.16), ncol=4)
@@ -357,7 +357,7 @@ def fig_cr_uv(d, outdir):
     import matplotlib.pyplot as plt
 
     srcs = [k.split("/")[1] for k in d if k.startswith("spec/")]
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.2))
+    fig, axes = plt.subplots(1, 3, figsize=(15.4, 4.2), gridspec_kw={"wspace": 0.30})
     for i, src in enumerate(srcs):
         E, F = d[f"spec/{src}"]
         axes[0].plot(E, np.where(F > 0, F, np.nan), "-", color=COL[i], lw=0.6, label=src)
@@ -368,7 +368,7 @@ def fig_cr_uv(d, outdir):
     axes[0].set_ylabel(r"$F$ [photons cm$^{-2}$ s$^{-1}$ eV$^{-1}$], $\zeta({\rm H_2}) = 10^{-17}$")
     axes[1].set_xscale("log")
     axes[1].set_yscale("log")
-    axes[1].set_xlabel(r"$\zeta_{\rm H}$ [s$^{-1}$]")
+    axes[1].set_xlabel(r"$\zeta_{\rm CR}$ [s$^{-1}$]")
     axes[1].set_ylabel(r"photoionisations per neutral [s$^{-1}$]")
     bars = [(src, float(d[f"phi/{src}"][0])) for src in srcs] + list(PHI_LIT)
     x = np.arange(len(bars))
@@ -420,7 +420,7 @@ def fig_hot(d, outdir):
     M = _micelotta()
     T = d["hot_T"]
     ncs = [int(k.split("/")[1]) for k in d if k.startswith("hot/")]
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.2))
+    fig, axes = plt.subplots(1, 3, figsize=(15.4, 4.2), gridspec_kw={"wspace": 0.30})
     for i, nc in enumerate(ncs):
         z, carbon, events = d[f"hot/{nc}"]
         mic = M.micelotta_j(nc, T) + M.micelotta_j(nc, T, "ions")
@@ -433,7 +433,7 @@ def fig_hot(d, outdir):
         axes[2].plot(T, carbon / mic, "o-", color=c, ms=3, lw=1.6, label=lab)
     axes[2].axhline(1.0, color=COL[4], lw=0.8)
     for ax, yl in zip(axes, (r"$\langle Z \rangle$", r"lifetime at $n_{\rm H} = n_e = 1$ cm$^{-3}$ [yr]",
-                             r"carbon loss, pahchem / Micelotta+10b")):
+                             r"carbon loss, CALIMA / Micelotta+10b")):
         ax.set_xscale("log")
         ax.set_xlabel(r"$T$ [K]")
         ax.set_ylabel(yl)
@@ -516,7 +516,7 @@ def main():
     ap.add_argument("--only", nargs="*", type=int, default=[1, 2, 3, 4, 5, 7])
     ap.add_argument("--save", help="write the computed arrays to this npz")
     ap.add_argument("--data-only", action="store_true")
-    ap.add_argument("--hot", nargs="*", type=int, default=[50, 100, 200], help="figure 6's N_C (50, 100, 200)")
+    ap.add_argument("--hot", nargs="*", type=int, default=[50, 100], help="figure 6's N_C (50, 100)")
     ap.add_argument("--workers", type=int, default=2)
     a = ap.parse_args()
     outdir = Path(a.outdir)
