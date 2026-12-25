@@ -14,6 +14,8 @@
    about 3 minutes on 4 workers).
 6. sequential.png: (a) the loss events by number of H removed against deposited energy, C24H12+, "cold" against
    "sequential"; (b) f(N_H) of C24H12 at G0 = 0.3 with both.
+7. model_comparison.png: (a) C54H18 and C24H12 stripping curves f(N_H = 0) vs. G0/n(H) across CALIMA, Andrews+16,
+   Montillaud+13, and Murga+20/22; (b) log10 G0 at f(N_H = 0) = 0.5 for C54H18 across individual model choices.
 
 It also prints the numbers the page quotes. Every field is cut at 13.6 eV (the Draine field without old stars) and the
 library is three molecules, so it runs on the laptop (4 workers, 4 numba threads).
@@ -28,7 +30,8 @@ from pathlib import Path
 import numpy as np
 
 from pycalima import _paths
-from pycalima.pahchem import dos
+from pycalima.models.PAH_photophysics.PAH_photophysics import read_sections
+from pycalima.pahchem import andrews16 as A16, dos, fields, montillaud13 as M13
 from pycalima.pahchem import population as P
 from pycalima.pahchem.baseline import Environment, Params
 
@@ -106,7 +109,7 @@ def fig_loss_rates(pops, out):
     inp = loss_inputs(mols[0], p)
     fig, (ax, bx) = plt.subplots(1, 2, figsize=(12.0, 4.7), gridspec_kw={"wspace": 0.24})
     cm = None
-    for k, (ls, lab) in enumerate((("-", r"H, first loss ($\sigma = N_{\rm H}$)"), ("--", r"H, radical ($\sigma = 1$)"))):
+    for k, (ls, lab) in enumerate((("-", r"H, first loss ($g_{\rm rxn} = N_{\rm H}$)"), ("--", r"H, radical ($g_{\rm rxn} = 1$)"))):
         f_, a_, n_, h2_ok = inp["ladder"][k]
         cm, E, counts, beta = P._loss_grid(f_, a_, 30.0)
         pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
@@ -118,7 +121,7 @@ def fig_loss_rates(pops, out):
 
             kh2 = rates.rrkm(E, counts, rates.transition_state_for_entropy(f_, 3050.0, p.h2[1], n_scaled=5),
                              p.h2[0] * EV, degeneracy=2, beta=beta)[pick]
-            ax.plot(x, kh2, color=COL[1], lw=2.0, label=r"H$_2$ ($\sigma = 2$)")
+            ax.plot(x, kh2, color=COL[1], lw=2.0, label=r"H$_2$ ($g_{\rm rxn} = 2$)")
             ax.plot(x, cm.k_ir, color=COL[3], lw=2.0, ls="-.", label="IR emission")
             i = np.flatnonzero(kh > cm.k_ir)
             print(f"C24H12+: k_H(first) = k_IR at {x[i[0]]:.2f} eV (k = {kh[i[0]]:.3g} s^-1); "
@@ -331,7 +334,120 @@ def fig_sequential(lib, out):
     save(fig, out / "sequential.png")
 
 
-FIGURES = ("loss_rates", "distribution", "intact_share", "h2", "tornado", "sequential")
+# -- figure 7 ------------------------------------------------------------------------------------------------------
+def fig_model_comparison(lib, out):
+    import matplotlib.pyplot as plt
+
+    m24, m54 = three(lib)[:2]
+    n_tot, n_h, n_e, T = 1000.0, 500.0, 0.14, 100.0
+    g_scan = np.geomspace(1.0, 2.5e5, 37)
+    r_scan = g_scan / n_h
+
+    pop_ca = population([m24, m54])
+    pop_jn = population([m54], replace(Params(), hydrogen_chain="joint"))
+    pop_jn0 = population([m54], replace(Params(), hydrogen_chain="joint", superh_levels=0))
+    pop_noh2 = population([m54], replace(Params(), h2=(99.0, 40.0)))
+    pop_m13cat = population([m54], replace(Params(), addition_cation=5e-11))
+    f_ca_24, f_ca_54, f_jn_54, f_jn0_54, f_noh2_54, f_m13c_54 = [], [], [], [], [], []
+    for g in g_scan:
+        env = Environment("m13", float(g), n_h, n_e, T, None, optical_isrf=0.0)
+        d_ca = pop_ca._chain_distributions(env)
+        f_ca_24.append(d_ca[0][0])
+        f_ca_54.append(d_ca[1][0])
+        f_jn_54.append(pop_jn._chain_distributions(env)[0][0])
+        f_jn0_54.append(pop_jn0._chain_distributions(env)[0][0])
+        f_noh2_54.append(pop_noh2._chain_distributions(env)[0][0])
+        f_m13c_54.append(pop_m13cat._chain_distributions(env)[0][0])
+
+    # Andrews+16 (PAHdb parent modes per Z)
+    modes24 = {(z, m24.nh): m24.species[z] for z in m24.species}
+    modes54 = {(z, m54.nh): m54.species[z] for z in m54.species}
+    a16_24 = A16.Andrews16Model("C24", modes24, de_cm=150.0)
+    a16_54 = A16.Andrews16Model("C54", modes54, de_cm=150.0)
+    g_a24 = np.geomspace(1.0, 3e2, 13)
+    f_a24 = [a16_24.network(a16_24.photo_rates(float(g)), n_h, n_e, T).hydrogenation_fractions(
+        a16_24.network(a16_24.photo_rates(float(g)), n_h, n_e, T).steady_state())[0] for g in g_a24]
+    g_a54 = np.geomspace(2e3, 2.5e5, 13)
+    f_a54 = [a16_54.network(a16_54.photo_rates(float(g)), n_h, n_e, T).hydrogenation_fractions(
+        a16_54.network(a16_54.photo_rates(float(g)), n_h, n_e, T).steady_state())[0] for g in g_a54]
+
+    # Montillaud+13 module (C54H18, parent & stripped modes)
+    m13_p = M13.Montillaud13(m54.species[0], "C54", modes="parent", de_cm=200.0)
+    m13_s = M13.Montillaud13(m54.species[0], "C54", modes="stripped", de_cm=200.0)
+    g_m13 = np.geomspace(50.0, 1e4, 17)
+    f_m13_p = m13_p.hydrogenation_grid(g_m13, [n_tot])[:, 0]
+    f_m13_s = m13_s.hydrogenation_grid(g_m13, [n_tot])[:, 0]
+
+    # Digitized Montillaud+13 Fig. 10 C54H18 contours at n_H = 1000 cm^-3
+    contours = read_sections("montillaud13_hydrogenation_fraction_C54.csv")
+    fig10_pts = []
+    for lvl, (xs, ys) in zip((0.1, 0.5, 0.9), contours):
+        xs, ys = np.array(xs, float), np.array(ys, float)
+        ord_i = np.argsort(ys)
+        g_pt = float(10.0 ** np.interp(np.log10(n_tot), np.log10(ys[ord_i]), np.log10(xs[ord_i])))
+        fig10_pts.append((g_pt / n_h, lvl))
+
+    fig, (ax, bx) = plt.subplots(1, 2, figsize=(13.4, 5.4), gridspec_kw={"wspace": 0.62, "width_ratios": [1.05, 1.0]})
+    ax.plot(r_scan, f_ca_54, color=COL[1], lw=2.3, label=r"CALIMA default (C$_{54}$H$_{18}$)")
+    ax.plot(r_scan, f_jn_54, color=COL[2], lw=1.9, ls="--", label=r"CALIMA joint (C$_{54}$H$_{18}$)")
+    ax.plot(g_a54 / n_h, f_a54, color=COL[5], lw=1.9, ls=":", label=r"Andrews+16 module (C$_{54}$H$_{18}$)")
+    ax.plot(g_m13 / n_h, f_m13_p, color=COL[0], lw=2.1, label=r"Montillaud+13 module, parent (C$_{54}$)")
+    ax.plot(g_m13 / n_h, f_m13_s, color=COL[0], lw=1.7, ls="--", label=r"Montillaud+13 module, stripped (C$_{54}$)")
+    ax.plot([p[0] for p in fig10_pts], [p[1] for p in fig10_pts], "D-", color="k", ms=5.5, lw=1.2,
+            label="Montillaud+13 Fig. 10 (10/50/90 pct)")
+    ax.plot(r_scan, f_ca_24, color=COL[3], lw=1.8, alpha=0.85, label=r"CALIMA default (C$_{24}$H$_{12}$)")
+    ax.plot(g_a24 / n_h, f_a24, color=COL[3], lw=1.6, ls=":", label=r"Andrews+16 module (C$_{24}$H$_{12}$)")
+    mmp = fields.mathis1983()
+    m_uv = (mmp.energy_ev >= 6.0) & (mmp.energy_ev <= 13.6)
+    mmp_hab = float(np.trapezoid(mmp.photon_flux[m_uv] * mmp.energy_ev[m_uv] * 1.602176634e-12, mmp.energy_ev[m_uv]) / 1.6e-3)
+    murga_x = 1.8e4 * mmp_hab / n_h
+    ax.axvline(murga_x, color=COL[4], lw=1.2, ls="-.")
+    ax.text(murga_x * 0.86, 0.54, "Murga+20/22\n$R_{\\rm loss}=k_{\\rm add}$ ($Z=+1$)", fontsize=8.3, color="0.3", ha="right")
+    ax.set(xscale="log", xlim=(5e-3, 5e2), ylim=(-0.03, 1.04),
+           xlabel=r"$G_0 / n({\rm H})$ (cm$^3$; $n({\rm H}) = 500$ cm$^{-3}$, $T = 100$ K)",
+           ylabel=r"bare skeleton fraction $f(N_{\rm H}=0)$")
+    ax.set_title(r"(a) C$_{54}$H$_{18}$ and C$_{24}$H$_{12}$ stripping curves", fontsize=11.5)
+    ax.legend(frameon=False, fontsize=7.8, loc="upper center", bbox_to_anchor=(0.48, -0.17), ncol=2)
+    ticks(ax)
+
+    # Panel (b): C54H18 transition log10 G0 at f(0) = 0.5 and factor decomposition
+    labels_b = [
+        "Montillaud+13 Fig. 10 (50 pct)",
+        "Montillaud+13 module (stripped)",
+        "Montillaud+13 module (parent)",
+        "CALIMA, cation add. $5\\times 10^{-11}$",
+        "Andrews+16 module (PAHdb)",
+        "CALIMA, H$_2$ loss off",
+        "CALIMA joint ($K=0$, DFT shifts)",
+        "CALIMA default (charge-avg.)",
+    ]
+    vals_b = [
+        np.log10(fig10_pts[1][0] * n_h),
+        float(np.interp(0.5, f_m13_s, np.log10(g_m13))),
+        float(np.interp(0.5, f_m13_p, np.log10(g_m13))),
+        float(np.interp(0.5, f_m13c_54, np.log10(g_scan))),
+        float(np.interp(0.5, f_a54, np.log10(g_a54))),
+        float(np.interp(0.5, f_noh2_54, np.log10(g_scan))),
+        float(np.interp(0.5, f_jn0_54, np.log10(g_scan))),
+        float(np.interp(0.5, f_ca_54, np.log10(g_scan))),
+    ]
+    cols_b = ["k", COL[0], COL[0], COL[4], COL[5], COL[4], COL[2], COL[1]]
+    y = np.arange(len(labels_b))
+    bars = bx.barh(y, vals_b, color=cols_b, height=0.62, alpha=0.88)
+    for rect, v in zip(bars, vals_b):
+        bx.text(v + 0.06, rect.get_y() + rect.get_height() / 2, f"{v:.2f}", va="center", fontsize=8.5)
+    bx.set_yticks(y)
+    bx.set_yticklabels(labels_b, fontsize=9)
+    bx.set(xlim=(0.0, 5.45), xlabel=r"$\log_{10} G_0$ at $f(N_{\rm H}=0) = 0.5$")
+    bx.set_title(r"(b) C$_{54}$H$_{18}$ model decomposition ($n({\rm H}) = 500$ cm$^{-3}$)", fontsize=11.5)
+    ticks(bx)
+    bx.tick_params(axis="y", which="minor", left=False, right=False)
+    for v, lab in zip(vals_b, labels_b):
+        print(f"model_comparison {lab}: log10 G0 = {v:.3f} (G0 = {10**v:.1f})")
+    save(fig, out / "model_comparison.png")
+
+
+FIGURES = ("loss_rates", "distribution", "intact_share", "h2", "tornado", "sequential", "model_comparison")
 
 
 def main():
@@ -357,6 +473,8 @@ def main():
         fig_tornado(lib, a.outdir)
     if "sequential" in a.only:
         fig_sequential(lib, a.outdir)
+    if "model_comparison" in a.only:
+        fig_model_comparison(lib, a.outdir)
 
 
 if __name__ == "__main__":
