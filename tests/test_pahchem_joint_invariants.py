@@ -389,3 +389,73 @@ def test_population_warns_on_aliphatic_records():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         P.Population(_raw(), WINDOWS)
+
+
+# -- the shifted thresholds' own bases (clean-up topic 8, M2; the user's decision of 12-24, exact shifted bases) ---------
+@pytest.mark.parametrize("cell", ["translucent", "NGC7023 PDR"])
+def test_joint_member_loss_rates_are_their_shifted_bases(cell, monkeypatch):
+    """Under the joint chain each member N_H0 - k of charge Z takes its photon-driven H and H2 loss rates from the basis
+    at its own threshold (``Population.shifted_basis`` at ``_member_shifts``' d_k): the tables ``_ladders`` hands the
+    network are those bases', every G0 node bitwise, and the rates the network's (cold-products) chain is given at the
+    cell's G0 (0.1, low; 2600, a high node) are their interpolation; the sequential shares come from the same bases'
+    tables. Members with d = 0 keep the intact basis's."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint", loss_products="cold"))
+    env = CELLS[cell]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    th, th2 = pop._ladders(shape)[:2]
+    shifted_any = False
+    for z in pop._live_charges(mol, shape):
+        d = pop._member_shifts(mol, z)
+        shifted_any |= any(d)
+        for k in range(min(4, mol.nh)):
+            b = pop.shifted_basis(mol, z, shape, d[k])
+            assert np.array_equal(th[0, z - pop.zmin, k], b.ladder_h[k]) and np.array_equal(th2[0, z - pop.zmin, k],
+                                                                                            b.ladder_h2[k])
+    assert shifted_any
+    caps = []
+    orig = P._chain_rates
+
+    def spy(nh0, solo, lh, lh2, *a):
+        caps.append((np.array(lh), np.array(lh2)))
+        return orig(nh0, solo, lh, lh2, *a)
+
+    monkeypatch.setattr(P, "_chain_rates", spy)
+    pop.joint_networks(env)                        # the H steps of each charge come first, then the deposits'
+    want = pop._interp_g0(th, env.g0, shape)[0]
+    lo = pop._live_charges(mol, shape)[0] - pop.zmin
+    got = [c[0] for c in caps[:len(pop._live_charges(mol, shape))]]
+    for a, lh in enumerate(got):
+        np.testing.assert_array_equal(lh, want[lo + a])
+
+
+def test_joint_sequential_shares_are_their_shifted_bases():
+    """The sequential shares of each shifted member are the shifted inputs' own ``build_seq_tables`` row (M2)."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    jh = pop._seq_ladders(shape)[0]
+    z = 0
+    d = pop._member_shifts(mol, z)
+    k = int(np.argmax(np.abs(d)))
+    assert d[k] != 0.0
+    t = P.build_seq_tables(**pop._seq_inputs(mol, z, shape, d[k]))
+    np.testing.assert_array_equal(jh[0, z - pop.zmin, k], t.jh[k])
+    t0 = P.build_seq_tables(**pop._seq_inputs(mol, z, shape))
+    np.testing.assert_array_equal(jh[0, z - pop.zmin, 0], t0.jh[0])
+
+
+def test_unshifted_joint_chain_builds_no_shifted_bases():
+    """With ``threshold_shifts = "none"`` (d = 0 at every N_H) the joint chain's bases are the intact ones, the same
+    objects, and no shifted basis is built (M2: the books are then today's)."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint", threshold_shifts="none"))
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    pop.energy_budget(env)
+    mol = pop.library[0]
+    for z in pop._live_charges(mol, shape):
+        assert pop._member_shifts(mol, z) == (0.0,) * 4
+        assert pop.basis(mol, z, shape) is pop.shifted_basis(mol, z, shape, 0.0)
+    assert not any(isinstance(k[-1], tuple) and k[-1][:1] == ("shift",) for k in mol._cache if isinstance(k, tuple) and k)
+    assert not any(isinstance(k, tuple) and k[:1] == ("composite",) for k in mol._cache)

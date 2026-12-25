@@ -2693,6 +2693,11 @@ class StateBasis:
     # per member at G0 = 1 [cm^-1 s^-1]: bound + dropped + what the products re-emit or keep in the floor (topic 8 review
     # M1); None in sink-free bases
     sink_total: np.ndarray | None = None
+    # the joint chain's composite basis (``Population.basis`` under ``Params.hydrogen_chain = "joint"``, topic 8 M2): each
+    # member's own photon heating and recombination power at G0 = 1 [cm^-1 s^-1], N_H0 ... N_H0-3, where its threshold is
+    # shifted (``_threshold_shift``); None elsewhere (every member takes ``absorbed`` and ``recombination``)
+    member_absorbed: tuple | None = None
+    member_recombination: tuple | None = None
 
     def k_h_at(self, g0, nodes=K_H_G0_GRID):
         """k_H [s^-1] at ``g0`` (array), log-log interpolated on ``nodes`` (``g0_nodes`` of the basis's shape); rates below
@@ -2780,7 +2785,25 @@ def rf_levels(mol, z, params):
     return photo.rf_levels(mol.nc, z, params.rf_levels, None, photo.rf_structure(params.uv_cross_section))
 
 
-def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params):
+def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params, shift=0.0):
+    """``build_state_basis``' inputs of (mol, z) under ``shape``. ``shift`` [eV] (the joint chain's threshold shift of
+    an N_H, ``Population._threshold_shift``; clean-up topic 8, M2): Z >= 0 takes the yield moved rigidly
+    (``_shifted_yield``) and its threshold and recombination energy raised by it; the anion is the molecule with that EA
+    (``_with_ea``), its sigma, yield and thresholds with it. Only then does "threshold_shift" enter the inputs (and the
+    key): at 0 the inputs, and so the bases, are the intact ones."""
+    if shift:
+        if z < 0:
+            inp = _basis_inputs(_with_ea(mol, shift), z, shape, de_cm, e_max_cm, params)
+        else:
+            if params.ionising_photons_heat:
+                raise ValueError("shifted thresholds (the joint chain's bases) do not take ionising_photons_heat")
+            inp = _basis_inputs(mol, z, shape, de_cm, e_max_cm, params)
+            inp["yield_"] = _shifted_yield(mol, z, params, shift)
+            inp["threshold_ev"] = inp["threshold_ev"] + shift
+            if inp["recomb_ev"]:
+                inp["recomb_ev"] = inp["recomb_ev"] + shift
+        inp["threshold_shift"] = float(shift)
+        return inp
     sp = mol.species[z]
     levels = rf_levels(mol, z, params)
     top = z == max(mol.charges)
@@ -3765,10 +3788,67 @@ def _build_deep_emission(inp):
     return deep_state_emission(**inp)
 
 
+def _composite_basis(b, shifted):
+    """The joint chain's composite of the intact basis ``b`` and ``shifted`` [StateBasis or None per member k] (clean-up
+    topic 8, M2): member k >= 1's IR, RF, loss tables, sinks and products, photon heating and recombination power from
+    shifted[k] (the basis at member k's own threshold, full ladder), the rest (k_up, k_h, member 0) from ``b``. Each
+    shifted basis has the same members, so member k of it is member k here."""
+    from dataclasses import replace as _replace
+
+    # the members' modes: the intact basis's, or a shifted one's where the intact state emits nothing (no ladder)
+    freqs = max([b.ladder_freqs] + [x.ladder_freqs for x in shifted if x is not None], key=len)
+    n_l = len(freqs)
+
+    def member(x, k):
+        """member k >= 1 of basis x: (IR per mode, RF power)."""
+        if k - 1 < len(x.ladder_emitted):
+            return x.ladder_emitted[k - 1], (x.ladder_rf_power[k - 1] if k - 1 < len(x.ladder_rf_power) else 0.0)
+        return np.zeros(len(freqs[k - 1])), 0.0
+
+    em, rf = [], []
+    for k in range(1, n_l + 1):
+        e_, r_ = member(shifted[k] if shifted[k] is not None else b, k)
+        em.append(e_)
+        rf.append(r_)
+    tabs = {}
+    for name in ("ladder_h", "ladder_h2", "ladder_c2h2", "ladder_hp"):
+        t = getattr(b, name)
+        t = np.zeros((4, K_H_G0_GRID.size)) if t is None else np.array(t, dtype=float)
+        for k in range(1, 4):
+            x = shifted[k]
+            if x is not None:
+                v = getattr(x, name)
+                if v is None:
+                    t[k] = 0.0
+                elif v.shape[1] == t.shape[1]:
+                    t[k] = v[k]
+                else:
+                    raise ValueError(f"{name}: node counts differ between the intact and the shifted basis")
+        tabs[name] = t
+    sinks = {}
+    for name in ("sink_bound", "sink_dropped", "sink_total"):
+        t = getattr(b, name)
+        if t is not None:
+            t = np.array(t, dtype=float)
+            for k in range(1, 4):
+                x = shifted[k]
+                if x is not None:
+                    t[k] = getattr(x, name)[k] if getattr(x, name) is not None else 0.0
+        sinks[name] = t
+    prods = list(b.product_emitted)
+    for k in range(1, min(4, len(prods))):
+        if shifted[k] is not None:
+            prods[k] = shifted[k].product_emitted[k] if k < len(shifted[k].product_emitted) else ()
+    absorbed = tuple(b.absorbed if (k == 0 or shifted[k] is None) else shifted[k].absorbed for k in range(4))
+    recomb = tuple(b.recombination if (k == 0 or shifted[k] is None) else shifted[k].recombination for k in range(4))
+    return _replace(b, ladder_freqs=tuple(freqs), ladder_emitted=tuple(em), ladder_rf_power=tuple(rf), **tabs, **sinks,
+                    product_emitted=tuple(prods), member_absorbed=absorbed, member_recombination=recomb)
+
+
 def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_cm, h_even, sigma_scale, recomb_ev=0.0,
                       ladder=(), h_odd=(3.16, 10.0), h2=(4.58, 40.0), threshold_ev=0.0, ionising_heat=False,
                       electron_ev=None, uv_cross_section=None, extras=(), detach_ea=None, parent_odd=False,
-                      rf_levels=(), sinks=None):
+                      rf_levels=(), sinks=None, threshold_shift=0.0):
     """``StateBasis`` of one charge state (module docstring); top-level, so it runs in worker processes.
 
     ``recomb_ev`` is the energy each recombination (attachment) into this state
@@ -3780,6 +3860,7 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
     (``_sink_emission``; clean-up topic 8, E1), field-independent so the bases stay single-photon; with (n_solo,
     loss_ker) ("seq") the products cascade in their turn on their own modes, their IR booked on the member
     (``StateBasis.product_emitted``), and ``sink_bound`` / ``sink_dropped`` hold the rest.
+    ``threshold_shift``: the label of shifted inputs (``_basis_inputs``); the shift is in the yield and thresholds.
     """
     h, k_up, recomb_power, cm, start, e_dep = _cascade_start(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm,
                                                              sigma_scale, recomb_ev, threshold_ev, ionising_heat,
@@ -4378,7 +4459,7 @@ class SeqTables:
 def build_seq_tables(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_cm, h_even, sigma_scale, recomb_ev=0.0,
                      ladder=(), h_odd=(3.16, 10.0), h2=(4.58, 40.0), threshold_ev=0.0, ionising_heat=False,
                      electron_ev=None, uv_cross_section=None, extras=(), detach_ea=None, parent_odd=False, rf_levels=(),
-                     n_solo=0, loss_ker="klots", sinks=None):
+                     n_solo=0, loss_ker="klots", sinks=None, threshold_shift=0.0):
     """``SeqTables`` of one charge state (``Population._seq_inputs``: ``_basis_inputs`` with ``n_solo`` and
     ``loss_ker``): the steady states of ``build_state_basis``' loss tables (the same ceilings, ``_basis_ceiling`` and
     ``_loss_states``), each loss followed by its products' cascades (``SeqCascade.sources``). Top-level, so it runs in
@@ -4542,7 +4623,7 @@ def _seq_key(inp):
 
 
 def _build_seq(job):
-    return build_seq_tables(**job[-1])
+    return build_seq_tables(**job[2])
 
 
 #: ``StateBasis`` of this process by ``_basis_key``, the last BASIS_MEMO of them: populations without a ``cache_dir`` and
@@ -4861,15 +4942,16 @@ class Population:
         todo = []
         for mol in self.library:
             for z in self._live_charges(mol, shape):
-                ck = self._ckey(shape, z, mol)
-                if ck in mol._cache:
-                    continue
-                inp = _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p)
-                key, b = self._stored(inp)
-                if b is None:
-                    todo.append((mol, ck, key, inp))
-                else:
-                    mol._cache[ck] = b
+                for d in (0.0,) + self._basis_shifts(mol, z):      # the joint chain's shifted bases too (M2)
+                    ck = self._ckey(shape, z, mol) + ((("shift", d),) if d else ())
+                    if ck in mol._cache:
+                        continue
+                    inp = _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, d)
+                    key, b = self._stored(inp)
+                    if b is None:
+                        todo.append((mol, ck, key, inp))
+                    else:
+                        mol._cache[ck] = b
         if not todo:
             return
         workers = default_workers(workers)
@@ -4898,17 +4980,48 @@ class Population:
                 keep(t, _build(t[3]))
 
     def basis(self, mol, z, shape):
-        """``StateBasis`` of ``mol`` (the population's copy, ``_own``) at charge z under ``shape``."""
+        """``StateBasis`` of ``mol`` (the population's copy, ``_own``) at charge z under ``shape``. Under the joint chain
+        with shifted thresholds (``_member_shifts``) the composite of ``_composite_basis``: each member N_H0 - k from the
+        basis at its own threshold (clean-up topic 8, M2), so that every consumer of the members (their IR, sinks, loss
+        tables, books) takes the shifted state's."""
         mol = self._own(mol)
-        ck = self._ckey(shape, z, mol)
+        b = self.shifted_basis(mol, z, shape, 0.0)
+        d = self._member_shifts(mol, z)
+        if not any(d):
+            return b
+        ck = ("composite",) + self._ckey(shape, z, mol)
         if ck not in mol._cache:
-            inp = _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p)
+            mol._cache[ck] = _composite_basis(b, [self.shifted_basis(mol, z, shape, dk) if dk else None for dk in d])
+        return mol._cache[ck]
+
+    def shifted_basis(self, mol, z, shape, shift):
+        """``StateBasis`` of (mol, z) under ``shape`` with its threshold shifted by ``shift`` [eV] (``_basis_inputs``);
+        at 0 the intact basis. Memory and disk cached like every basis."""
+        mol = self._own(mol)
+        ck = self._ckey(shape, z, mol) + ((("shift", float(shift)),) if shift else ())
+        if ck not in mol._cache:
+            inp = _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, shift)
             key, b = self._stored(inp)
             if b is None:
                 b = _build(inp)
                 self._save(key, b)
             mol._cache[ck] = b
         return mol._cache[ck]
+
+    def _member_shifts(self, mol, z):
+        """(d_0, ..., d_3) [eV]: the threshold shift of charge z at N_H0 - k (``_threshold_shift``) under the joint chain,
+        0 past the ladder (N_H < 1) and with any other chain. d_0 is 0 (the intact molecule's)."""
+        if not self._joint_on():
+            return (0.0,) * N_EMITTING
+        mol = self._own(mol)
+        d = tuple(float(self._threshold_shift(mol, mol.nh - k, z)) if mol.nh - k >= 1 else 0.0 for k in range(N_EMITTING))
+        if d[0] != 0.0:
+            raise ValueError(f"{mol.name}: the shift of N_H0 itself is {d[0]} eV, not 0")
+        return d
+
+    def _basis_shifts(self, mol, z):
+        """The distinct non-zero shifts whose bases (mol, z) needs (``shifted_basis``): its members'."""
+        return tuple(sorted({d for d in self._member_shifts(mol, z) if d}))
 
     # -- band conventions --------------------------------------------------------------------------
     def _shares_file(self, inp):
@@ -5957,9 +6070,10 @@ class Population:
     def _seq_on(self):
         return self.p.loss_products == "sequential"
 
-    def _seq_inputs(self, mol, z, shape):
-        """``build_seq_tables``' inputs: ``_basis_inputs`` with the solo count and ``Params.loss_ker``."""
-        return _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p) | {
+    def _seq_inputs(self, mol, z, shape, shift=0.0):
+        """``build_seq_tables``' inputs: ``_basis_inputs`` (at threshold ``shift``) with the solo count and
+        ``Params.loss_ker``."""
+        return _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, shift) | {
             "n_solo": int(mol.edges.get("solo", 0)), "loss_ker": _seq_ker(self.p.loss_ker)}
 
     def _seq_ladders(self, shape, workers=None):
@@ -5973,15 +6087,16 @@ class Population:
             jh, jh2 = (np.zeros((len(self.library), len(self.zs), 4, SEQ_SLOTS, nn)) for _ in range(2))
             sp, rp = (np.zeros((len(self.library), len(self.zs), 4, nn)) for _ in range(2))
 
-            def place(s, z, t):
+            def place(s, z, t, rows):
                 i = z - self.zmin
-                jh[s, i], jh2[s, i], sp[s, i], rp[s, i] = t.jh, t.jh2, t.sink_power, t.reinjected
+                jh[s, i, rows], jh2[s, i, rows], sp[s, i, rows], rp[s, i, rows] = (t.jh[rows], t.jh2[rows],
+                                                                                   t.sink_power[rows], t.reinjected[rows])
 
             def path(inp):
                 return None if self.cache_dir is None else self.cache_dir / "seq" / f"{_seq_key(inp)}.npz"
 
             def keep(job, t):
-                place(job[0], job[1], t)
+                place(job[0], job[1], t, job[3])
                 f = path(job[2])
                 if f is not None:
                     f.parent.mkdir(parents=True, exist_ok=True)
@@ -5993,16 +6108,22 @@ class Population:
             todo = []
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
-                    if not self.basis(mol, z, shape).absorbed > 0.0:
-                        continue
-                    inp = self._seq_inputs(mol, z, shape)
-                    f = path(inp)
-                    if f is not None and f.exists():
-                        with np.load(f) as d:
-                            place(s, z, SeqTables(d["jh"], d["jh2"], d["sink_power"], d["reinjected"],
-                                                  d["sink_extras"]))
-                    else:
-                        todo.append((s, z, inp))
+                    # the joint chain's members at their own thresholds take their rows from the shifted tables (M2)
+                    ds = self._member_shifts(mol, z)
+                    for d in (0.0,) + self._basis_shifts(mol, z):
+                        rows = np.array([dk == d for dk in ds])
+                        if d == 0.0 and not self.basis(mol, z, shape).absorbed > 0.0:
+                            continue
+                        if d != 0.0 and not self.shifted_basis(mol, z, shape, d).absorbed > 0.0:
+                            continue
+                        inp = self._seq_inputs(mol, z, shape, d)
+                        f = path(inp)
+                        if f is not None and f.exists():
+                            with np.load(f) as dd:
+                                place(s, z, SeqTables(dd["jh"], dd["jh2"], dd["sink_power"], dd["reinjected"],
+                                                      dd["sink_extras"]), rows)
+                        else:
+                            todo.append((s, z, inp, rows))
             _run_jobs(_build_seq, todo, default_workers(workers), keep)
             self._arrays[key] = (jh, jh2, sp, rp)
         return self._arrays[key]
@@ -6086,6 +6207,8 @@ class Population:
         the sum, "sink" (the whole energy its own losses take, ``StateBasis.sink_total``: bound + dropped + its products'
         IR, RF and floor; review M1)."""
         inp = b.absorbed + b.recombination
+        if b.member_absorbed is not None and k < len(b.member_absorbed):      # the joint chain's shifted member (M2)
+            inp = b.member_absorbed[k] + b.member_recombination[k]
         if k == 0:
             ir, rf = float(np.sum(b.emitted)), b.rf_power
         elif k - 1 < len(b.ladder_emitted):
