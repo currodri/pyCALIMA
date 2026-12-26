@@ -6414,7 +6414,10 @@ class Population:
         "cold" products, C2H2 loss, protons, past SEQ_N_MAX), "floor" (B8: what stays in cascade bins that cannot emit:
         C24H12 z 0 and +2 keep 0.07-0.3 % per deposit, their 87.8 cm^-1 modes being IR-inactive), "nonemitting" (what the
         states no member emits absorb: since F1 the deposits landing below the ladder, and the bases only without
-        ``dehydrogenated_emission``), "ionisation_stored" (the ionisation energy the photo-ups and
+        ``dehydrogenated_emission``; with the joint chain but without ``dehydrogenated_emission`` every N_H emits the
+        intact parent's basis while it takes in at its own threshold, M2, so the difference, G0 sum F (input(d) -
+        input(0)), lands here: 2.3 % of the absorbed power for C24H12 in NGC 7023's PDR; review 3, C2),
+        "ionisation_stored" (the ionisation energy the photo-ups and
         photodetachments store less what the captures release in the molecule: nonzero where charge transfer, mutual
         neutralisation or associative detachment change the charge; with the joint chain at its own shifted
         photo-ups and attachments at their own thresholds IP + d, ``_joint_stored``), "joint_threshold_mismatch"

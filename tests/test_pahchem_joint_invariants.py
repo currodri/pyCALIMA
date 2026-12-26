@@ -566,6 +566,29 @@ def test_joint_budget_closes_where_only_the_shifted_states_ionise():
     assert np.all(np.abs(B["closure"]) <= 1e-10 * B["absorbed"])
 
 
+def test_joint_nonemitting_without_dehydrogenated_emission_is_the_shifted_inputs():
+    """Review 3, C2: with the joint chain but without ``dehydrogenated_emission`` every N_H emits the intact parent's
+    basis while it takes in at its own threshold (M2), so "nonemitting" is G0 sum_(Z, N_H) F (input(d) - input(0))
+    (2.3 % of the absorbed power for C24H12 in NGC 7023's PDR), and the budget still closes."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"),
+                       dehydrogenated_emission=False)
+    env = CELLS["NGC7023 PDR"]
+    B = pop.energy_budget(env)
+    shape, mol = pop._shape(env), pop.library[0]
+    lo, F = pop._joint_distributions(env)[0][:2]
+    live = pop._live_charges(mol, shape)
+    x = 0.0
+    for a in range(F.shape[0]):
+        z = pop.zs[lo + a]
+        if z in live:
+            x0 = pop._input_power(mol, z, shape, 0.0)
+            x += sum(F[a, m] * (pop._input_power(mol, z, shape, float(pop._threshold_shift(mol, m, z))) - x0)
+                     for m in range(F.shape[1]))
+    assert env.g0 * x > 1e-2 * B["absorbed"][0]
+    np.testing.assert_allclose(B["nonemitting"][0], env.g0 * x, rtol=1e-9)
+    assert abs(B["closure"][0]) <= 1e-10 * B["absorbed"][0]
+
+
 def test_shifted_bases_book_the_old_threshold_mismatch():
     """Cross-check of M2 against the formula it replaces (review M2's term (a), ``_joint_ion_energy``): at each shifted
     member and super-hydrogenated state, the photon heating its own basis books less the intact basis's, less the
