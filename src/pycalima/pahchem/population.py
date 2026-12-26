@@ -6560,7 +6560,7 @@ class Population:
         if sh:                             # M2: theirs from the sequential tables at their thresholds, member 0
             sps = self._superh_sink(env)
             for s, z, d, w in sh:
-                out["multiphoton"][s] += w * sps[(s, z, d)]
+                out["multiphoton"][s] += w * sps.get((s, z, d), 0.0)  # review 3, S2: absorbing nothing, no table
         out["nonemitting_share"] = np.divide(out["nonemitting"], out["absorbed"], out=np.zeros(n),
                                              where=out["absorbed"] > 0)
         return out
