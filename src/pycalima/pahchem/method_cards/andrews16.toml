@@ -5,6 +5,9 @@
 # A experiment, B benchmarked theory, C theory, D extrapolation,
 # E assumption. "unspecified" marks what the paper does not give; those are the
 # places a reproduction is free to differ and must say what it chose.
+# `used = false` marks a value the reproduction module does not read (context,
+# or a test-side condition); tests/test_pahchem_cards.py checks every other
+# numeric value against the module source.
 
 [card]
 name = "Andrews2016"
@@ -21,7 +24,7 @@ source = "Sect. 2, Sect. 2.3.1, Fig. 4"
 
 [environment]
 pdr_code = "Meudon PDR code 1.4.4, isobaric, P = 7e6 K cm^-3"   # Table 1
-g0_habing = { value = 2600.0, unit = "Habing", source = "Table 1", confidence = "E" }
+g0_habing = { value = 2600.0, unit = "Habing", source = "Table 1", confidence = "E", used = false }
 star = "binary, two Kurucz 15000 K atmospheres"                  # Sect. 2.2
 e_max = { value = 13.6, unit = "eV", source = "Sect. 2", confidence = "E" }
 targets_profile = "Fig. 3 (n, T, G0/n(H), gamma vs A_V)"

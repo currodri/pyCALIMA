@@ -43,7 +43,7 @@ e_min_destruction = { value = 5.0, unit = "eV", source = "eq. 6 and text below i
 e_max = { value = 13.6, unit = "eV", source = "eq. 6", confidence = "E" }
 attenuation = "c_V^UV A_V = -2.5 log10(chi/chi0), eq. 12"
 c_uv_over_v = { value = 3.0, unit = "", source = "Sect. 3, below eq. 12 (Cardelli+89 mean over 912-2500 A)", confidence = "D" }
-chi0_horsehead = { value = 60.0, unit = "MMP83", source = "Sect. 3 and Sect. 1", confidence = "C" }
+chi0_horsehead = { value = 60.0, unit = "MMP83", source = "Sect. 3 and Sect. 1", confidence = "C", used = false }
 chi_orion_ionisation_front = { value = 2.0e4, unit = "MMP83", source = "Sect. 1 (Goicoechea+15, Salgado+16), at 0.235 pc", confidence = "C" }
 orion_profile_note = "the tabulated Orion chi(A_V) (Figshare Orion_par_goi*.dat, column U) does NOT follow eq. 12 with c = 3 and chi0 = 2e4: a fit gives c = 1.84, chi0 = 9.6e3 (max residual 0.13 dex). The Horsehead column follows eq. 12 exactly (c = 3.00, chi0 = 60.3). Use the tabulated U, not eq. 12, for the Orion Bar."
 dust_attenuation_of_shape = "not stated (the MMP83 shape is scaled, not reddened)"
@@ -133,7 +133,7 @@ rate_update = "not stated whether R(N_C, N_H, Z) are recomputed every step or ta
 reproduction_note = "pahchem.murga2020 reproduces Fig. 4's full destruction (Orion A_V = 0.1, Z = 0) exactly but is 1-4 dex high where destruction is partial: the real-valued N_H crosses X_H0 under any H addition and opens the super-H channel; how M20 handle that threshold is not published. Competing channels (M19 eq. B2) fit the partial points to 1.2 dex rms but break the full destruction of N_C >= 110 (competition_between_channels). Fig. 4 prefers the time-averaged p(E) under either branching (rms 2.5 / 1.2 dex time, 4.4 post), whereas the M22 Figshare chains need the post-absorption yield (time-averaged is 1e-12 x too small there; murga2022.toml); M22 state no change to p(E): unresolved"
 steady_state = "not used: time evolution of a single trajectory per (i, Z), not a distribution over states"
 size_distribution = "WD01 R_V = 3.1, 'maximum number of PAH-size grains' (b_C not written); N_bin = 4 bins between a(C16H10) and a(C150H30), bin spacing not stated (eqs. 14-15)"
-pah_abundance = { value = 2.0e-7, unit = "PAHs (3-20 A) per H nucleus", source = "Sect. 3, WD01 R_V = 3.1", confidence = "D" }
+pah_abundance = { value = 2.0e-7, unit = "PAHs (3-20 A) per H nucleus", source = "Sect. 3, WD01 R_V = 3.1", confidence = "D", used = false }
 
 [environment]
 orion_isochoric = "Goicoechea+15 (main text); Figshare Orion-Bar-1/Orion_par_goi1.dat"
@@ -145,7 +145,7 @@ orion_av01 = "T = 4400 K, n_H = 2.0e5 cm^-3 (atomic), n_e = 110 cm^-3, chi = 1.1
 horsehead_av01 = "T = 120 K, n_H = 2.0e4 cm^-3, x(H) = 0.3, n_e = 2 cm^-3, chi = 45"
 n_total_orion_isochoric = { value = 2.0e5, unit = "cm^-3", source = "Figshare Orion_par_goi1.dat, column 3", confidence = "C" }
 orion_age = { value = 1.0e5, unit = "yr", source = "Sect. 4.2 (Salgado+16), for the gas chemistry only", confidence = "C" }
-horsehead_age = { value = 5.0e5, unit = "yr", source = "Sect. 4.2 (Pound+03), for the gas chemistry only", confidence = "C" }
+horsehead_age = { value = 5.0e5, unit = "yr", source = "Sect. 4.2 (Pound+03), for the gas chemistry only", confidence = "C", used = false }
 initial_state = "parent molecules, normal hydrogenation (implied by Sect. 3)"
 
 [targets]

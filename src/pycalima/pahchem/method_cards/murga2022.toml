@@ -52,7 +52,7 @@ source = "Sect. 3.1, 3.2"
 
 [field]
 shape = "MARION 'M42 inner' field: five massive stars of Ferland+2012 at 0.22 pc (111 arcsec), no photons below 91.2 nm (Kirsanova & Wiebe 2019, Sect. 2)"
-chi_surface = { value = 4.4e4, unit = "Draine 1978 field, 91.2-200 nm", source = "Kirsanova & Wiebe 2019, Sect. 2 and Table 1", confidence = "C" }
+chi_surface = { value = 4.4e4, unit = "Draine 1978 field, 91.2-200 nm", source = "Kirsanova & Wiebe 2019, Sect. 2 and Table 1", confidence = "C", used = false }
 chi_hii_figshare = { value = 4.0e4, unit = "chi (Figshare header, locations in the HII region)", source = "Figshare result files", confidence = "C" }
 chi_definition_sect2 = "Sect. 2.1 describes the Orion Bar field as MMP83 scaled by chi, mean photon energy ~6 eV; which unit chi has in the PAH evolution is not stated (MARION uses Draine)"
 euv_added = "photons above 13.6 eV with the flux of an O6 star added for the HII-region points, because Kirsanova & Wiebe 2019 excluded them (Sect. 3.2); spectrum and normalisation not stated"
@@ -68,12 +68,12 @@ snapshot = "one MARION time, 'moving stationary' fronts; structure kept fixed du
 quantities_used = "T_gas, n_H (atomic), n_H2, n(H) = n_H + n_H2, chi, n_e, n_C+, n_C (Sect. 3.2)"
 profile_figure = "Fig. 6: T_gas, chi, n_C+, n_C (upper left); n_H, n_H2, n(H), n_e (upper right); chi sqrt(T)/n_e and chi/n_H (bottom left); dn/da at 3.3, 5, 8, 12, 20 A (bottom right), all vs distance 110-180 arcsec"
 profile_tabulated = "n_H, T_gas, chi per location in the Figshare headers (158 points); n_e, n_H2, n_C, n_C+ and distance per location only in Fig. 6 (digitise)"
-distance_range = { value = [110.0, 180.0], unit = "arcsec from theta1 Ori C", source = "Sect. 3.2", confidence = "E" }
+distance_range = { value = [110.0, 180.0], unit = "arcsec from theta1 Ori C", source = "Sect. 3.2", confidence = "E", used = false }
 n_locations_figshare = { value = 158, unit = "", source = "Figshare description", confidence = "E" }
 if_distance = { value = 113.0, unit = "arcsec", source = "Sect. 2.5, O'Dell 2000", confidence = "A" }
 df_distance = { value = 130.0, unit = "arcsec", source = "Sect. 2.5: DF - IF = 17 arcsec (van der Werf+1996)", confidence = "A" }
-distance_pc = { value = 414.0, unit = "pc", source = "Sect. 1, Menten+2007", confidence = "A" }
-locations = { value = [110.0, 120.0, 129.0, 130.0, 160.0], unit = "arcsec (HII, PDR 1, PDR 2, DF, MC)", source = "Sect. 4", confidence = "E" }
+distance_pc = { value = 414.0, unit = "pc", source = "Sect. 1, Menten+2007", confidence = "A", used = false }
+locations = { value = [110.0, 120.0, 129.0, 130.0, 160.0], unit = "arcsec (HII, PDR 1, PDR 2, DF, MC)", source = "Sect. 4", confidence = "E", used = false }
 hii_point_figshare = "n_H = 0 (atomic), T = 8000 K, chi = 4e4"
 pdr1_like_figshare = "n_H ~ 1.1-1.2e4 cm^-3, T ~ 4000-5500 K, chi ~ 3.3e4-1.6e4"
 pdr2_like_figshare = "n_H peak 1.69e5 cm^-3 at T = 1000 K, chi = 3000 (Sect. 4.1: PDR 2 is where n_H peaks)"
