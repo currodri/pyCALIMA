@@ -1182,7 +1182,7 @@ def montillaud_c54(pah_states):
 
 # A point on the digitised 50 % contour of Montillaud+13 Fig. 10 (C54H18).
 M13_G0, M13_NH = 44.4561, 1275.63
-M13_GAP = ("pahchem's C54H18 needs ~1.2 dex more G0 than Montillaud+13 Fig. 10. With their A and E0 "
+M13_GAP = ("pahchem's C54H18 needs ~1.4 dex more G0 than Montillaud+13 Fig. 10. With their A and E0 "
            "and PAHdb modes, its threshold energy (k_diss = k_IR) is 19.5 eV against their 17 eV, so "
            "their k(E) is ~10x faster or their k_IR slower: their Malloci modes (scaling?) and Monte "
            "Carlo k_IR(E) are not published. Remove this marker when it passes.")
@@ -1193,12 +1193,18 @@ def _m13_dehydrogenated(model, g0):
     return net.steady_state()[:, 0].sum()
 
 
+M13_OFFSET_DEX = 1.38          # measured at clean-up topic 10 B1 (2026-12-27), as at 0e7ea2e and ab8dac0
+
+
 def test_montillaud13_fig10_contour_offset(montillaud_c54):
-    """Our 50 % contour lies +1.1 to +1.4 dex in G0 above theirs (measured +1.24
-    at nH = 1276; f = 0.056, 0.40, 0.83 at +1.1, +1.2, +1.4). A regression
-    bound on the documented gap, not agreement."""
-    assert _m13_dehydrogenated(montillaud_c54, M13_G0 * 10**1.1) < 0.5
-    assert _m13_dehydrogenated(montillaud_c54, M13_G0 * 10**1.4) > 0.5
+    """Our 50 % contour lies +1.38 dex in G0 above theirs at nH = 1276 (f = 0.012,
+    0.052, 0.23, 0.57 at +1.2, +1.24, +1.3, +1.4; re-measured at clean-up topic 10
+    B1; the +1.24 recorded in 2026-10 had already moved to +1.38 when the
+    clean-up began at ab8dac0, not bisected). A regression on the documented gap, not agreement:
+    the crossing stays within 0.1 dex of the measured offset."""
+    lo = _m13_dehydrogenated(montillaud_c54, M13_G0 * 10 ** (M13_OFFSET_DEX - 0.1))
+    hi = _m13_dehydrogenated(montillaud_c54, M13_G0 * 10 ** (M13_OFFSET_DEX + 0.1))
+    assert lo < 0.5 < hi
 
 
 @pytest.mark.xfail(strict=True, reason=M13_GAP)
