@@ -550,6 +550,7 @@ def test_joint_budget_closes_with_no_threshold_mismatch(cell):
     B = pop.energy_budget(CELLS[cell])
     assert np.all(B["joint_threshold_mismatch"] == 0.0)
     assert np.all(np.abs(B["closure"]) <= 1e-8 * B["absorbed"])
+    assert np.all(B["nonemitting"] >= -1e-12 * B["absorbed"])          # review 3, C4: the residual hides no sign error
 
 
 def test_joint_budget_closes_where_only_the_shifted_states_ionise():
@@ -564,6 +565,7 @@ def test_joint_budget_closes_where_only_the_shifted_states_ionise():
                for z in pop._live_charges(mol, shape))
     B = pop.energy_budget(env)
     assert np.all(np.abs(B["closure"]) <= 1e-10 * B["absorbed"])
+    assert np.all(B["nonemitting"] >= -1e-12 * B["absorbed"])          # review 3, C4
 
 
 def test_joint_nonemitting_without_dehydrogenated_emission_is_the_shifted_inputs():
