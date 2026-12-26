@@ -211,8 +211,8 @@ def test_the_steady_state_matches_pahchem_at_a_basis_node(anchor, g):
         assert out[f"alpha({ion})"] == pytest.approx(alpha, rel=1e-10)
 
 
-@pytest.mark.xfail(strict=True, reason="gsd/pah_kernels.py gives the super-hydrogenated states the intact parent's "
-                   "k = 0 power, while pahchem's joint chain emits those at a shifted threshold from their own shifted "
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="gsd/pah_kernels.py gives the super-hydrogenated states the intact parent's k = 0 power, while pahchem's joint chain emits those at a shifted threshold from their own shifted "
                    "bases (since clean-up topic 8, M2)")
 @pytest.mark.parametrize("g", [1, 2])
 def test_the_pah_heating_matches_pahchem_at_a_basis_node(anchor, g):
