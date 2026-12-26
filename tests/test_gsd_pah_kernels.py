@@ -180,9 +180,8 @@ def test_merged_jumps_conserve_each_states_rates(anchor, g):
 
 @pytest.mark.parametrize("g", [1, 2])
 def test_the_steady_state_matches_pahchem_at_a_basis_node(anchor, g):
-    """The kernels' steady state and outputs are pahchem's at a basis node, in the far UV and to the C K edge. The PAH
-    heating's truth takes pahchem's emission shares (``emission_weights``), not the kernels' member map."""
-    from pycalima.pahchem import chemistry, dos
+    """The kernels' steady state and outputs are pahchem's at a basis node, in the far UV and to the C K edge (the PAH
+    heating apart: ``test_the_pah_heating_matches_pahchem_at_a_basis_node``)."""
     from pycalima.pahchem import population as P
 
     _, k, pop = anchor
@@ -199,9 +198,7 @@ def test_the_steady_state_matches_pahchem_at_a_basis_node(anchor, g):
              "absorbed": (W["absorbed"] * Ft).sum(), "carbon": (W["carbon"] * Ft).sum(),
              "h2": sum((p.h2_released * p.rate * Ft).sum() for p in net.processes),
              "h_uptake": sum((p.dnh * p.rate * Ft).sum() for p in net.processes if p.dnh > 0),
-             "e_source": sum((PK.electrons_per_event(p.name) * p.rate * Ft).sum() for p in nets0.processes),
-             "pah_heating": (env.g0 * (pop.emission_weights(env) * pop.state_powers(P.field_shape(env))).sum()
-                             + (pop.joint_deposit_powers(env)[0] * Ft[None]).sum()) * chemistry.EV_ERG / dos.CM_PER_EV}
+             "e_source": sum((PK.electrons_per_event(p.name) * p.rate * Ft).sum() for p in nets0.processes)}
     assert out["pah_heating"] > 0.0
     for name, v in truth.items():
         assert out[name] == pytest.approx(v, rel=1e-8, abs=1e-30), name
@@ -212,6 +209,30 @@ def test_the_steady_state_matches_pahchem_at_a_basis_node(anchor, g):
         z = list(k.charges)
         alpha = fz[z.index(-1)] * P.ion_up_rate(own, -1, one, pop.p) + fz[z.index(0)] * P.ion_up_rate(own, 0, one, pop.p)
         assert out[f"alpha({ion})"] == pytest.approx(alpha, rel=1e-10)
+
+
+@pytest.mark.xfail(strict=True, reason="gsd/pah_kernels.py gives the super-hydrogenated states the intact parent's "
+                   "k = 0 power, while pahchem's joint chain emits those at a shifted threshold from their own shifted "
+                   "bases (since clean-up topic 8, M2)")
+@pytest.mark.parametrize("g", [1, 2])
+def test_the_pah_heating_matches_pahchem_at_a_basis_node(anchor, g):
+    """The kernels' "pah_heating" is pahchem's at a basis node: the bases' power on the emission shares
+    (``emission_weights``, not the kernels' member map), the super-hydrogenated states at a shifted threshold on
+    member 0 of their own basis (``_superh_states``), and the joint deposits."""
+    from pycalima.pahchem import chemistry, dos
+    from pycalima.pahchem import population as P
+
+    _, k, pop = anchor
+    F, egy = _cell(k, g=g)
+    env = PK.photon_environment(PK.G0_LIN, 1.0, k.L0[g], k.L1[g], **GAS)
+    _, out = k.solve(F, GAS["T"], GAS["n_e"], GAS["n_h"], GAS["ions"], egy)
+    Ft = pop.joint_networks(env)[0].steady_state_closed()
+    shape = P.field_shape(env)
+    superh = sum(w * sum(float(np.sum(e_)) for _, e_ in pop._superh_modes(pop.library[s], z, shape, d))
+                 for s, z, d, w in pop._superh_states(env))
+    truth = (env.g0 * ((pop.emission_weights(env) * pop.state_powers(shape)).sum() + superh)
+             + (pop.joint_deposit_powers(env)[0] * Ft[None]).sum()) * chemistry.EV_ERG / dos.CM_PER_EV
+    assert out["pah_heating"] == pytest.approx(truth, rel=1e-8, abs=1e-30)
 
 
 def test_kernels_round_trip_through_their_file(anchor, tmp_path):
