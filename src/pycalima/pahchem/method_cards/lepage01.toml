@@ -34,6 +34,7 @@ e_max = { value = 13.6, unit = "eV", source = "eqs. 11 and 15 (upper limit)", co
 e_min_photodissociation = "not stated: eq. 11 as printed integrates from IP to 13.6 eV (as eq. 15); Sect. 3.1.5 says PAHH loss 'might be very efficient' because of low-energy photons, which only matters if the integral starts below IP"
 e_min_photodetachment = { value = 3.0, unit = "eV", source = "Sect. 3.5.1 (EA ~ 3 eV); LP03 Sect. 3.2.3 ('we include all photons above 3 eV')", confidence = "E" }
 source = "Paper I Sect. 2, Fig. 3"
+old_stars = { value = [[7500.0, 1.0e-14], [4000.0, 1.00e-13], [3000.0, 4.0e-13]], unit = "(T [K], dilution W) of the Mathis old-star blackbodies", source = "MMP83; paper cites Mathis+83", confidence = "C", pinned_in = "lepage01.OLD_STARS" }
 
 [environment]
 nt_range = { value = [0.1, 1000.0], unit = "cm^-3, total H density n_H + 2 n_H2", source = "Sect. 2; LP03 Sect. 2", confidence = "E" }

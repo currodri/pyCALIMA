@@ -21,6 +21,7 @@ pdr_code = "Meudon PDR code 1.4.3, isobaric, P = 7e6 K cm^-3 (NW PDR); isochoric
 g0_habing = { value = 2600.0, unit = "Habing", source = "Sect. 2, at 42 arcsec from the star", confidence = "E" }
 star = "Castelli & Kurucz 2004, Teff = 15000 K, log g = 4.0"
 cavity_conditions = "Table 2"
+old_stars = { value = [[7500.0, 1.0e-14], [4000.0, 1.00e-13], [3000.0, 4.0e-13]], unit = "(T [K], dilution W) of the Mathis old-star blackbodies", source = "MMP83; paper cites Mathis+83", confidence = "C", pinned_in = "montillaud13.OLD_STARS" }
 
 [absorption]
 sigma_uv = "Malloci+2007; C96H24 = C54H18 scaled by NC"

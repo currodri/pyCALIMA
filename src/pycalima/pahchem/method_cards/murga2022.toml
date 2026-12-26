@@ -60,6 +60,7 @@ euv_inferred = "the Figshare HII f(a, Z) is reproduced (median <Z> within 0.06 f
 attenuation = "from MARION: tau(5000 A) of the drifting dust distribution, A_V/N_H = 5.3e-22 cm^2 for the initial dust (Kirsanova & Wiebe 2019, Sect. 2); PAH evolution uses chi(position) only"
 spectral_shape_vs_depth = "not stated"
 chi_iso_slit = { value = 1.0e4, unit = "chi", source = "Sect. 2.1, item 3 (from Goicoechea+2015 FIR map)", confidence = "C" }
+old_stars = { value = [[7500.0, 1.0e-14], [4000.0, 1.00e-13], [3000.0, 4.0e-13]], unit = "(T [K], dilution W) of the Mathis old-star blackbodies", source = "MMP83; pahchem runs the M20 MMP83 x chi shape (shiva.mmp83), Sect. 2.1 cites Mathis+83", confidence = "C", pinned_in = "shiva.OLD_STARS" }
 
 [environment]
 pdr_code = "MARION chemo-dynamical model (Kirsanova+2009), plane-parallel version of Kirsanova & Wiebe 2019 with gas-dust drift (Akimkin+2015, 2017)"

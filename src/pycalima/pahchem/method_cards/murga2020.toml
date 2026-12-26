@@ -47,6 +47,7 @@ chi0_horsehead = { value = 60.0, unit = "MMP83", source = "Sect. 3 and Sect. 1",
 chi_orion_ionisation_front = { value = 2.0e4, unit = "MMP83", source = "Sect. 1 (Goicoechea+15, Salgado+16), at 0.235 pc", confidence = "C" }
 orion_profile_note = "the tabulated Orion chi(A_V) (Figshare Orion_par_goi*.dat, column U) does NOT follow eq. 12 with c = 3 and chi0 = 2e4: a fit gives c = 1.84, chi0 = 9.6e3 (max residual 0.13 dex). The Horsehead column follows eq. 12 exactly (c = 3.00, chi0 = 60.3). Use the tabulated U, not eq. 12, for the Orion Bar."
 dust_attenuation_of_shape = "not stated (the MMP83 shape is scaled, not reddened)"
+old_stars = { value = [[7500.0, 1.0e-14], [4000.0, 1.00e-13], [3000.0, 4.0e-13]], unit = "(T [K], dilution W) of the Mathis old-star blackbodies", source = "MMP83; paper cites Mathis+83", confidence = "C", pinned_in = "shiva.OLD_STARS" }
 
 [photophysics]
 sigma_uv = "C_abs(a, E, Z) of Draine & Li 2007 (neutral vs ionised PAH) (Sect. 2.1, below eq. 6)"
