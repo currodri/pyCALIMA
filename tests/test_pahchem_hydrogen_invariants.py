@@ -832,6 +832,7 @@ def test_sequential_responses_are_batched_and_stored_bitwise(tmp_path, monkeypat
     ``Params.loss_ker``, and a fresh Population reads the same R back from disk without building any."""
     env = CELLS["translucent"]
     mol = _raw(("C24H12 (18)",))
+    monkeypatch.setattr(P, "_RESPONSE_SEQ_MEMO", {})     # built here, not taken from an earlier test's process memo
     a = P.Population(mol, WINDOWS, cache_dir=tmp_path)
     a._loss_kernel(env, seq=True)
     assert a._resp_seq and (tmp_path / "responses_seq").is_dir()

@@ -210,13 +210,15 @@ def test_superh_modes_split_the_ch_stretch():
 
 def test_superh_states_emit_their_own_modes_under_ch_split():
     """I1: with "ch_split" the super-hydrogenated shares leave ``emission_weights``' N_H0 for ``deep_weights`` (the
-    total unchanged), and the cell still closes (G-E1; G-E2 joint, 1e-3: the deposits are the joint chain's, K1)."""
+    total unchanged: under "parent" those at a shifted threshold are in ``_superh_states``, M2), and the cell still
+    closes (G-E1; G-E2 joint, 1e-3: the deposits are the joint chain's, K1)."""
     env = CELLS["NGC7023 PDR"]
     joint = Params(hydrogen_chain="joint")
     a, b = _pop(joint), _pop(Params(hydrogen_chain="joint", superh_emission="ch_split"))
     Wa, Wb, Db = a.emission_weights(env), b.emission_weights(env), b.deep_weights(env)
     for s in range(len(a.library)):
-        assert Wa[s].sum() == pytest.approx(Wb[s].sum() + Db[s].sum(), rel=1e-12)
+        sh = sum(w for s_, _, _, w in a._superh_states(env) if s_ == s)
+        assert Wa[s].sum() + sh == pytest.approx(Wb[s].sum() + Db[s].sum(), rel=1e-12)
     B = b.energy_budget(env)
     assert np.all(np.abs(B["closure"]) <= 1e-3 * B["absorbed"])
     with pytest.raises(ValueError):

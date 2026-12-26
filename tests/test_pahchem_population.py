@@ -2260,7 +2260,8 @@ def test_joint_chain_is_the_charge_averaged_one_where_charge_is_fast():
 
 def test_joint_chain_is_a_normalised_steady_state_with_consistent_marginals():
     """The shares of every molecule sum to 1 and are >= 0; charge_matrix and the hydrogenation marginal are its sums;
-    the emission weights hold every share that emits, the super-hydrogenated states in k = 0."""
+    the emission weights hold every share that emits, the super-hydrogenated states in k = 0, or, at a shifted
+    threshold, in their own shares (``_superh_states``; clean-up topic 8, M2)."""
     lib = _v400_parents()
     pop = _joint(lib)
     env = Environment("shielded", 1e-2, 1e2, 1.4e-2, 100.0, None)
@@ -2271,7 +2272,8 @@ def test_joint_chain_is_a_normalised_steady_state_with_consistent_marginals():
         lo = zs[0] - pop.zmin
         assert np.allclose(f[s, lo:lo + len(zs)], F.sum(axis=1), atol=1e-14)
         emit = F[:, mol.nh - min(population.N_EMITTING, mol.nh) + 1:].sum()
-        assert W[s].sum() == pytest.approx(emit, abs=1e-12)
+        sh = sum(w for s_, _, _, w in pop._superh_states(env) if s_ == s)
+        assert W[s].sum() + sh == pytest.approx(emit, abs=1e-12)
     sm = pop.hydrogenation_summary(env)
     assert np.allclose(sm["intact"] + sm["superh"] + sm["dehydrogenated"], 1.0, atol=1e-12)
 
