@@ -136,3 +136,31 @@ def test_larger_pahs_stay_normal_as_in_figshare(data, model_b, region):
     for size in range(2, 9):                              # 6 - 19.9 A
         ours, theirs = _regional(data, model_b, size, region)
         assert abs(((ours - theirs) * N.X_BINS).sum()) < 0.1, (region, size)
+
+
+@pytest.mark.parametrize("name", N.CACHE_KEY_MODULES)
+def test_photo_loss_cache_key_follows_every_input_module(name, monkeypatch):
+    """An edit to any module the photo-loss table integrates (field, rates, DOS,
+    kernels) changes the cache key, so a stale table is never served (topic 10 A1)."""
+    import importlib
+    from pathlib import Path
+
+    target = Path(importlib.import_module(f"pycalima.pahchem.{name}").__file__)
+    key0 = N._cache_key()
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: read(self) + (b"#" if self == target else b""))
+    assert N._cache_key() != key0
+
+
+def test_photo_loss_table_is_written_atomically_and_reread(isolated_env, monkeypatch):
+    """The table lands under the dataset cache with no temporary left behind, and a
+    second call reads it back instead of recomputing."""
+    calls = []
+    monkeypatch.setattr(N, "photo_loss_on_grid", lambda *a, **k: calls.append(a) or np.ones(N.CHI_GRID.size))
+    a_cm = np.array([5e-8])
+    R1 = N.photo_loss_table(a_cm)
+    n = len(calls)
+    path = N._cache_path("dl01")
+    assert path.exists() and not list(path.parent.glob("*.tmp.npz"))
+    R2 = N.photo_loss_table(a_cm)
+    assert len(calls) == n and np.array_equal(R1, R2)
