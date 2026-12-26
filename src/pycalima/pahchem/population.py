@@ -6043,8 +6043,8 @@ class Population:
         modes through the band convention), summed over the joint distribution (clean-up topic 8, K1)."""
         shape = self._shape(env)
 
-        def measure(mol, z, f_, e_):
-            return e_ @ self._window_matrix(mol, z, shape, f_)
+        def measure(mol, z, f_, e_, d):
+            return e_ @ self._window_matrix(mol, z, shape, f_, d)
         return np.array(self._joint_deposit_tensor(env, measure, len(self.bands), contract=True)).reshape(
             len(self.library), len(self.bands))
 
@@ -6057,10 +6057,10 @@ class Population:
         nu = np.asarray(nu_cm, dtype=float)
         shape = self._shape(env)
 
-        def measure(mol, z, f_, e_):
+        def measure(mol, z, f_, e_, d):
             if band_shape is not None:
                 return spectral_fit.shaped_spectrum(f_, e_, nu, band_shape)
-            return self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm)
+            return self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm, d)
         return np.array(self._joint_deposit_tensor(env, measure, nu.size, contract=True)).reshape(len(self.library), nu.size)
 
     @_in_cell
@@ -8775,8 +8775,9 @@ class Population:
         return [D[..., 0] for D in self._joint_deposit_tensor(env)]
 
     def _joint_deposit_tensor(self, env, measure=None, size=1, contract=False, book=False):
-        """``joint_deposit_powers`` with a trailing axis: ``measure``(mol, z, freqs, IR per mode) -> array[size] of each
-        response member's modes (default: their total IR, size 1); with ``contract`` sum(D[j] * F) over the emitting
+        """``joint_deposit_powers`` with a trailing axis: ``measure``(mol, z, freqs, IR per mode, shift) -> array[size] of
+        each response member's modes, ``shift`` the member's threshold shift (``_member_shifts``: its "tdep" temperature
+        shares, as the bases'; review 3, C7) (default: their total IR, size 1); with ``contract`` sum(D[j] * F) over the emitting
         charges j and the source states of ``_joint_distributions``' F, an array[size] per molecule (clean-up topic 8,
         K1: the joint deposits' bands and spectra). With ``book`` the energy books instead, the axis JOINT_BOOK
         (``_deposit_book``'s terms and "heat", the "heat" deposits' energy, ``energy_budget``'s heat_in; topic 8 review
@@ -8787,7 +8788,7 @@ class Population:
         if book:
             size = len(JOINT_BOOK)
         if measure is None:
-            def measure(mol, z, f_, e_):
+            def measure(mol, z, f_, e_, d):
                 return np.array([float(np.sum(e_))])
         shape = self._shape(env)
         live, K = self._live(shape), int(self.p.superh_levels)
@@ -8831,7 +8832,8 @@ class Population:
                     none = np.array([e_in, 0.0, 0.0, 0.0, 0.0, 0.0, e_in, heat])
                     return np.where(ok[:, None], rows[np.clip(kmap, 0, max(rows.shape[0] - 1, 0))] if rows.shape[0]
                                     else none, none)
-                e = np.array([sum((measure(mol, z, f_, e_) for f_, e_ in _response_modes(ladder, resp, idx, k)),
+                ds = self._member_shifts(mol, z)
+                e = np.array([sum((measure(mol, z, f_, e_, ds[k]) for f_, e_ in _response_modes(ladder, resp, idx, k)),
                                   np.zeros(size)) for k in range(len(resp[idx][:N_EMITTING]))]).reshape(-1, size)
                 ok = ((kmap >= 0) & (kmap < e.shape[0]))[:, None]
                 return np.where(ok, e[np.clip(kmap, 0, max(e.shape[0] - 1, 0))] if e.shape[0] else 0.0, 0.0)
