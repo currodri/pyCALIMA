@@ -12,9 +12,10 @@ and what it emits, loses, or returns to the gas. Its outputs are:
 - the rates of H, H₂ and carbon loss;
 - the per-bin tables that the solver and RAMSES read.
 
-The inputs are the physical conditions (radiation field, $n_{\rm H}$, $n_e$,
-gas temperature $T$, ion abundances, and cosmic-ray ionisation rate $\zeta_{\rm CR}$);
-CALIMA takes these from the environment rather than predicting them.
+The inputs are the physical conditions (radiation field, total hydrogen density
+$n_{\rm H}$, atomic hydrogen density $n({\rm H})$ (`Environment.n_h`), electron density
+$n_e$, gas temperature $T$, ion abundances, and cosmic-ray ionisation rate
+$\zeta_{\rm CR}$); CALIMA takes these from the environment rather than predicting them.
 
 :::{note}
 Across the PAH physics pages, **clickable paper citations** render in blue
@@ -29,7 +30,7 @@ questions and missing data.
 %%{init: {"themeVariables": {"fontSize": "16px"}, "flowchart": {"nodeSpacing": 35, "rankSpacing": 45}}}%%
 flowchart LR
     field["Radiation field,<br/>cosmic rays, hot gas"]
-    gas["Gas: n_e, n_H, T, ions"]
+    gas["Gas: n_e, n(H), n_H, T, ions"]
     abs["Absorption<br/>and ionisation"]
     casc["Vibrational cascade<br/>(IR, recurrent fluorescence)"]
     charge["Charge balance"]
@@ -41,6 +42,7 @@ flowchart LR
     abs --> charge
     casc --> hyd
     casc --> dest
+    hyd --> dest
     gas --> hyd
     charge --> out
     hyd --> out
@@ -50,9 +52,11 @@ flowchart LR
 
 ## The default model
 
-Every choice is a field of `pycalima.pahchem.baseline.Params` (summarised in
-{numref}`tbl-pah-default-params`). Key departures from earlier literature are
-discussed in the individual topic pages.
+Most choices are fields of `pycalima.pahchem.baseline.Params` (summarised in
+{numref}`tbl-pah-default-params`; the CR-UV spectrum is configured on
+`Environment.field_cr_uv` and IR band conventions on the emission model). Key departures
+from earlier literature are discussed in the individual topic pages (note that
+{doc}`emission`, {doc}`numerics`, and {doc}`validation` are pending pages).
 
 :::{table} Default parameters of CALIMA's PAH photophysics model (`Params`).
 :name: tbl-pah-default-params
@@ -60,7 +64,7 @@ discussed in the individual topic pages.
 | Process | Default | Page |
 |---|---|---|
 | UV absorption | `uv_cross_section = "octopus_library"` (Octopus TD-DFT library, neutrals shifted up 0.4 eV) | {doc}`absorption`, {doc}`octopus-library` |
-| Vibrational modes, cooling | `modes = "parent"`, `recurrent_fluorescence = True`, `rf_levels = "malloci07"` (RF in the baseline parents only; off in the population) | {doc}`molecules-cascade` |
+| Vibrational modes, cooling | `modes = "parent"` (`BaselineModel` only; `Population` uses stripped modes for $N_{\rm H,0} \ldots N_{\rm H,0}-3$), `recurrent_fluorescence = True`, `rf_levels = "malloci07"` (RF in the baseline parents only; off in `Population`) | {doc}`molecules-cascade` |
 | Photoionisation yield | `yield_model = "jochims"`, `yield_cation = "wenzel"`, `yield_euv = "unity20"` (Coulomb window and double ionisation off: `coulomb_escape = "none"`, `double_ionisation = "none"`) | {doc}`photoionisation` |
 | Charge ladder | `charge_ladder = "cold_limit"`, `threshold_shifts = "dft_ladder"`, `threshold_calibration = "measured"` (per-step shifts, the ladder continued on the DFT step) | {doc}`photoionisation` |
 | Inner-shell ionisation | `kshell = "auger"` | {doc}`photoionisation` |
@@ -72,7 +76,7 @@ discussed in the individual topic pages.
 | H and H₂ loss | `rate_form = "rrkm"` with {cite:t}`pahidx-West2018` $(E_0\ [{\rm eV}], \Delta S\ [{\rm J\,K^{-1}\,mol^{-1}}])$: `h_even = (4.41, 12.0)` (first H, degeneracy $= N_{\rm H}$), `h_odd = (3.16, 10.0)` (radical H, degeneracy $= 1$), `h2 = (4.58, 40.0)`; own stripped modes for $N_{\rm H,0} \ldots N_{\rm H,0}-3$ (`modes = "parent"` is `BaselineModel`'s); `loss_products = "cold"` (`"sequential"` with `loss_ker = "klots"` is opt-in) | {doc}`hydrogenation` |
 | Hydrogenation chain | `hydrogen_chain = "charge_averaged"` ($N_{\rm H} = 0 \ldots N_{\rm H,0}$, rates averaged over the charge; dehydrogenated molecules have their own charge distribution with `associative_detachment = "dehydrogenated"`); H addition `addition_cation = 1.4e-10` cm³ s⁻¹ and on neutrals $0.07\times$ geometric (`addition_neutral_scale = 1.0`); opt-in `hydrogen_chain = "joint"` solves $(Z, N_{\rm H})$ to $N_{\rm H,0}$ + `superh_levels = 4`: `superh_chemistry = "andrews16"`, `anion_h_addition = "none"`, `superh_cation_kept = "boschman12"`, `h_superh_e0 = (1.40, 1.55)`, `h_superh_ds = 55.6`, `eley_rideal_a2 = 0.06` Å² per molecule (`eley_rideal_norm = "molecule"`), `threshold_shifts = "dft_ladder"` | {doc}`hydrogenation` |
 | Carbon loss, top charge | `c2h2_loss = (4.50, 53.6)` for end rings and `c2h2_peri = (7.86, 7.05, 53.6)` (pericondensed cations: on), `carbon_loss = "leger89"`, folding of bare skeleton from $N_{\rm C} = 66$, `bare_rf = False`, `fission = True`, `disruption = disruption.PAH` | {doc}`destruction` |
-| Cosmic rays, hot gas | `cosmic_rays = True` (active when $\zeta_{\rm CR} > 0$, adding CR-induced UV `source = "heays17"`); L and H blend of {cite:t}`pahidx-Padovani2018`, nuclei at $0.51\times$ proton ionisation; {cite:t}`pahidx-DraineSutin1987` focusing; `knockout_t0 = "stockett15"` (23.3 eV); `electron_ionisation = "model"`; `passage_multifragmentation = "grid_top"` (opt-ins `"fragmentation_chain"`, `"chabot20"`, `"hybrid"`); `passage_charge_separation = False`; `hot_gas = False` | {doc}`energetic-particles` |
+| Cosmic rays, hot gas | `cosmic_rays = True` (active when $\zeta_{\rm CR} > 0$, adding CR-induced UV via `Environment.field_cr_uv = None` which defaults at runtime to `"heays17"`); L and H blend of {cite:t}`pahidx-Padovani2018`, nuclei at $0.51\times$ proton ionisation; {cite:t}`pahidx-DraineSutin1987` focusing; `knockout_t0 = "stockett15"` (23.3 eV); `electron_ionisation = "model"`; `passage_multifragmentation = "grid_top"` (opt-ins `"fragmentation_chain"`, `"chabot20"`, `"hybrid"`); `passage_charge_separation = False`; `hot_gas = False` | {doc}`energetic-particles` |
 | IR band shapes | `legacy` band convention | {doc}`emission` |
 
 :::
