@@ -615,7 +615,8 @@ def test_shifted_bases_book_the_old_threshold_mismatch():
                 continue
             got = (pop.shifted_basis(mol, z, shape, d).absorbed - h0) / dos.CM_PER_EV - (jpe[1][i, m] - A0[i])
             want = jion[i, 0] - jion[i, 1 + m]
-            assert abs(got - want) <= 2e-3 * abs(jion[i, 0]), (z, m, got, want)
+            # review 3, C5: per member (they agree to round-off), so a sign error in the anion's small shifts fails
+            assert abs(got - want) <= 1e-6 * abs(want) + 1e-12 * abs(jion[i, 0]), (z, m, got, want)
             seen += 1
         if z < max(mol.charges):
             e0 = pop._flow_energies(mol, z, "rec")[0]
