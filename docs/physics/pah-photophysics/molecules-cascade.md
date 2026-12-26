@@ -553,12 +553,12 @@ no levels.
   molecules have no Malloci levels, so RF is inactive in the default `Population`**.
   Selecting `rf_levels = "uvlib"` supplies cation/dication levels from CALIMA's Octopus
   TD-DFT library (`uvlib.rf_levels`), but failed CALIMA's gate for the default:
-  1. For $\mathrm{C_{24}H_{12}^+}$, the Octopus TD-LDA spectrum was computed at the
-     symmetric neutral $D_{6h}$ geometry without Jahn–Teller distortion (`U12`; see
-     {doc}`absorption`), leaving its $0.6\,\mathrm{eV}$ band $\sim 27\times$ weaker than
-     Malloci's; total RF rates vary by $0.008\text{–}0.76\times$ (or $2.5\text{–}5\times$
-     relative to Malloci depending on isomer mix, and up to $32\times$ when restricted to
-     levels $\ge 1\,\mathrm{eV}$).
+  1. For $\mathrm{C_{24}H_{12}^+}$, even though the Octopus TD-LDA run used the
+     $D_{2h}$ Jahn–Teller-distorted {cite:t}`mc-Malloci2007` geometry (UID 19; see
+     {doc}`absorption` and {doc}`octopus-library`), its $0.6\,\mathrm{eV}$ band is
+     $\sim 27\times$ weaker than Malloci's; total RF rates vary by $0.008\text{–}0.76\times$
+     (or $2.5\text{–}5\times$ relative to Malloci depending on isomer mix, and up to
+     $32\times$ when restricted to levels $\ge 1\,\mathrm{eV}$).
   2. Size-to-size isomer variations in the TD-DFT library shift weak sub-1 eV bands
      erratically, producing abrupt jumps of up to $7\times$ in $k_{\rm RF}$ between
      adjacent carbon numbers (and $17\text{–}210\times$ departures from Malloci on mixed
@@ -589,7 +589,9 @@ across all cation sizes ({cite:t}`mc-Leger1988`; {cite:t}`mc-Montillaud2013`), C
 keeps `rf_levels="malloci07"` as the default—which restricts RF to named `BaselineModel`
 benchmarks and leaves RF **inactive across the 1,417-molecule `Population`** because
 library molecules lack `Malloci+07` coverage and the Octopus `rf_levels="uvlib"` option
-currently suffers from factor-of-7 size-to-size jumps and unrelaxed coronene⁺. Setting
+currently suffers from factor-of-7 size-to-size jumps (and up to $\sim 5\times 10^4$
+between $\mathrm{C_{210}^+}$ and $\mathrm{C_{216}^+}$) and a $27\times$ weaker
+coronene$^+$ $0.6\,\mathrm{eV}$ band. Setting
 `rf_levels="uvlib"` opts the population into the Octopus levels (whereas
 `recurrent_fluorescence=False` toggles `BaselineModel` RF off for comparison).
 :::
@@ -597,11 +599,12 @@ currently suffers from factor-of-7 size-to-size jumps and unrelaxed coronene⁺.
 :::{admonition} Open question (U1, U2): Enabling physically calibrated RF in the population
 :class: calima-open
 
-Bringing recurrent fluorescence reliably into the full population requires: (1) TD-DFT
-calculations of $\mathrm{C_{24}H_{12}^+}$ at its Jahn–Teller-distorted geometry
-(`U12`), (2) laboratory measurements of low-lying cation bands and oscillator strengths
-below $1.1\,\mathrm{eV}$ for $N_{\rm C} = 24\text{–}54$ PAHs, and (3) a smooth
-size-and-charge prescription incorporating Herzberg–Teller vibronic activity (`U1`).
+Bringing recurrent fluorescence reliably into the full population requires: (1) a
+controlled UID 18 / UID 19 TD-DFT comparison for $\mathrm{C_{24}H_{12}^+}$ to isolate the
+$27\times$ $0.6\,\mathrm{eV}$ band discrepancy (`U12`), (2) laboratory measurements of
+low-lying cation bands and oscillator strengths below $1.1\,\mathrm{eV}$ for
+$N_{\rm C} = 24\text{–}54$ PAHs, and (3) a smooth size-and-charge prescription
+incorporating Herzberg–Teller vibronic activity (`U1`).
 :::
 
 ## Anharmonicity and the C–H stretch intensity scale
