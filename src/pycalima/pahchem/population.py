@@ -3860,6 +3860,8 @@ def _composite_basis(b, shifted):
     sinks = {}
     for name in ("sink_bound", "sink_dropped", "sink_total"):
         t = getattr(b, name)
+        if t is None and any(x is not None and getattr(x, name) is not None for x in shifted[1:4]):
+            t = np.zeros(4)      # review 3, S1: the intact state emits nothing (``_cascade_start``), a shifted member does
         if t is not None:
             t = np.array(t, dtype=float)
             for k in range(1, 4):
@@ -3868,6 +3870,8 @@ def _composite_basis(b, shifted):
                     t[k] = getattr(x, name)[k] if getattr(x, name) is not None else 0.0
         sinks[name] = t
     prods = list(b.product_emitted)
+    if any(x is not None and x.product_emitted for x in shifted[1:4]):
+        prods += [()] * (4 - len(prods))                                         # review 3, S1, as the sinks
     for k in range(1, min(4, len(prods))):
         if shifted[k] is not None:
             prods[k] = shifted[k].product_emitted[k] if k < len(shifted[k].product_emitted) else ()
