@@ -552,6 +552,20 @@ def test_joint_budget_closes_with_no_threshold_mismatch(cell):
     assert np.all(np.abs(B["closure"]) <= 1e-8 * B["absorbed"])
 
 
+def test_joint_budget_closes_where_only_the_shifted_states_ionise():
+    """Review 3, C1: a charge whose intact threshold lies above the field's cut while its super-hydrogenated states, at
+    lower thresholds, still ionise (``_live``'s C34H16 at +2 under a 30 kK star): the shifted bases bake the captures
+    into them, and the deposit tensor subtracts them at each N_H's own k_up, not gated on the intact one (0 there).
+    Before the fix the capture was counted twice, a closure of -1.9e-8 of the absorbed power."""
+    pop = P.Population(_raw(("C34H16 (7203)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    env = Environment("k30 G0 1e3 dense", 1e3, 1e5, 1.0, 100.0, 30000)
+    mol, shape = pop.library[0], pop._shape(env)
+    assert any(pop._input_and_k_up(mol, z, shape, 0.0)[1] == 0.0 and z + 1 in pop._live_charges(mol, shape)
+               for z in pop._live_charges(mol, shape))
+    B = pop.energy_budget(env)
+    assert np.all(np.abs(B["closure"]) <= 1e-10 * B["absorbed"])
+
+
 def test_shifted_bases_book_the_old_threshold_mismatch():
     """Cross-check of M2 against the formula it replaces (review M2's term (a), ``_joint_ion_energy``): at each shifted
     member and super-hydrogenated state, the photon heating its own basis books less the intact basis's, less the

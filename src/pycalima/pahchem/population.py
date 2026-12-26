@@ -8842,9 +8842,10 @@ class Population:
                 if len(groups) > 1 or (groups and groups[0][0] != "rec"):
                     # M2: each N_H's capture at its own IP + d, and the bases bake it at their own k_up (that threshold's)
                     e = sum(mask[:, None] * emitted(z, w, idx) for w, mask in groups)
-                    ku = np.array([self._input_and_k_up(mol, z, shape, self._threshold_shift(mol, m, z))[1]
-                                   for m in range(nn)])
-                    baked = ku / self._input_and_k_up(mol, z, shape, 0.0)[1] if ib is not None and ba * bb else None
+                    # (G0 x each N_H's own k_up, with no gate on the intact one: a charge whose intact threshold lies
+                    # above the field's cut still bakes the captures of its shifted states; review 3, C1)
+                    baked = None if ib is None else np.array(
+                        [self._input_and_k_up(mol, z, shape, self._threshold_shift(mol, m, z))[1] for m in range(nn)])
                 else:
                     e, baked = emitted(z, which, idx), None
                 if a * b != 0.0:
@@ -8852,8 +8853,10 @@ class Population:
                     if dz == -1 and r_cap is not None and self.zs[i] == 0:
                         c = c * r_cap
                     D[j, i - lo] += c[:, None] * e
-                if ib is not None and ba * bb != 0.0:                  # what the bases already emit
-                    D[j, ib - lo] -= ba * bb * (e if baked is None else baked[:, None] * e)
+                if baked is not None:                                   # what the shifted bases already emit
+                    D[j, ib - lo] -= ba * baked[:, None] * e
+                elif ib is not None and ba * bb != 0.0:                  # what the bases already emit
+                    D[j, ib - lo] -= ba * bb * e
             if self.p.ionisation_heating:
                 for a in range(nz - 1):
                     i = lo + a
