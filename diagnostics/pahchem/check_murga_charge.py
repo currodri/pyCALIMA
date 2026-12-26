@@ -6,8 +6,7 @@ Prints:
    ``f_wd01``, by region, for the MURGA2022 configuration and one-at-a-time
    variants of each choice the papers do not state;
 2. Murga+2020 Fig. 3 (integer <Z> of C24H12, C66H20, C128H28 against A_V,
-   Orion Bar isochoric and Horsehead), as rounded mean and as mode;
-3. a cross-check against pahchem's own BT94 charge ladder at a few M22 points.
+   Orion Bar isochoric and Horsehead), as rounded mean and as mode.
 
 Measured (2026-10-05), M22, excluding the HII points (EUV not modelled):
 
@@ -37,10 +36,9 @@ M20 Fig. 3 (66 points), hits of rounded mean / mode:
   exclude, so M20 and M22 ran different charge conventions.
 - Rounded mean and mode do equally well (within one point).
 
-Cross-check, pahchem BT94 ladder (Li & Draine sigma, Jochims yield, s_e = 1)
-against MURGA2022 <Z>: in PDR 1 +0.0 to +0.3 high; in the DF and MC the
-ladder makes C24 and C60 anions (<Z> ~ -0.9), which WD01 eq. 24 forbids
-below 6 A.
+The cross-check against a BT94 charge ladder (murga_charge.f_bt94_ladder, a duplicate of pahchem's own chain that no
+test read) was retired at clean-up topic 10 (D3). It gave MURGA2022 <Z> +0.0 to +0.3 high in PDR 1, and C24/C60
+anions (<Z> ~ -0.9) in the DF and MC, which WD01 eq. 24 forbids below 6 A.
 
 Needs the murga2022-figshare and murga2020-figshare datasets. Takes ~2 min.
 """
@@ -123,15 +121,6 @@ def main():
         print(f"\n== M20 Fig. 3, {label}: rounded {hr}/66, mode {hm}/66")
         for (site, mol), (t, r, m) in res.items():
             print(f"  {site:16s} {mol:8s} theirs {t.tolist()} round {r.tolist()} mode {m.tolist()}")
-    p = pd.read_csv(get_external_data_path("pahchem/murga2022_fig6_profile.csv"), comment="#")
-    print("\n== cross-check: <Z> of WD01 (MURGA2022) vs pahchem BT94 ladder, N_C = 24, 60, 128")
-    for loc in (20, 64, 72, 100):
-        cells = []
-        for nc in (24, 60, 128):
-            Zw, fw = C.f_murga2022(C.radius_cm(nc), p.chi[loc], p.t_gas[loc], p.n_e[loc])
-            Zb, fb = C.f_bt94_ladder(nc, p.chi[loc], p.t_gas[loc], p.n_e[loc])
-            cells.append(f"C{nc}: {Zw @ fw:+.2f} / {Zb @ fb:+.2f}")
-        print(f"  loc {loc:3d} ({C.region_of(p.distance_arcsec[loc])}): " + "   ".join(cells))
 
 
 if __name__ == "__main__":

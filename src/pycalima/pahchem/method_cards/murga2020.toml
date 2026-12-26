@@ -113,7 +113,7 @@ addition_ion_dehydro_constant = { value = 5.0e-11, unit = "cm^3 s^-1", source = 
 ion_means = "Z != 0 (anions take the cation rates)"
 h2_addition_ion = { value = 5.0e-13, unit = "cm^3 s^-1", source = "Sect. 2.2, eq. 11", confidence = "E" }
 h2_addition_neutral = "not modelled"
-eley_rideal_abstraction = { value = 8.7e-13, unit = "cm^3 s^-1 x sqrt(T_gas/100) x n_H", source = "eq. 10, Andrews+16", confidence = "A" }
+eley_rideal_abstraction = { value = 8.7e-13, unit = "cm^3 s^-1 x sqrt(T_gas/100) x n_H", source = "eq. 10, Andrews+16", confidence = "B", grade_note = "A -> B (topic 10 audit, 2026-12-27): Andrews' eq. 10 rests on one measured cross section (Mennella+12, coronene films, 300 K) applied to every PAH and temperature" }
 eley_rideal_scope = "super-hydrogenated states only; whether it removes 1 or 2 H atoms from the PAH not stated"
 h2_formation_output = "not reported"
 total = "H^{i,Z} = n_H k(Z=0) for neutrals; n_H k(Z!=0) + n_H2 k_H2 for ions (eq. 11)"

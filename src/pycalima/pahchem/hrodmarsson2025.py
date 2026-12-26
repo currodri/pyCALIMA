@@ -1,9 +1,11 @@
-"""Photoionisation of nine small neutral PAHs (C13-C20), 7-22 eV: Hrodmarsson et al. 2025, A&A 698, A202.
+"""Photoionisation of nine small neutral PAHs (C13-C20), 7-22 eV: Hrodmarsson et al. 2025, A&A 698, A202
+(doi:10.1051/0004-6361/202554245).
 
 SOLEIL DESIRS with the DELICIOUS III i2PEPICO spectrometer. The data (Zenodo 10.5281/zenodo.15271348, deposited by
 Verstraete et al., CC BY 4.0; ``calima-fetch-data fetch hrodmarsson2025-pes``, fetched, not bundled for its size) hold
 per molecule the photoelectron matrices (counts per photon-energy bin and electron kinetic-energy bin) and the
-total ion yields, both corrected for the photon flux.
+total ion yields, both corrected for the photon flux (unverified: the Zenodo record does not say so and the paper
+text has not been read yet, clean-up topic 10).
 
 - ``molecule``: the matrix and the total ion yield of one molecule, on bin centres.
 - ``mean_share``: <KE>/(hv - IE) per photon-energy bin (``photo.PARTITION_NODES`` come from these above 13.6 eV).
@@ -12,7 +14,8 @@ total ion yields, both corrected for the photon flux.
 - ``ionisation_cross_section``: the total ion yield scaled to ``peak`` Mb per C on the 17 eV maximum, as the paper
   does (their Fig. 4, 22 Mb/C after Malloci's TD-DFT). The scale is an assumption, the shape is measured.
 
-``IE`` holds the paper's Table 2 adiabatic ionisation energies. Phenanthrene's sample ran out at high photon
+``IE`` holds the paper's Table 2 adiabatic ionisation energies (unverified until the paper is read: perylene,
+corannulene, fluoranthene and fluorene differ from West+18's by 0.04, 0.07, 0.055 and 0.015 eV). Phenanthrene's sample ran out at high photon
 energy (their Sect. 3.2), so its yield has no usable 17 eV scale (``DEPLETED``).
 """
 from __future__ import annotations

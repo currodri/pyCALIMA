@@ -26,7 +26,7 @@ source = "Sect. 2, Sect. 2.3.1, Fig. 4"
 pdr_code = "Meudon PDR code 1.4.4, isobaric, P = 7e6 K cm^-3"   # Table 1
 g0_habing = { value = 2600.0, unit = "Habing", source = "Table 1", confidence = "E", used = false }
 star = "binary, two Kurucz 15000 K atmospheres"                  # Sect. 2.2
-e_max = { value = 13.6, unit = "eV", source = "Sect. 2", confidence = "E" }
+e_max = { value = 13.6, unit = "eV", source = "Sect. 2.3.1 (also Fig. 4 caption)", confidence = "E" }
 targets_profile = "Fig. 3 (n, T, G0/n(H), gamma vs A_V)"
 
 [absorption]
@@ -55,8 +55,8 @@ source = "Sect. 2.4.3, Table 2"
 h_loss_even = { E_act = 4.6, dS_J_K_mol = 44.8, source = "Table 2, Ling+1995 pyrene+", confidence = "D" }
 h_loss_odd = { E_act = 4.1, dS_J_K_mol = 55.6, source = "Table 2, Ling+1995 pyrene+", confidence = "D" }
 h2_loss_even = { E_act = 3.52, dS_J_K_mol = -53.1, source = "Table 2, Ling+1995 pyrene+", confidence = "D" }
-h_loss_superh_Zle0 = { E_act = 1.4, dS_J_K_mol = 55.6, source = "Table 2, Bauschlicher & Ricca 2014", confidence = "C" }
-h_loss_superh_Zgt0 = { E_act = 1.55, dS_J_K_mol = 55.6, source = "Table 2, Bauschlicher & Ricca 2014", confidence = "C" }
+h_loss_superh_Zle0 = { E_act = 1.4, dS_J_K_mol = 55.6, source = "Table 2, Bauschlicher & Ricca 2014 (E_act); dS is the Ling+95 odd-H value, assumed (Sect. 2.4.3)", confidence = "C" }
+h_loss_superh_Zgt0 = { E_act = 1.55, dS_J_K_mol = 55.6, source = "Table 2, Bauschlicher & Ricca 2014 (E_act); dS is the Ling+95 odd-H value, assumed (Sect. 2.4.3)", confidence = "C" }
 loss_order = "duo H first, then solo H one by one; H2 only from a duo ring, even NH, while duo H remain"
 superh_h2_loss = "not photolytic; Eley-Rideal abstraction instead"
 c_loss = "not modelled"
@@ -85,10 +85,10 @@ anion_h_addition = "associative detachment: PAH(-1, NH) + H -> PAH(0, NH+1) + e,
 dissociative_recombination = "explored, found unimportant except superhydrogenated coronene cations"
 
 [hydrogen]
-cation_addition = { value = 1.4e-10, unit = "cm^3 s^-1", source = "Sect. 2.4.4, Le Page+1997, Betts+2006", confidence = "A" }
+cation_addition = { value = 1.4e-10, unit = "cm^3 s^-1", source = "Sect. 2.4.4, Le Page+1997, Betts+2006", confidence = "A", grade_note = "A for coronene+ only (1.4 +- 0.7e-10); D for its extension to every size and N_H irrespective of barriers (topic 10 audit, 2026-12-27)" }
 neutral_addition = "geometric cross section with Rauls & Hornekaer 2008 barriers: 0.06, 0, 0.03-0.04 eV for extra H 1-3, none up to 8"
 neutral_dehydrogenated_addition = { efficiency = 0.07, source = "Sect. 2.4.4, Demarais+2014", confidence = "D" }
-eley_rideal_abstraction = { value = 8.7e-13, unit = "cm^3 s^-1 * sqrt(T/100)", source = "eq. 10, sigma = 0.06 A^2 (Mennella+2012)", confidence = "A" }
+eley_rideal_abstraction = { value = 8.7e-13, unit = "cm^3 s^-1 * sqrt(T/100)", source = "eq. 10, sigma = 0.06 A^2 (Mennella+2012)", confidence = "B", grade_note = "A -> B (topic 10 audit, 2026-12-27): one measured cross section (coronene films, 300 K) applied to every PAH and temperature" }
 h2_addition = "not modelled"
 solver = "steady state, Newton-Raphson, per slab (App. C)"
 

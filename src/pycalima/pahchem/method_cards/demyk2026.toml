@@ -1,4 +1,6 @@
-# Method card: Demyk, Joblin, Bérenguer et al. 2026, "Anharmonicity of aliphatic pyrenes" ("D26"; arXiv:2607.16018v2).
+# Method card: Demyk, Joblin, de Bentzmann, Toublanc & Mulas 2026, A&A 715, A412, "Infrared spectroscopy of gas-phase
+# hydrogenated and methylated pyrenes: From laboratory spectra to the simulated 3.4 um emission band" ("D26";
+# doi:10.1051/0004-6361/202662036; arXiv:2607.16018). Bibliographic data corrected at clean-up topic 10 C2 (2026-12-27).
 #
 # Conventions as in andrews16.toml: each value has a `source` and a
 # `confidence` (A experiment, B benchmarked theory, C theory, D extrapolation,
@@ -13,13 +15,13 @@
 [card]
 name = "Demyk2026"
 bib_key = "Demyk2026"
-citation = "Demyk, K., Joblin, C., et al. 2026, arXiv:2607.16018 (v2)"
-read_from = "arXiv v2 HTML (Sect. 2.4, Table 4, Table 5, Appendices A, B, F, G); CosmicPAH-IRDB datasets 4, 9, 12, 17, 22 (2026-10-20)"
-status = "reproduced (3 um profiles, photon temperatures); 6.9/3.3 um not"
+citation = "Demyk, K., Joblin, C., de Bentzmann, L., Toublanc, D. & Mulas, G. 2026, A&A 715, A412 (doi:10.1051/0004-6361/202662036; arXiv:2607.16018)"
+read_from = "arXiv v2 HTML (Sect. 2.4, Table 4, Table 5, Appendices A, B, F, G); CosmicPAH-IRDB datasets 4, 9, 12, 17, 22 (2026-10-20); title, authors, temperature range and rotation checked against the A&A proof (arXiv v3) at clean-up topic 10"
+status = "reproduced (3 um profiles, photon temperatures); 6.9/3.3 um within 20 %, 15-20 % low (UNRESOLVED U62)"
 
 [species]
 molecules = { value = "pyrene, 2H- (4,5-dihydro-), 4H- (4,5,9,10-tetrahydro-), 6H- (1,2,3,6,7,8-hexahydro-) and 1-methylpyrene; emission modelled for 6H- and Me-pyrene", source = "Sects. 2, 4.3", confidence = "A" }
-phase = { value = "gas, 423-673 K, ESPOIRS high-temperature cell, 2 cm^-1 resolution", source = "Sect. 2.1; IRDB infos.csv", confidence = "A" }
+phase = { value = "gas, 373-673 K depending on the species (the rotation-corrected sets 423-673 K), ESPOIRS high-temperature cell, 2 cm^-1 resolution", source = "abstract and Sect. 2.1 (A&A version); IRDB infos.csv", confidence = "A" }
 
 [dissociation]
 modelled = "no: single-photon IR emission only (no dissociation channels in the cascade)"
@@ -27,7 +29,7 @@ modelled = "no: single-photon IR emission only (no dissociation channels in the 
 [laws]
 form = { value = "position chi0' + chi1' T, FWHM chi0'' + chi1'' T, first-order polynomials over a low and a high temperature range per band (main component)", source = "Sect. 3, Appendix F Fig. 20", confidence = "A" }
 values = { value = "CosmicPAH-IRDB per-dataset JSON, IDs 22 (pyrene, multi-component + rotation), 9, 12, 4 (6H, 1.1.2 rotation-corrected), 17 (Me, 1.1.2)", source = "database listing; Table 4 equals IDs 4 and 17 (the high-T piece where Table 4 gives one law)", confidence = "A" }
-rotation = { value = "5.9, 6.1, 6.7, 6.6, 6.5, 6.9 cm^-1 at 423-673 K, removed from all bands without P-Q-R structure", source = "Appendix A", confidence = "A" }
+rotation = { value = "5.8-6.8 cm^-1 at 423-673 K, removed from all bands without P-Q-R structure (arXiv v2 Appendix A listed 5.9, 6.1, 6.7, 6.6, 6.5, 6.9)", source = "Appendix A (A&A version)", confidence = "A" }
 below_data = { value = "the value at the lowest measured temperature", source = "Sect. 2.4", confidence = "A" }
 above_data = { value = "positions extrapolated linearly; widths extrapolated, except the strongly blended components (held)", source = "Sect. 2.4", confidence = "A" }
 above_data_pahchem = "a width is extrapolated only if its last piece rises (chi1'' > 0); the blended components are the ones with chi1'' < 0, which D26 call unphysical (cosmicpah.BandLaw.fwhm)"

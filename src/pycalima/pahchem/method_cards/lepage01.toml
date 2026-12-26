@@ -94,8 +94,8 @@ h2_loss_ts = "not stated: which modes are removed or loosened for the H2 channel
 superh_degeneracy = "not stated; LP01 Fig. 9 C24H13 (E0 = 1.2 eV, dS = 0) is matched by sigma = 2 (log k = 4.1 at 2 eV, 11.1 at 13.6 eV)"
 # Table 3: the parameters of the six channels used by the model.
 pah_cation_h_loss = { E_act = 4.8, dS_cal_K = 5.0, unit = "eV; cal K^-1 at 1000 K", source = "Table 3 (Ling et al. 1995)", confidence = "D" }
-pahh_cation_h_loss = { E_act = 2.9, dS_cal_K = 5.0, unit = "eV; cal K^-1", source = "Table 3 (heats of formation of C10H9+, C10H8+, C10H7+)", confidence = "D" }
-pahh_cation_h2_loss = { E_act = 3.2, dS_cal_K = 5.0, unit = "eV; cal K^-1", source = "Table 3", confidence = "D" }
+pahh_cation_h_loss = { E_act = 2.9, dS_cal_K = 5.0, unit = "eV; cal K^-1", source = "Table 3 (heats of formation of C10H9+, C10H8+, C10H7+)", confidence = "C", grade_note = "D -> C (topic 10 audit, 2026-12-27): deduced from heats of formation, not extrapolated" }
+pahh_cation_h2_loss = { E_act = 3.2, dS_cal_K = 5.0, unit = "eV; cal K^-1", source = "Table 3", confidence = "C", grade_note = "D -> C (topic 10 audit, 2026-12-27): deduced from heats of formation, not extrapolated" }
 pah_neutral_h_loss = { E_act = 4.8, dS_cal_K = 5.0, unit = "eV; cal K^-1", source = "Table 3 (Ling et al. 1995)", confidence = "D" }
 pahh_neutral_h_loss = { E_act = 1.2, dS_cal_K = 0.0, unit = "eV; cal K^-1", source = "Table 3 (Mebel et al. 1997, C6H7: dS = 0.06 cal/K)", confidence = "C" }
 pahh_neutral_h2_loss = { E_act = 1.6, dS_cal_K = 5.0, unit = "eV; cal K^-1", source = "Table 3 (Ling et al. 1995)", confidence = "D" }

@@ -1,4 +1,5 @@
-# Method card: Maragkoudakis, Boersma, Peeters et al. 2026, PDRs4All XVIII, A&A 709, A38 ("M26").
+# Method card: Maragkoudakis, Boersma, Peeters et al. 2026, PDRs4All (series number "XVIII" not confirmed: Crossref gives
+# the series title only), A&A 709, A38 ("M26").
 #
 # Conventions as in andrews16.toml: each value has a `source` and a
 # `confidence` (A experiment, B benchmarked theory, C theory, D extrapolation,

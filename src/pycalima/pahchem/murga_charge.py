@@ -220,44 +220,6 @@ def f_murga2022(a_cm, chi, temperature_k, n_e):
     return f_wd01(a_cm, chi, temperature_k, n_e, 0.0, z_range=Z_GRID_2022, **MURGA2022)
 
 
-#: the old stars of the Mathis ISRF, pinned (clean-up topic 10 A2): MMP83's own dilution factors, the
-#: ``fields.MMP83_OLD_STARS`` default of 2026-12-13, so a later change to that default cannot move this
-#: reproduction. The paper cites "Mathis+83" without the (T, W) (card ``murga2022``, field ``old_stars``)
-OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.00e-13), (3000.0, 4.0e-13))
-
-
-def f_bt94_ladder(nc, chi, temperature_k, n_e, z_range=(-1, 3)):
-    """Cross-check, not Murga's model: pahchem's own charge chain for one N_C.
-
-    Photoionisation int sigma Y F dE with the Li & Draine sigma, the Jochims+96
-    yield and the WD01 IP(Z) ladder in the MMP83 field (G0 = 1.13 chi);
-    capture ``chemistry.electron_capture`` (BT94, s_e = 1); photodetachment
-    of the anion with Y = 1 above EA. Returns (Z, f).
-    """
-    from pycalima.pahchem import chemistry, fields, photo
-    from pycalima.models.dust_charge.shared_physics import (electron_affinity_graphite_vec,
-                                                            ionisation_potential_valence_vec)
-
-    E = np.linspace(0.6, 13.6, 600)
-    F = fields.mathis1983(old_stars=OLD_STARS).scaled(1.13 * float(chi))
-    a = radius_cm(nc)
-    Z = np.arange(z_range[0], z_range[1] + 1)
-    up = np.zeros(Z.size)
-    for i, z in enumerate(Z):
-        if z >= 0:                                         # WD01 eq. 2 IP; Jochims yield above it
-            ip = float(ionisation_potential_valence_vec(4.4, z, a))
-            y = photo.yield_jochims1996(E, ip)
-        else:                                              # detachment above EA(Z + 1), WD01 eq. 4; Y = 1
-            ip = float(electron_affinity_graphite_vec(z + 1, a))
-            y = (E >= ip).astype(float)
-        up[i] = F.photon_rate(photo.sigma_li_draine(nc, min(int(z), 1), E) * np.clip(y, 0, 1), E)
-    down = np.array([chemistry.electron_capture(nc, int(z), temperature_k, radius_cm=a) * n_e for z in Z])
-    with np.errstate(divide="ignore"):
-        logP = np.concatenate([[0.0], np.cumsum(np.log(up[:-1]) - np.log(down[1:]))])
-    P = np.exp(logP - logP[np.isfinite(logP)].max())
-    return Z, np.where(np.isfinite(P), P, 0.0) / np.nansum(np.where(np.isfinite(P), P, 0.0))
-
-
 def mean_and_mode(Z, f):
     """<Z> and the most probable Z."""
     Z, f = np.asarray(Z), np.asarray(f)
