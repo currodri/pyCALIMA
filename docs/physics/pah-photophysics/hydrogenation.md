@@ -20,7 +20,7 @@ CALIMA provides two hydrogenation solvers selected by `Params.hydrogen_chain`, s
 | Charge coupling | Two 1D solves: intact $f(Z)$ and dehydrogenated $f_{\rm deh}(Z)$ (with associative detachment) | Exact coupled 2D steady state via banded Grassmann–Taksar–Heyman (GTH) elimination |
 | $N_{\rm H}$-dependent thresholds | Fixed at intact molecule's IP/EA | `threshold_shifts = "dft_ladder"` (B3LYP $\Delta$SCF scaling laws) |
 | Super-hydrogenated states | None (capped at $N_{\rm H,0}$) | Included ($N_{\rm H} > N_{\rm H,0}$): addition barriers, ER $\mathrm{H_2}$, lower-$E_0$ loss |
-| Sequential multi-H losses | Default (`loss_products = "sequential"`, since clean-up topic 8; `"cold"` the alternative) | Single-event tables (multi-H photo-loss under `superh_chemistry = "deep"`) |
+| Sequential multi-H losses | Default (`loss_products = "sequential"`, since clean-up topic 8; `"cold"` the alternative) | Default too (`"sequential"`, as the charge-averaged chain; multi-H photo-loss of the super-hydrogenated states under `superh_chemistry = "deep"`) |
 | `gas_rates` / IR emission | Full IR spectral synthesis + `gas_rates` on $f_{\rm mix}(Z)$ | `hydrogenation_summary`, `joint_fractions`, `emission_weights`; `gas_rates` raises |
 | Primary role | Galaxy-scale hydrodynamical coupling and rapid multi-molecule sweeps | Detailed PDR fronts, shielded clouds, and $3.4/3.3\,\mu\mathrm{m}$ diagnostics |
 
