@@ -32,7 +32,10 @@ def test_an_uncoupled_polyad_keeps_its_states():
 
 
 def test_6h_pyrene_ch_stretches_are_mackie18s_cascade():
-    """Regression gate at the 2026-10-21 level: rms of the peak-normalised 2800-3150 cm^-1 spectrum."""
+    """Regression gate at the 2026-10-21 level: rms of the peak-normalised 2800-3150 cm^-1 spectrum. The limits
+    0.13 (3 eV) and 0.15 (9 eV) are those regression levels, not a published agreement: the paper gives no
+    uncertainty for its cascade spectra, and the module omits their Darling-Dennison polyads and Wang-Landau
+    sampling (stated simplifications)."""
     from pycalima._datasets import get_dataset
     from pycalima.pahchem import vpt2
 

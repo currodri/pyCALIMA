@@ -119,7 +119,8 @@ def _regional(data, ours, size, region, t=-1):
 def test_small_pahs_are_dehydrogenated_as_in_figshare(data, model_b, region):
     """3.3 A after 1e5 yr, f-weighted lowest-bin fraction, ours / Figshare:
     PDR 1 0.98 / 0.95, PDR 2 0.92 / 0.93, DF 1.00 / 1.00, MC 0.85 / 0.86
-    (without the C2H2 hydrogen in R_H: 0.96, 0.86, 1.00, 0.83)."""
+    (without the C2H2 hydrogen in R_H: 0.96, 0.86, 1.00, 0.83). abs 0.05 is a
+    regression level: Murga+22 state no uncertainty for their model."""
     ours, theirs = _regional(data, model_b, 0, region)
     assert ours[0] == pytest.approx(theirs[0], abs=0.05)
 

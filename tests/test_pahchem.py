@@ -433,6 +433,8 @@ def test_rrk_reproduces_jochims94_table2():
 
 
 def test_west2018_table1_is_complete():
+    """The iPEPICO column of West+18 Table 1 (E0 +-0.25 to +-1.3 eV, dS +-13 to +-100 J/K/mol per reaction); the
+    APCI-CID column, 0.2-1.1 eV lower (coronene+ 3.7 +- 0.1 against 4.41 +- 0.83), is not carried."""
     t = labdata.west2018_table1()
     assert list(t.index) == list(range(1, 26))
     assert (t["E0_err_eV"] > 0).all() and (t["dS_err_J_K_mol"] > 0).all()
@@ -444,7 +446,9 @@ def test_rrkm_reproduces_west2018_esi_rates(west_esi, n, sigma):
     """Their B3LYP frequencies and Table 1 E0 in our rrkm give their k(E).
 
     Measured: median 0.0002-0.01 dex over 10 eV, the larger where Table 1
-    rounds E0 to 0.01 eV (R7). A code check of rrkm against minimal-PEPICO.
+    rounds E0 to 0.01 eV (R7). A code check of rrkm against minimal-PEPICO:
+    it reproduces their own RRKM k(E) on their inputs, so 0.02 dex is
+    legitimate; the measured E0 (+-0.25 to +-1.3 eV) is not tested here.
     """
     r = west_esi[n]
     E0 = labdata.west2018_table1().loc[n, "E0_eV"] * EV
@@ -1235,8 +1239,8 @@ def test_montillaud13_circumcoronene_threshold_energy(pah_states):
 
 
 @pytest.mark.parametrize("name, nh, nh0, n_solo, table, tol", [
-    ("C24H12", 12, 12, 0, "table_B1_coronene.csv", 0.3),
-    ("C24H12", 13, 12, 0, "table_B1_coronene.csv", 0.3),       # superH with parent modes
+    ("C24H12", 12, 12, 0, "table_B1_coronene.csv", 0.5),
+    ("C24H12", 13, 12, 0, "table_B1_coronene.csv", 0.5),       # superH with parent modes
     ("C54H18", 18, 18, 6, "table_B2_circumcoronene.csv", 0.5),
     ("C96H24", 24, 24, 12, "table_B3_circumcircumcoronene.csv", 0.6),
 ])
@@ -1246,7 +1250,10 @@ def test_andrews16_eq7_emulation_reproduces_table_b(pah_states, malloci2007, nam
     field, measured |dex| at G0 = 1e2: 0.17 (C24H12), 0.08 (C24H13),
     0.27 (C54H18), 0.52 (C96H24). With ionising photons removed from the
     heating it is -0.5 to -1.5 dex, which is the evidence for the
-    all-absorptions-heat reading."""
+    all-absorptions-heat reading. Tolerance 0.5 dex (0.6 for C96H24): Table B
+    fits their own code with no error bars, and the card's own ambiguities
+    (eq. 8 k_IR weighting, whether ionising photons heat) are ~0.5 dex, so no
+    row is held tighter than the paper (topic 10 D1(b); C24 was 0.3)."""
     import pandas as pd
     from pycalima._paths import get_external_data_path
     from pycalima.pahchem.andrews16 import Andrews16State, channels

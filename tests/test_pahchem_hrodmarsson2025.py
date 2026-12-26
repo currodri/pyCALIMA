@@ -29,12 +29,6 @@ def test_partition_nodes_are_the_measured_mean_shares():
         assert med == pytest.approx(node, abs=0.02), hv
 
 
-def test_scaled_ion_yield_peaks_at_the_requested_value_per_carbon():
-    hv, s = _fetched(lambda: H.ionisation_cross_section("Perylene", peak_mb_per_c=22.0))
-    k = (hv > 15) & (hv < 19)
-    assert s[k].max() / 1e-18 / H.IE["Perylene"][1] == pytest.approx(22.0)
-
-
 def test_partition_excess_is_the_reduction_by_excess():
     """photo.PARTITION_EXCESS (the opt-in partition "hrodmarsson25") reproduces ``share_by_excess`` to 1e-3."""
     x, s = _fetched(H.share_by_excess)

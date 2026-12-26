@@ -10,6 +10,8 @@ T = m.CARD["targets"]
 @pytest.mark.parametrize("t0,key", [(4.5, "electron_lifetime_t0_4p5"), (7.5, "electron_lifetime_t0_7p5"),
                                     (15.0, "electron_lifetime_t0_15")])
 def test_electron_lifetimes_reproduce_table2_without_the_eq31_factor(t0, key):
+    """rel 0.06 reproduces their own calculation (same inputs), so it may be far tighter than the physics: the
+    paper's own spread is a factor ~3 (T0 4.5 -> 15 eV, Table 2; stopping power 5-10 %, Sect. 2.1)."""
     assert m.electron_lifetime_yr(t0, orientation=1.0) == pytest.approx(T[key]["value"], rel=0.06)
 
 
@@ -21,7 +23,8 @@ def test_the_printed_eq31_factor_doubles_the_electron_lifetimes():
 
 @pytest.mark.parametrize("f,key,tol", [(0.5, "crossover_nc_f0p5", 0.10), (1.0, "crossover_nc_f1", 0.15)])
 def test_cr_lifetime_equals_the_shock_lifetime_at_the_stated_size(f, key, tol):
-    """Sect. 7.1: CRs dominate PAH destruction below N_C ~ 150 (f = 0.5) and ~280 (f = 1)."""
+    """Sect. 7.1: CRs dominate PAH destruction below N_C ~ 150 (f = 0.5) and ~280 (f = 1). The paper prints them as
+    "~150" and "~280": rel 0.10-0.15 is a reproduction of their calculation, not a physics bound."""
     nc = m.crossover_nc(T["shock_lifetime"]["value"], e0=4.6, t0=7.5, f=f)
     assert nc == pytest.approx(T[key]["value"], rel=tol)
 
