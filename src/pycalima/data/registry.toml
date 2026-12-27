@@ -157,7 +157,7 @@ files = ["west2018_table1.csv", "jochims94_table1.csv", "jochims94_table2.csv", 
          "demyk2026_table5.csv", "demyk2026_modes.csv", "demyk2026_fig5_insets.csv", "demyk2026_fig10.csv",
          "demyk2026_fig11.csv", "mackie2018_ch_cascades.csv", "saykally_pyrene_emission.csv"]
 size_bytes = 642_000
-citation = "West et al. (2018), PCCP 20, 7195, Table 1; Jochims et al. (1994), ApJ 420, 307, Tables 1-2; PAH-cation recombination compiled by Bierbaum, Le Page & Snow (2011); Wenzel et al. (2020), A&A 641, A98 (Zenodo 10.5281/zenodo.3899775, CC-BY-4.0); AmesPAHdb suite cascade() output on PAHdb v4.00 (Bauschlicher et al. 2018, ApJS 234, 32); Maragkoudakis, Peeters & Ricca (2020), MNRAS 494, 642 (Tables H1-H3, 4, F9-F12, Fig. 2); Rigopoulou et al. (2021), MNRAS 504, 5287 (Fig. 1); Borja et al. (2026), J. Chem. Phys. 164, 134106 (Table I, Fig. 8); Maragkoudakis et al. (2026), A&A 709, A38 (Table 1; template values digitised from the figures); Demyk et al. (2026), arXiv:2607.16018 (Table 5, Figs. 5, 10, 11; mode lists computed here); Mackie et al. (2018), J. Chem. Phys. 149, 134302 (supplementary cascade spectra); Wagner, Kim & Saykally (2000), ApJ 545, 854 and Cook et al. (1996), Nature 380, 227 (pyrene emission)"
+citation = "West et al. (2018), PCCP 20, 7195, Table 1; Jochims et al. (1994), ApJ 420, 307, Tables 1-2; PAH-cation recombination compiled by Bierbaum, Le Page & Snow (2011); Wenzel et al. (2020), A&A 641, A98 (Zenodo 10.5281/zenodo.3899775, CC-BY-4.0); AmesPAHdb suite cascade() output on PAHdb v4.00 (Bauschlicher et al. 2018, ApJS 234, 32); Maragkoudakis, Peeters & Ricca (2020), MNRAS 494, 642 (Tables H1-H3, 4, F9-F12, Fig. 2); Rigopoulou et al. (2021), MNRAS 504, 5287 (Fig. 1); Borja et al. (2026), J. Chem. Phys. 164, 134106 (Table I, Fig. 8); Maragkoudakis et al. (2026), A&A 709, A38 (Table 1; template values digitised from the figures); Demyk et al. (2026), A&A 715, A412 (doi:10.1051/0004-6361/202662036; Table 5, Figs. 5, 10, 11; mode lists computed here); Mackie et al. (2018), J. Chem. Phys. 149, 134302 (supplementary cascade spectra); Wagner, Kim & Saykally (2000), ApJ 545, 854 and Cook et al. (1996), Nature 380, 227 (pyrene emission)"
 url_status = "none"
 notes = """Hand-transcribed laboratory tables for the pahchem M2 gates: iPEPICO E0 and
 dS(1000 K) for 25 PAH-cation reactions, and photoion appearance potentials and
@@ -437,7 +437,7 @@ files = ["laws/ID22.json", "archives/pyrene_gas.zip", "laws/ID9.json", "archives
          "laws/ID12.json", "archives/4h-pyrene_gas.zip", "laws/ID4.json", "archives/6h-pyrene_gas.zip",
          "laws/ID17.json", "archives/me-pyrene_gas.zip", "laws/ID2.json"]
 size_bytes = 2_400_000
-citation = "Demyk et al. (2026), arXiv:2607.16018; CosmicPAH-IRDB (IRAP Toulouse), https://cosmicpah-irdb.irap.omp.eu"
+citation = "Demyk et al. (2026), A&A 715, A412 (doi:10.1051/0004-6361/202662036); CosmicPAH-IRDB (IRAP Toulouse), https://cosmicpah-irdb.irap.omp.eu"
 url = "https://www.cosmicpah-irdb.ovgso.fr"
 url_status = "confirmed"
 fetcher = "pycalima.pahchem.cosmicpah:fetch"

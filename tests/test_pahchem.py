@@ -12,6 +12,7 @@ from importlib import resources
 from pathlib import Path
 
 import pytest
+from _gates import record_gate
 
 try:
     import tomllib
@@ -433,6 +434,8 @@ def test_rrk_reproduces_jochims94_table2():
 
 
 def test_west2018_table1_is_complete():
+    """The iPEPICO column of West+18 Table 1 (E0 +-0.25 to +-1.3 eV, dS +-13 to +-100 J/K/mol per reaction); the
+    APCI-CID column, 0.2-1.1 eV lower (coronene+ 3.7 +- 0.1 against 4.41 +- 0.83), is not carried."""
     t = labdata.west2018_table1()
     assert list(t.index) == list(range(1, 26))
     assert (t["E0_err_eV"] > 0).all() and (t["dS_err_J_K_mol"] > 0).all()
@@ -444,7 +447,9 @@ def test_rrkm_reproduces_west2018_esi_rates(west_esi, n, sigma):
     """Their B3LYP frequencies and Table 1 E0 in our rrkm give their k(E).
 
     Measured: median 0.0002-0.01 dex over 10 eV, the larger where Table 1
-    rounds E0 to 0.01 eV (R7). A code check of rrkm against minimal-PEPICO.
+    rounds E0 to 0.01 eV (R7). A code check of rrkm against minimal-PEPICO:
+    it reproduces their own RRKM k(E) on their inputs, so 0.02 dex is
+    legitimate; the measured E0 (+-0.25 to +-1.3 eV) is not tested here.
     """
     r = west_esi[n]
     E0 = labdata.west2018_table1().loc[n, "E0_eV"] * EV
@@ -453,6 +458,9 @@ def test_rrkm_reproduces_west2018_esi_rates(west_esi, n, sigma):
     ours = k[np.rint(r.energy_cm).astype(int)]
     ok = (r.k_s > 0) & (ours > 0)
     dex = np.abs(np.log10(ours[ok] / r.k_s[ok]))
+    record_gate(f"west2018_rrkm_R{n}", {"median_dex": np.median(dex), "max_dex": dex.max()}, kind="lab",
+                paper="West+18", target="ESI k(E) (their RRKM)", quantity="|log10(ours/theirs)|",
+                tolerance="median < 0.02, max < 0.05 dex", paper_uncertainty="their own calculation (E0 +-0.25-1.3 eV)")
     assert ok.sum() > 100
     assert np.median(dex) < 0.02 and dex.max() < 0.05, (np.median(dex), dex.max())
 
@@ -1182,7 +1190,7 @@ def montillaud_c54(pah_states):
 
 # A point on the digitised 50 % contour of Montillaud+13 Fig. 10 (C54H18).
 M13_G0, M13_NH = 44.4561, 1275.63
-M13_GAP = ("pahchem's C54H18 needs ~1.2 dex more G0 than Montillaud+13 Fig. 10. With their A and E0 "
+M13_GAP = ("pahchem's C54H18 needs ~1.4 dex more G0 than Montillaud+13 Fig. 10. With their A and E0 "
            "and PAHdb modes, its threshold energy (k_diss = k_IR) is 19.5 eV against their 17 eV, so "
            "their k(E) is ~10x faster or their k_IR slower: their Malloci modes (scaling?) and Monte "
            "Carlo k_IR(E) are not published. Remove this marker when it passes.")
@@ -1193,17 +1201,31 @@ def _m13_dehydrogenated(model, g0):
     return net.steady_state()[:, 0].sum()
 
 
+M13_OFFSET_DEX = 1.38          # measured at clean-up topic 10 B1 (2026-12-27), as at 0e7ea2e and ab8dac0
+
+
 def test_montillaud13_fig10_contour_offset(montillaud_c54):
-    """Our 50 % contour lies +1.1 to +1.4 dex in G0 above theirs (measured +1.24
-    at nH = 1276; f = 0.056, 0.40, 0.83 at +1.1, +1.2, +1.4). A regression
-    bound on the documented gap, not agreement."""
-    assert _m13_dehydrogenated(montillaud_c54, M13_G0 * 10**1.1) < 0.5
-    assert _m13_dehydrogenated(montillaud_c54, M13_G0 * 10**1.4) > 0.5
+    """Our 50 % contour lies +1.38 dex in G0 above theirs at nH = 1276 (f = 0.012,
+    0.052, 0.23, 0.57 at +1.2, +1.24, +1.3, +1.4; re-measured at clean-up topic 10
+    B1; the +1.24 recorded in 2026-10 had already moved to +1.38 when the
+    clean-up began at ab8dac0, not bisected). A regression on the documented gap, not agreement:
+    the crossing stays within 0.1 dex of the measured offset."""
+    lo = _m13_dehydrogenated(montillaud_c54, M13_G0 * 10 ** (M13_OFFSET_DEX - 0.1))
+    hi = _m13_dehydrogenated(montillaud_c54, M13_G0 * 10 ** (M13_OFFSET_DEX + 0.1))
+    record_gate("montillaud13_fig10_offset", {"f(+1.28)": lo, "f(+1.48)": hi}, kind="regression",
+                paper="Montillaud+13", target="Fig. 10, 50 % contour of C54H18 at nH = 1276",
+                quantity="f(N_H = 0) at the measured offset -+0.1 dex", tolerance="crossing at +1.38 +- 0.1 dex",
+                paper_uncertainty="none stated (H addition 50 %)")
+    assert lo < 0.5 < hi
 
 
-@pytest.mark.xfail(strict=True, reason=M13_GAP)
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=M13_GAP)
 def test_montillaud13_fig10_agreement(montillaud_c54):
-    assert 0.25 < _m13_dehydrogenated(montillaud_c54, M13_G0) < 0.75
+    f = _m13_dehydrogenated(montillaud_c54, M13_G0)
+    record_gate("montillaud13_fig10_agreement", f, kind="reproduction", paper="Montillaud+13",
+                target="Fig. 10, 50 % contour of C54H18 at nH = 1276", quantity="f(N_H = 0) at their G0",
+                tolerance="0.25-0.75 (strict xfail)", paper_uncertainty="none stated")
+    assert 0.25 < f < 0.75
 
 
 def _threshold_energy_ev(sp, E0_ev, A=6.8e17):
@@ -1229,18 +1251,22 @@ def test_montillaud13_circumcoronene_threshold_energy(pah_states):
 
 
 @pytest.mark.parametrize("name, nh, nh0, n_solo, table, tol", [
-    ("C24H12", 12, 12, 0, "table_B1_coronene.csv", 0.3),
-    ("C24H12", 13, 12, 0, "table_B1_coronene.csv", 0.3),       # superH with parent modes
+    ("C24H12", 12, 12, 0, "table_B1_coronene.csv", 0.5),
+    ("C24H12", 13, 12, 0, "table_B1_coronene.csv", 0.5),       # superH with parent modes
     ("C54H18", 18, 18, 6, "table_B2_circumcoronene.csv", 0.5),
     ("C96H24", 24, 24, 12, "table_B3_circumcircumcoronene.csv", 0.6),
 ])
 def test_andrews16_eq7_emulation_reproduces_table_b(pah_states, malloci2007, name, nh, nh0, n_solo, table, tol):
     """Andrews+16 Table B is eq. 7, the sink-free average of k_i over the
     stationary distribution. With all absorptions heating and a Kurucz 15000 K
-    field, measured |dex| at G0 = 1e2: 0.17 (C24H12), 0.08 (C24H13),
-    0.27 (C54H18), 0.52 (C96H24). With ionising photons removed from the
+    field, measured max |dex| over the channels at G0 = 1e2: 0.10 (C24H12),
+    0.11 (C24H13), 0.17 (C54H18), 0.35 (C96H24) (re-measured at clean-up
+    topic 10; 0.17, 0.08, 0.27, 0.52 recorded earlier). With ionising photons removed from the
     heating it is -0.5 to -1.5 dex, which is the evidence for the
-    all-absorptions-heat reading."""
+    all-absorptions-heat reading. Tolerance 0.5 dex (0.6 for C96H24): Table B
+    fits their own code with no error bars, and the card's own ambiguities
+    (eq. 8 k_IR weighting, whether ionising photons heat) are ~0.5 dex, so no
+    row is held tighter than the paper (topic 10 D1(b); C24 was 0.3)."""
     import pandas as pd
     from pycalima._paths import get_external_data_path
     from pycalima.pahchem.andrews16 import Andrews16State, channels
@@ -1253,9 +1279,13 @@ def test_andrews16_eq7_emulation_reproduces_table_b(pah_states, malloci2007, nam
     g0 = 1e2
     r = st.rates(E_PH, sigma, fields.kurucz(15000, g0))
     row = pd.read_csv(get_external_data_path(table)).query("Z == 0 and NH == @nh").iloc[0]
-    for c, k in r.k_eq7.items():
-        theirs = 10 ** sum(row[f"{c}_loss_p{i}"] * np.log10(g0) ** i for i in range(5))
-        assert abs(np.log10(k / theirs)) < tol, (c, np.log10(k / theirs))
+    dex = {c: float(np.log10(k / 10 ** sum(row[f"{c}_loss_p{i}"] * np.log10(g0) ** i for i in range(5))))
+           for c, k in r.k_eq7.items()}
+    record_gate(f"andrews16_tableB_{name[:3]}H{nh}", dex, kind="reproduction", paper="Andrews+16",
+                target="Table B, k_i(G0 = 1e2) of eq. 7", quantity="log10(ours/theirs) per channel",
+                tolerance=f"{tol} dex", paper_uncertainty="no error bars; ~0.5 dex from the card's ambiguities")
+    for c, d in dex.items():
+        assert abs(d) < tol, (c, d)
     assert sum(r.network_rates.values()) <= r.r_abs
 
 
