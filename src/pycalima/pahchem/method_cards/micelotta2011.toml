@@ -15,7 +15,7 @@ status = "draft"
 
 [species]
 geometry = "thick disc of radius R = 0.9 sqrt(N_C) A (Omont 1986) and thickness d (Sect. 2.2, Fig. 2)"
-thickness = { value = 4.31, unit = "A", source = "Sect. 2.2 (MJTb electron-density thickness)", confidence = "E" }
+thickness = { value = 4.31, unit = "A", source = "Sect. 2.2 (MJTb electron-density thickness)", confidence = "C", grade_note = "E -> C (topic 10 audit, 2026-12-27): the electron-density thickness computed in MJTb, not an assumption" }
 sizes = "N_C = 50, 100, 200, 1000 (Sect. 6.1); R = 6.36, 9, 12.7, 28.5 A"
 n_max = "10, 20, 40, 200 IR photons for N_C = 50, 100, 200, 1000 (Sect. 6.1), i.e. N_C / 5"
 path = "l(theta) = d / |cos theta| if |tan theta| < tan alpha (alpha the disc diagonal, tan alpha = 2R/d), else 2R / |sin theta| (Sect. 2.2)"

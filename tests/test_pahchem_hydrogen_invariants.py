@@ -6,6 +6,7 @@ cold-limit ladder.
 Ported from the topic's code-scan checks (results/pahchem/cleanup_2026-12/05-hydrogenation/code, c02, c04, c05, c11).
 The chain's inputs are captured where ``Population._chain_distributions`` hands them to ``_chain_distribution``.
 """
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -66,11 +67,39 @@ def _captured(pop, env, monkeypatch):
 
 @pytest.fixture(scope="module")
 def chains():
-    """{cell: (pop, distributions, captured inputs)} at the defaults."""
+    """{cell: (pop, distributions, captured inputs)} with "cold" products (the chain of single steps these invariants
+    check; the default until clean-up topic 8, E2: the sequential chain's are in the "sequential" tests below)."""
     mp = pytest.MonkeyPatch()
-    pop = _pop()
+    pop = _pop(COLD)
     out = {cell: (pop, *_captured(pop, env, mp)) for cell, env in CELLS.items()}
     mp.undo()
+    return out
+
+
+@pytest.fixture(scope="module")
+def seq_chains():
+    """{cell: (pop, distributions, [(K, k_add)] per molecule)} of the default chain ("sequential" products, -n jumps),
+    captured where ``_chain_distributions`` hands them to ``_chain_distribution_jumps`` (review R2-L2: the twins of the
+    cold checks below that had none)."""
+    mp = pytest.MonkeyPatch()
+    pop = _pop(Params())
+    assert pop.p.loss_products == "sequential"
+    orig = P._chain_distribution_jumps
+    out = {}
+    for cell in ("C54 transition", "V14 diffuse", "translucent", "dense (topic 4)"):
+        env, caps = CELLS[cell], []
+
+        def spy(*a):
+            caps.append(a)
+            return orig(*a)
+
+        pop.charge_matrix(env)
+        pop._chains.pop(env, None)
+        mp.setattr(P, "_chain_distribution_jumps", spy)
+        dists = pop._chain_distributions(env)
+        mp.undo()
+        assert len(caps) == len(pop.library)
+        out[cell] = (pop, dists, caps)
     return out
 
 
@@ -100,6 +129,24 @@ def test_hydrogen_tracking_chains_carry_the_populations_rates(chains, cell):
         rate = {p.name: p.rate[0] for p in net.processes}
         assert np.array_equal(rate["H loss"], kH) and np.array_equal(rate["H2 loss"], kH2)
         assert np.array_equal(rate["H addition"], np.where(np.arange(nh0 + 1) < nh0, k_add, 0.0))
+
+
+@pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse"])
+def test_hydrogen_tracking_chains_carry_the_sequential_jumps(seq_chains, cell):
+    """The sequential twin of the test above: ``population_chains``' processes are the jumps K[m, n - 1, h] the
+    population's chain solves and its addition, bitwise; every non-zero (n, h) has its process."""
+    from pycalima.pahchem import hydrogen_tracking as ht
+
+    pop, _, caps = seq_chains[cell]
+    for net, (K, k_add) in zip(ht.population_chains(pop, CELLS[cell]), caps):
+        nh0 = K.shape[0] - 1
+        rate = {(-p.dnh, p.h2_released): p.rate[0] for p in net.processes if p.dnh < 0}
+        for n in range(1, K.shape[1] + 1):
+            for h in range(K.shape[2]):
+                if K[:, n - 1, h].any():
+                    assert np.array_equal(rate[(n, h)], K[:, n - 1, h]), (n, h)
+        add = next(p.rate[0] for p in net.processes if p.dnh > 0)
+        assert np.array_equal(add, np.where(np.arange(nh0 + 1) < nh0, k_add, 0.0))
 
 
 # -- each deposit counted once --------------------------------------------------------------------------------------------
@@ -143,7 +190,7 @@ HOT = Environment("hot", 1e-2, 1e4, 0.1, 3e4, None, ions=(("H+", 0.1),))
 def test_photon_and_deposit_sources_sum_to_the_chain_rates_in_hot_gas_with_anions(monkeypatch):
     """Review R5: ``test_photon_and_deposit_sources_sum_to_the_chain_rates`` where per_h > 0 and f, f_deh split (``HOT``):
     the intact molecule's per_h difference folded into lh[:, 0] is N_H0 (per_h(f) - per_h(f_deh))."""
-    pop = _pop(Params(hot_gas=True))
+    pop = _pop(Params(hot_gas=True, loss_products="cold"))           # the chain of single steps (as ``chains``)
     _, caps = _captured(pop, HOT, monkeypatch)
     assert np.abs(pop.charge_matrix(HOT) - pop._charge_deh(HOT)).max() > 0.5
     assert all(c[6] > 0.0 for c in caps)
@@ -299,6 +346,19 @@ def test_chain_addition_of_anions_is_associative_detachment(chains, cell):
     assert np.allclose(W[:, :, 1:], fd[:, :, None] * h[:, None, 1:], rtol=1e-12, atol=0.0)
 
 
+@pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse"])
+def test_sequential_chain_addition_of_anions_is_associative_detachment(seq_chains, cell):
+    """The sequential twin of the test above: the jump chain's addition is the same dehydrogenated-fraction average,
+    the anion's ASSOCIATIVE_DETACHMENT n(H) alone."""
+    pop, _, caps = seq_chains[cell]
+    env = CELLS[cell]
+    fd = pop._charge_deh(env)
+    add = pop._addition_rates(env)
+    add[:, 0] = P.ASSOCIATIVE_DETACHMENT * env.n_h
+    for s, (_, k_add) in enumerate(caps):
+        assert k_add == pytest.approx(float(fd[s] @ add[s]), rel=1e-12)
+
+
 def test_no_atomic_h_no_anion_or_ad_all_keep_one_charge_solve():
     """Where the dehydrogenated molecules' charge fractions cannot differ (no atomic H; no anion slot; associative
     detachment out of every anion, "all", which the intact solve has already), ``_charge_deh`` is ``charge_matrix``
@@ -365,6 +425,8 @@ def test_population_raises_on_rate_form_while_baseline_keeps_it():
 
 # -- sequential loss products (F1, Params.loss_products = "sequential") ------------------------------------------------
 SEQ = Params(loss_products="sequential")
+#: "cold" spelled out: the default is "sequential" since clean-up topic 8, E2
+COLD = Params(loss_products="cold")
 SEQ_CELLS = ("C54 transition", "V14 diffuse")
 
 
@@ -409,7 +471,7 @@ def test_sequential_with_an_infinite_ker_is_cold(cell):
     """With a KER that takes the whole residual energy (``Params.loss_ker`` 1e3 eV, the test hook) every event removes
     one H or one H2: the sequential chain is the cold chain (1e-10 in ln f where f > 1e-300) and so is its H2."""
     env = CELLS[cell]
-    cold, seq = _pop(), _pop(Params(loss_products="sequential", loss_ker=1e3))
+    cold, seq = _pop(COLD), _pop(Params(loss_products="sequential", loss_ker=1e3))
     for a, b in zip(cold._chain_distributions(env), seq._chain_distributions(env)):
         on = a > 1e-300
         assert np.array_equal(on, b > 1e-300)
@@ -434,7 +496,7 @@ def test_sequential_events_sum_to_the_cold_losses_between_the_nodes(cell):
     interpolated log-log on its own summed to 2.6e-2 less for C54H18)."""
     env = CELLS[cell]
     assert not np.isin(env.g0, P.K_H_G0_GRID)
-    cold, seq = _pop(), _pop(SEQ)
+    cold, seq = _pop(COLD), _pop(SEQ)
     lh_c, lh2_c = cold._chain_terms(env)[:2]
     lh_s, lh2_s = seq._chain_terms(env)[:2]
     jh, jh2 = seq._chain_jumps(env)
@@ -478,20 +540,93 @@ def test_jump_kernels_agree_with_a_dense_solve(cell):
 
 
 def test_sequential_option_checks():
-    """"sequential" takes the charge-averaged chain only, loss_ker its three forms, and hydrogen_tracking raises."""
+    """loss_ker takes its three forms and loss_products its two; "sequential" builds on both chains (topic 8, E2)."""
     from dataclasses import replace
 
-    from pycalima.pahchem import hydrogen_tracking
-
     lib = _raw(("C24H12 (18)",))
-    with pytest.raises(NotImplementedError):
-        P.Population(lib, WINDOWS, params=replace(SEQ, hydrogen_chain="joint"))
+    P.Population(lib, WINDOWS, params=replace(SEQ, hydrogen_chain="joint"))
     with pytest.raises(ValueError, match="loss_ker"):
         P.Population(lib, WINDOWS, params=replace(SEQ, loss_ker="hot"))
     with pytest.raises(ValueError, match="loss_products"):
         P.Population(lib, WINDOWS, params=replace(SEQ, loss_products="warm"))
-    with pytest.raises(NotImplementedError):
-        hydrogen_tracking.population_chains(_pop(SEQ), CELLS["C54 transition"])
+
+
+@pytest.mark.parametrize("cell", SEQ_CELLS)
+def test_joint_sequential_jumps_conserve_probability_and_follow_the_averaged_chain(cell):
+    """E2 (U27): under "sequential" the joint (Z, N_H) chain takes the loss events by outcome, n H removed (h as H2), of
+    the charge-averaged chain's distribution: every column of its generator (the rates out of a state) sums to 0, it
+    holds -n jumps, and its f(N_H) marginal is as close to the charge-averaged chain's as under "cold" (the two chains
+    differ by design: a charge per N_H, shifted thresholds, super-H states; within 5 % + 1e-3 of the cold gap)."""
+    from dataclasses import replace
+
+    env = CELLS[cell]
+    gaps = {}
+    for lp in ("cold", "sequential"):
+        params = Params(loss_products=lp)
+        joint, avg = _pop(replace(params, hydrogen_chain="joint")), _pop(params)
+        gaps[lp] = 0.0
+        for s, ((_, F), p, net) in enumerate(zip(joint.joint_fractions(env), avg._chain_distributions(env),
+                                                 joint.joint_networks(env))):
+            Q = net.generator()
+            assert np.abs(np.asarray(Q.sum(axis=0))).max() <= 1e-12 * np.abs(Q.diagonal()).max()
+            if lp == "sequential":
+                assert any(q.dnh <= -2 and q.h2_released == 0 for q in net.processes)
+            gaps[lp] = max(gaps[lp], float(np.abs(F.sum(axis=0)[:p.size] - p).max()))
+    assert gaps["sequential"] <= 1.05 * gaps["cold"] + 1e-3, gaps
+
+
+def _one_charge(name):
+    """``name``'s neutral alone (no ion or anion species, ``charge_ladder = "library"``): a population with one live
+    charge, where the joint chain has nothing to resolve in Z."""
+    mol = _raw((name,))[0]
+    keep = lambda d: {z: v for z, v in d.items() if z == 0}             # noqa: E731
+    return replace(mol, species=keep(mol.species), uids=keep(mol.uids), ionisation_ev=keep(mol.ionisation_ev),
+                   ea_ev=None, _cache={})
+
+
+@pytest.mark.parametrize("lp", ["cold", "sequential"])
+@pytest.mark.parametrize("name", ["C24H12 (18)", "C54H18 (37)"])
+def test_joint_chain_with_one_charge_is_the_averaged_chain(name, lp):
+    """Review R2-L3, the exact gate: with one live charge, unshifted thresholds and no super-H states the joint chain's
+    N_H marginal is the charge-averaged chain's, to 1e-10 in ln f (f > 1e-300) and 1e-12 absolute, under both loss
+    products (under "sequential" the joint per-charge events, H2-first ones included, map as the averaged chain's)."""
+    base = Params(threshold_shifts="none", superh_levels=0, loss_products=lp, charge_ladder="library")
+    mol = _one_charge(name)
+    avg = P.Population([mol], WINDOWS, params=base)
+    joint = P.Population([mol], WINDOWS, params=replace(base, hydrogen_chain="joint"))
+    env = CELLS["C54 transition"]
+    assert avg.zs == (0,) and avg._live(avg._shape(env)).all()
+    a, j = avg._chain_distributions(env)[0], joint._chain_distributions(env)[0]
+    on = a > 1e-300
+    assert np.array_equal(on, j > 1e-300)
+    assert np.max(np.abs(np.log(j[on]) - np.log(a[on]))) <= 1e-10
+    assert np.abs(j - a).max() <= 1e-12
+
+
+def test_joint_chain_warns_on_events_past_the_budget(monkeypatch):
+    """Review R2-L1: the joint chain warns once, per charge, on the events past SEQ_N_MAX as ``_h_jump_rates`` does
+    (the threshold forced to -1 here so that any event trips it)."""
+    base = Params(threshold_shifts="none", superh_levels=0, charge_ladder="library", hydrogen_chain="joint")
+    joint = P.Population([_one_charge("C24H12 (18)")], WINDOWS, params=base)
+    monkeypatch.setattr(P, "SEQ_OVER_WARN", -1.0)
+    with pytest.warns(UserWarning, match=r"sequential losses: .* Z = \+0 N_H0-"):
+        joint.joint_networks(CELLS["C54 transition"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        joint._warn_seq_over(np.ones((1, 1, P.N_EMITTING, P.SEQ_SLOTS)), CELLS["C54 transition"])   # once only
+
+
+def test_population_chains_take_the_sequential_jumps():
+    """E2: ``hydrogen_tracking.population_chains`` under "sequential" carries the chain's events by outcome, and its
+    steady state is the population's (``_chain_distributions``)."""
+    from pycalima.pahchem import hydrogen_tracking
+
+    pop = _pop(SEQ)
+    for cell in SEQ_CELLS:
+        env = CELLS[cell]
+        for net, p in zip(hydrogen_tracking.population_chains(pop, env), pop._chain_distributions(env)):
+            assert any(q.dnh <= -2 and q.h2_released == 0 for q in net.processes)
+            assert np.allclose(net.steady_state()[0], p, rtol=1e-6, atol=1e-12)
 
 
 # -- review findings (R1-R5) ----------------------------------------------------------------------------------------------
@@ -527,6 +662,14 @@ def test_h_sink_holds_proton_source_to_proton_downs_approximation(chains, cell):
     ``_proton_down`` (its deposits on f for every N_H, the chain's N_H0-1 ... on f_deh), within 1e-3 (5.5e-4 in the
     translucent cell, 8e-6 dense)."""
     pop = chains[cell][0]
+    r, ps = _proton_mismatch(pop, CELLS[cell], np.array([1e-7, 3e-7, 2e-7]))
+    assert ps > 0.0 and r <= 1e-3, (cell, r)
+
+
+@pytest.mark.parametrize("cell", ["translucent", "dense (topic 4)"])
+def test_sequential_h_sink_holds_proton_source_to_proton_downs_approximation(seq_chains, cell):
+    """The sequential twin of the test above (its protons are the jumps' n - 2h atoms that are protons), within 1e-3."""
+    pop = seq_chains[cell][0]
     r, ps = _proton_mismatch(pop, CELLS[cell], np.array([1e-7, 3e-7, 2e-7]))
     assert ps > 0.0 and r <= 1e-3, (cell, r)
 
@@ -610,7 +753,8 @@ def test_sequential_deposit_jumps_sum_to_the_deposit_losses():
 
 def test_sequential_tables_close_the_energy_with_a_zero_ker():
     """Review S2: ``build_seq_tables`` of C24H12+ and C54H18+ (C54 transition shape): with KER = 0 the products keep
-    what the sinks take less E0 per event, reinjected = sink_power - E0(H) sum jh - E0(H2) sum jh2 (to 1e-10 of the sink),
+    what the H and H2 sinks take less E0 per event, reinjected = sink_power - sink_extras - E0(H) sum jh - E0(H2) sum jh2
+    (to 1e-10 of the sink; sink_extras the C2H2 and proton channels', which are not followed),
     with "klots" 0 <= reinjected <= that, with an infinite KER reinjected = 0; sink_power is the same for all three."""
     pop = _pop(SEQ)
     shape = P.field_shape(CELLS["C54 transition"])
@@ -623,7 +767,9 @@ def test_sequential_tables_close_the_energy_with_a_zero_ker():
             sink = t["zero"].sink_power[k]
             assert sink.max() > 0.0, (mol.name, k)
             e_h, e_h2 = sq.e0_cm(k)
-            kept0 = sink - e_h * t["zero"].jh[k].sum(axis=0) - e_h2 * t["zero"].jh2[k].sum(axis=0)
+            assert np.all(t["zero"].sink_extras[k] >= 0.0) and np.all(t["zero"].sink_extras[k] <= sink)
+            kept0 = (sink - t["zero"].sink_extras[k] - e_h * t["zero"].jh[k].sum(axis=0)
+                     - e_h2 * t["zero"].jh2[k].sum(axis=0))
             assert np.abs(t["zero"].reinjected[k] - kept0).max() <= 1e-10 * sink.max(), (mol.name, k)
             assert np.all(t["klots"].reinjected[k] >= 0.0)
             assert np.all(t["klots"].reinjected[k] <= kept0 * (1.0 + 1e-12) + 1e-300)
@@ -655,10 +801,9 @@ def test_sequential_h_atoms_count_every_h_of_an_event_without_h2():
 
 @pytest.mark.parametrize("cell", ["V14 diffuse", "C54 transition"])
 def test_cold_ignores_loss_ker_bitwise(cell):
-    """Review S2: under the default "cold" products ``Params.loss_ker`` changes nothing, bitwise (the chain, its H
-    flows), and the cold chain never builds the sequential tables."""
-    a, b = _pop(), _pop(Params(loss_ker="zero"))
-    assert Params().loss_products == "cold"
+    """Review S2: under "cold" products (the default until clean-up topic 8, E2) ``Params.loss_ker`` changes nothing,
+    bitwise (the chain, its H flows), and the cold chain never builds the sequential tables."""
+    a, b = _pop(COLD), _pop(Params(loss_products="cold", loss_ker="zero"))
     env = CELLS[cell]
     for x, y in zip(a._chain_distributions(env), b._chain_distributions(env)):
         assert np.array_equal(x, y)
@@ -679,3 +824,28 @@ def test_sequential_over_share_is_the_jumps_past_the_budget():
         on = tot > 0.0
         np.testing.assert_allclose(sh[on], ((jh + jh2)[:, :, P.SEQ_OVER])[on] / tot[on], rtol=1e-14, atol=0.0)
         assert np.all(sh >= 0.0) and sh.max() <= 1e-3, cell
+
+
+def test_sequential_responses_are_batched_and_stored_bitwise(tmp_path, monkeypatch):
+    """Review2 §8: ``_response_seq`` is built in ``_responses_seq``' batch (through ``_run_jobs``) and stored on disk;
+    each R is bitwise the old in-memory call, ``deposit_response_seq`` on the inputs' head with the molecule's n_solo and
+    ``Params.loss_ker``, and a fresh Population reads the same R back from disk without building any."""
+    env = CELLS["translucent"]
+    mol = _raw(("C24H12 (18)",))
+    monkeypatch.setattr(P, "_RESPONSE_SEQ_MEMO", {})     # built here, not taken from an earlier test's process memo
+    a = P.Population(mol, WINDOWS, cache_dir=tmp_path)
+    a._loss_kernel(env, seq=True)
+    assert a._resp_seq and (tmp_path / "responses_seq").is_dir()
+    for (i, z, which), R in a._resp_seq.items():
+        m = a.library[0]
+        inp = P._response_inputs(m, z, a.de_cm, a.e_max_cm, a.p, which)
+        old = P.deposit_response_seq(*inp[:10], n_solo=m.edges.get("solo", 0), loss_ker=a.p.loss_ker)
+        assert np.array_equal(old, R), which
+    monkeypatch.setattr(P, "_RESPONSE_SEQ_MEMO", {})
+    monkeypatch.setattr(P, "_build_response_seq", lambda inp: pytest.fail("rebuilt a stored response"))
+    b = P.Population(mol, WINDOWS, cache_dir=tmp_path)
+    b._loss_kernel(env, seq=True)
+    assert set(a._resp_seq) != set() and len(b._resp_seq) == len(a._resp_seq)
+    for k, R in a._resp_seq.items():
+        kb = (id(b.library[0]),) + k[1:]
+        assert np.array_equal(b._resp_seq[kb], R)

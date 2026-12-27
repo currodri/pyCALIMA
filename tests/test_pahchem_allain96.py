@@ -17,6 +17,7 @@ the module docstring of pahchem.allain96.
 
 import numpy as np
 import pytest
+from _gates import record_gate
 
 from pycalima.pahchem import allain96 as A
 from pycalima.pahchem import fields
@@ -105,6 +106,9 @@ def test_paper_i_table4_rates_small_pahs(states, name):
     """N_C <= 24, occupation factor kept. Measured dex (H, H2, C2H2):
     C14H10 -0.00/-0.03/-0.02, C16H10 +0.09/+0.07/+0.07, C24H12 -0.06/-0.06/-0.06."""
     r = A.AllainState(name, A.load_modes(name, states)).rates(A.set1_field())
+    record_gate(f"allain96_table4_{name}", {c: _dex(r[c], _table4(name, c)) for c in A.CHANNELS}, kind="reproduction",
+                paper="Allain+96 I", target="Table 4, Set 1", quantity="log10(ours/theirs) per channel",
+                tolerance="0.15 dex", paper_uncertainty="sensitivity only (<1 dex for N_C < 20)")
     for c in A.CHANNELS:
         assert abs(_dex(r[c], _table4(name, c))) < 0.15, (c, _dex(r[c], _table4(name, c)))
 

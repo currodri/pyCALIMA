@@ -47,14 +47,22 @@ E_PH = np.linspace(5.0, 13.6, 345)
 #: is measured on aromatic stretches only, and is assumed to hold for them as well.
 #: lab / DFT ratio of the CH stretch to CH oop intensity, -0.29 dex: the median of 35 neutrals in the matrix-isolation
 #: calibration (check_lab_band_strengths.py: PAHdb v4.00 6-31G* against PAHdb experimental v3.10), calibrated on
-#: neutrals and applied to every charge. Opt-in: the default ``stretch_scale`` is 1
+#: neutrals and applied to every charge. A matrix calibration, not for gas-phase emission (matrix and gas ratios
+#: disagree, Lemmens+23 Intro). Opt-in: the default ``stretch_scale`` is 1, decided on the PDRs4All refit (clean-up
+#: topic 8, D4): at 1 the model's 3.3/(11.0+11.2) is 0.70 of the observed for sourced_tdep (0.56-0.80 across the band
+#: conventions), and "gas" and "matrix" lower it to 0.5-0.6 for a 2-4 % lower rms; the deficit is open (UNRESOLVED U57),
+#: "gas" and "matrix" are brackets
 MATRIX_STRETCH_SCALE = 10.0 ** -0.29
 #: the former name of MATRIX_STRETCH_SCALE (until 2026-12)
 LAB_STRETCH_SCALE = MATRIX_STRETCH_SCALE
 #: the gas-phase counterpart, -0.17 dex (diagnostics/pahchem/check_gas_stretch_intensity.py): the median over
 #: naphthalene, anthracene, pyrene and coronene of log10 1/(1 + x), with x = +45 / +11 / +54 / +60 % the B3LYP/6-31G*
-#: C-H stretch intensities above the gas-phase experiment (Yang+17 section 2). It takes the oop intensities as right in
-#: absolute terms. Lemmens+23's oop/stretch factor 0.66 (-0.18 dex), from another method, agrees. The gas-phase 3 um band
+#: C-H stretch intensities above the gas-phase experiment (Yang+17 section 2). Yang+17 compare absolute stretch
+#: intensities, not stretch/oop: -0.17 dex holds only if the oop intensities are right in absolute terms, which no source
+#: tests. Lemmens+23's oop/stretch factor 0.66 (-0.18 dex, sect. 3.1) is measured on PAHdb v3.20 (B3LYP/4-31G); their
+#: ESI Table S2 gives the coronene family's 11.2/3.3 ratio within 4 % between 4-31G and 6-31G(d,p) (coronene 0.63 /
+#: 0.65, C54H18 0.53 / 0.52, C96H24 0.44 / 0.44), so it carries over to v4.00 (6-31G*, no p on H: assumed alike) and
+#: agrees with -0.17 dex; larger basis sets raise the ratio x1.4-1.5 (N07D). Mackie+22 find ~x2 (supports -0.29). The gas-phase 3 um band
 #: is redistributed by Fermi resonances (Maltseva+15/16), so a harmonic stretch scale is an average over the band.
 #: Calibrated on neutrals, applied to every charge; opt-in
 GAS_STRETCH_SCALE = 10.0 ** -0.17
@@ -98,15 +106,18 @@ class Params:
     # h2: West+18 Table 1 R15 perylene+, 4.58 +- 1.3 eV, dS 40 +- 69 (R22 DB[a,e]P: 4.46, 56); the direct channel only
     # (Castellanos+18a: H2 through aliphatic isomers dominates for N_C >= 32, not modelled)
     h2: tuple = (4.58, 40.0)
-    # population "charge_averaged" only: what an H or H2 loss leaves (clean-up topic 5a, F1; the user's D5 (c), opt-in
-    # until topic 8). "cold" (the default): the product starts cold, and every loss event removes one H or one H2.
-    # "sequential": the product keeps E - E0 - KER and may lose more H in the same event (``population.SeqCascade``),
-    # so the loss tables become rates of events removing n = 1 ... 4 H (``Population._seq_ladders``; n > 4 counted as 4
-    # and reported) and the chain takes -n jumps. ``loss_ker``: the kinetic energy each loss carries off, "klots" (k_B T
+    # population, both chains: what an H or H2 loss leaves (clean-up topic 5a, F1; the user's D5 (c), opt-in until topic
+    # 8). "sequential" (the default since topic 8, E2, the user's D1 "sequential + sinks"): the product keeps
+    # E - E0 - KER and may lose more H in the same event (``population.SeqCascade``), so the loss tables become rates of
+    # events removing n = 1 ... 4 H (``Population._seq_ladders``; n > 4 counted as 4 and reported), the chains take -n
+    # jumps (the joint chain the same events per charge, U27), and the emission cascades take the losses as sinks while
+    # the products re-emit (E1). "cold": the product starts cold, and every loss event removes one H or one H2. ``loss_ker``: the kinetic energy each loss carries off, "klots" (k_B T
     # of the product at E - E0, statistical: no PAH measurement besides Ling+95's MIKES KER of pyrene+, 0.24-0.35 eV for H
     # and 0.61 eV for H2, at microseconds and high excess energy), "zero" (the upper bound on further losses), or a
-    # number [eV] (a test hook: a huge one gives "cold")
-    loss_products: str = "cold"
+    # number [eV] (a test hook: a huge one gives "cold"). Ling+95 checked (p. 48: 0.35 / 0.24 / 0.61 eV, the second
+    # field-free region of a ZAB-2F, microseconds); Hansen+24: the KER is statistical at the product temperature, with
+    # the finite-heat-capacity correction E/2C
+    loss_products: str = "sequential"
     loss_ker: str | float = "klots"
     # the loss of an extra H of a super-hydrogenated state (both models; clean-up topic 5b, C1, C2):
     # - E0 (Z <= 0, Z > 0): Andrews+16 Table 2 from Bauschlicher & Ricca 2014 (C96H25, duo H); the lowest published value
@@ -136,6 +147,10 @@ class Params:
     # HBC, TD-LDA -0.43 / 0.46 eV (clean-up topic 2, D1); "octopus_library_tdlda" keeps TD-LDA's positions), Berne+22's Malloci+07 average per C at 5-30 eV with Li & Draine outside ("malloci_average", the default from 2026-10-26),
     # or "li_draine" everywhere (before); these two are deprecated (DEPRECATED_UV_CROSS_SECTIONS)
     uv_cross_section: str = "octopus_library"
+    # population only: the ions' absorption below 1.8 eV (``photo.NIR_IONS``; clean-up topic 8, J1, the user's D6): "octopus"
+    # (the default, the UV model's own), "dl07" (DL07's Mattioda-based near-IR law, an opt-in bracket) or "cut_1p1" (none
+    # below 1.12 eV, an opt-in bracket); keyed into ``photo.uv_model_key``
+    nir_ions: str = "octopus"
     ir_scale: float = 1.0                    # ad hoc sensitivity factor on every IR Einstein A (scaled_einstein_a); not an RF proxy
     yield_model: str = "jochims"             # or "lepage": Le Page+01's law in Montillaud+13's eV form (both models; Population ramps it to unity above 13.6 eV; until clean-up topic 3 C2 Population took eq. 14 as printed, photo.yield_lepage2001(form="lepage01"))
     yield_cation: str = "wenzel"             # Z = +1 where Wenzel+20 applies (N_C >= 32, IP2 < 11.3); or "jochims"
@@ -343,6 +358,12 @@ class Params:
     # thresholds of each N_H shifted by ip_shift_per_h (population, "Joint hydrogenation")
     hydrogen_chain: str = "charge_averaged"
     superh_levels: int = 4
+    # population "joint" only: the IR of the super-hydrogenated states N_H0 + j (clean-up topic 8, I1; the user's D5).
+    # "parent" (the default): they emit on the parent's modes (``emission_weights`` folds them into N_H0). "ch_split"
+    # (opt-in): each level its own cascade on the parent's modes with the aromatic C-H stretches' A x (N_H0 - j) / N_H0
+    # and 2j aliphatic C-H stretches at 2850-2950 cm^-1, each of r_z x the parent's mean aromatic A per bond
+    # (population.SUPERH_ALIPHATIC_RATIO: Yang+20 Table 9)
+    superh_emission: str = "parent"
     # population "joint" only: H addition to the intact and super-hydrogenated anions (N_H >= N_H0). Demarais+12 saw AD
     # only on dehydrogenated anions (C14H9- + H -> C14H10- "is not observed", flow tube at ~0.5 Torr He); Andrews+16 use
     # AD for anions; nothing is measured for H + intact anions. "none" (the default since clean-up topic 5b, the user's
@@ -483,8 +504,8 @@ class Environment:
 #: Recurrent fluorescence: parent -> {Z: Malloci+07 TD-DFT cross-section file of that cation}.
 #: The levels are its bands at 0.5-3.1 eV, one per band at the peak, with the integrated f
 #: (photo.rf_levels_from_cross_section): C24H12+ (0.60 eV, 4.8e-4), (1.70, 0.068), (2.10, 0.008),
-#: (2.85, 0.068); C54H18+ (1.05, 0.076), (2.40, 1.08). Equilibrium-geometry values, which Subramani+25
-#: find underestimate measured RF: a lower bound. ``malloci2007`` also holds the dications of both
+#: (2.85, 0.068); C54H18+ (1.05, 0.076), (2.40, 1.08). Equilibrium-geometry values, which "severely underestimate"
+#: measured RF (Subramani+25 sect. 2; their trajectory-averaged D1 f of two C12H8 cations are x3 and x30 TD-DFT's): a lower bound. ``malloci2007`` also holds the dications of both
 #: (and spectra of 38 more cations); no spectrum exists for C96H24+, so RF is off there
 #: (docs/physics/pah-photophysics/open-questions.md).
 RF_SPECTRA = {"C24": {1: "coronene"}, "C54": {1: "circumcoronene"}}      # malloci2007-spectra names
@@ -631,7 +652,7 @@ class BaselineModel:
             if "neutral_pe" not in self._cm:             # the neutral's radiative P(E) under Draine G0 = 1
                 cm = energy_me.CascadeModel(self.species.freqs_cm, scaled_einstein_a(self.species, self.p),
                                             e_max_cm=16.0 * dos.CM_PER_EV, de_cm=10.0, grain_cm=1.0)
-                sigma = photo.sigma_uv(self.nc, 0, E_PH, self.p.uv_cross_section)
+                sigma = photo.sigma_uv(self.nc, 0, E_PH, photo.uv_model_key(self.p.uv_cross_section, self.p.nir_ions))
                 _, h = self._absorption(fields.draine1978(g0=1.0), sigma, 0, self.nh0)
                 self._cm["neutral_pe"] = (cm.energy_cm, cm.steady_state(E_PH, h, {}).probability)
             akey = ("attachment", grid_excess_cm(temperature_k))     # the grid holds the electrons' Maxwellian
@@ -723,7 +744,7 @@ class BaselineModel:
         field = env.field()
         out = {}
         for z in self.charges:
-            sigma = photo.sigma_uv(self.nc, z, E_PH, self.p.uv_cross_section) * self.p.sigma_scale
+            sigma = photo.sigma_uv(self.nc, z, E_PH, photo.uv_model_key(self.p.uv_cross_section, self.p.nir_ions)) * self.p.sigma_scale
             for nh in self.nh_values:
                 y, h = self._absorption(field, sigma, z, nh)
                 ch = self._channels(nh, z)
@@ -782,7 +803,7 @@ class BaselineModel:
                 pick = np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)
                 self._cm[key] = (cm, population._bare_rates(sp.freqs_cm, E, counts, pick, 0.0, channels))
             cm, k = self._cm[key]
-            sigma = photo.sigma_uv(self.nc, z, E_PH, self.p.uv_cross_section) * self.p.sigma_scale
+            sigma = photo.sigma_uv(self.nc, z, E_PH, photo.uv_model_key(self.p.uv_cross_section, self.p.nir_ions)) * self.p.sigma_scale
             _, h = self._absorption(field, sigma, z, 0)
             r = cm.steady_state(E_PH, h, k).rates
             out[z] = float(sum(n * r[name] for name, n, *_ in channels))
@@ -864,7 +885,10 @@ PERTURBATIONS = {
     "rate form: Andrews Arrhenius-T_e": ({"rate_form": "arrhenius_te"}, None),
     "mode set: stripped per state": ({"modes": "stripped"}, None),
     "UV cross section x0.5 / x2": ({"sigma_scale": 0.5}, {"sigma_scale": 2.0}),
-    "IR x3 (ad hoc; anharmonic emission <~ x2, Stockett+25)": (None, {"ir_scale": 3.0}),
+    # ``ir_scale`` changes the cooling rates (their competition with the losses and RF, the multiphoton heating), not
+    # the energy a closed cascade radiates
+    "IR x3 (ad hoc rate sensitivity; harmonic IR cooling rates match storage-ring data within ~2, Stockett+23/25; "
+    "anharmonic enhancement positive but unquantified)": (None, {"ir_scale": 3.0}),
     "recurrent fluorescence off": ({"recurrent_fluorescence": False}, None),
     "ionisation yield: Le Page": ({"yield_model": "lepage"}, None),
     "cation ionisation yield: Jochims": ({"yield_cation": "jochims"}, None),

@@ -1,6 +1,6 @@
 """CosmicPAH-IRDB (IRAP Toulouse): temperature laws of PAH IR bands and the spectra behind them.
 
-The database of Demyk et al. (2026, arXiv:2607.16018) holds gas-phase
+The database of Demyk et al. (2026, A&A 715, A412; arXiv:2607.16018) holds gas-phase
 absorption spectra of pyrene and four aliphatic pyrenes at 423-673 K, and per
 band and component the anharmonicity laws::
 

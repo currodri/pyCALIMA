@@ -143,7 +143,7 @@ def main():
         bands = {b: w for b, w in FP.WINDOWS.items() if b != "3.3"}
         shape = ("kurucz", 40000)
         pop = population.Population(lib, bands, cache_dir=_paths.get_model_data_dir() / "pahchem_population_basis")
-        _, _, B = pop._stack(shape)
+        B = pop._stack_bands(shape)
         emitted = np.zeros(B.shape[:2])
         for i, mol in enumerate(lib):
             for z in mol.charges:

@@ -11,7 +11,7 @@
 [card]
 name = "Allain1996"
 bib_key = "Allain1996a"
-citation = "Allain, Leach & Sedlmayr 1996, A&A 305, 602 (I: C2H2 loss) and A&A 305, 616 (II: ionisation and hydrogenation states)"
+citation = "Allain, Leach & Sedlmayr 1996, A&A 305, 602 (I: C2H2 loss; bibcode 1996A&A...305..602A) and A&A 305, 616 (II: ionisation and hydrogenation states; 1996A&A...305..616A); no DOI exists (Crossref)"
 read_from = "ADS full-text scans (1996A&A...305..602A, 1996A&A...305..616A), every page of both papers, tables zoomed at 300 dpi"
 status = "draft"
 companion_bib_key = "Allain1996b (paper II; not yet in refs.bib)"
@@ -41,6 +41,7 @@ set1_check = "check: eq. 19 as printed gives 4.2e7 at 3 eV and 1.7e6 at 5 eV, wh
 set2 = "Gondhalekar, Phillips & Wilson 1980 over 4.5-13.3 eV, extended to 2.8-13.6 eV with Mathis et al. 1983 (I Sect. 3.1); shown only in I Fig. 5, no table"
 set2_source = "I Sect. 3.1, Fig. 5; II Sect. 2.3"
 set2_confidence = "A"
+set2_grade_note = "A for the Gondhalekar+80 part (4.5-13.3 eV); C for the Mathis+83 extension to 2.8-4.5 eV (topic 10 audit, 2026-12-27)"
 set_ratio = { value = 1.6, unit = "Set 1 / Set 2 rates", source = "I Sect. 3.2", confidence = "C" }
 chi = "chi multiplies the Set 2 (Gondhalekar) photon flux (II Table 4 note 3; I Sect. 4). It is not Habing G0; the papers give no chi -> G0 conversion"
 paperII_field = "Set 2 only, scaled by chi (II eq. 6)"
@@ -75,7 +76,7 @@ ip_cations = "about 13 eV (Leach 1986, Tobita+94); cation ionisation neglected i
 ion_yield = "Y_ion = 0 (E < IP); 0.10 (E - IP)/(8.90 - IP) on [IP, 8.9]; 0.25 E - 2.125 on [8.9, 11]; 0.0596 E - 0.03 on [11, 13.6]  (E in eV; I eq. 11)"
 ion_yield_source = "I eq. 11, interpolated from Verstraete+90 pyrene and coronene; size independent"
 ion_yield_confidence = "D"
-ion_yield_check = "check: continuous at 8.9 eV (0.100) and 11 eV (0.625/0.626); Y_ion(13.6) = 0.78"
+ion_yield_check = "check: continuous at 8.9 eV (0.100) and 11 eV (0.625/0.626); Y_ion(13.6) = 0.78 by eqs. 11-12, against 0.75 at the Lyman limit in the text: the paper is internally inconsistent"
 ion_yield_cations = "linear increase with internal energy (Jochims+94b, in prep.); no numbers given (II Sect. 2.1)"
 ionisation_energy_partition = "not stated; in eq. 17 k_ion = Y_ion k_tot, so the ionising fraction of photons heats nothing"
 
@@ -92,7 +93,8 @@ S1_T1_s = [7.8e6, 2.5e3, 1.1e7, 3.0e4, 2.1e6]
 S1_S0_s = [4.0e4, 2.0e5, 1.0e6, 3.0e5, 4.0e5]
 T1_S0_s = [2.9e-2, 3.9e-1, 2.2e1, 2.0e0, 1.2e1]
 source = "I Table 2"
-confidence = "A"
+confidence = "C"
+grade_note = "A -> C (topic 10 audit, 2026-12-27): mostly solution-phase rates (Birks 1970, Lim 1985) used at excess energy"
 note = "rates at zero excess energy; mostly from solution data (I Sect. 2.3)"
 
 [photophysics.excess_energy_laws]

@@ -1,4 +1,4 @@
-"""Demyk+26 (arXiv:2607.16018): single-photon IR emission of 6H- and Me-pyrene with temperature-dependent bands.
+"""Demyk+26 (A&A 715, A412; arXiv:2607.16018): single-photon IR emission of 6H- and Me-pyrene with temperature-dependent bands.
 
 Their Sect. 2.4 model, on pahchem's cascade (method card ``demyk2026.toml``):
 

@@ -162,21 +162,29 @@ def population_chains(pop, env):
     the deposits, the protons past an emission-limited ladder top and the hot ions' knock-outs. Its steady state is the
     population's (tests/test_pahchem_hydrogen_tracking.py). It has no super-hydrogenated states, and one set of charge
     fractions below N_H0. ``Population.joint_networks`` (``Params.hydrogen_chain = "joint"``) gives the joint
-    (Z, N_H) networks instead, with super-hydrogenated states and a charge per N_H. Not with ``Params.loss_products =
-    "sequential"`` (raises): PAHNetwork has no -n jumps."""
+    (Z, N_H) networks instead, with super-hydrogenated states and a charge per N_H. With ``Params.loss_products =
+    "sequential"`` the loss events by outcome (``Population._h_jump_rates``: n H removed, h of them as H2), each a
+    process "loss of n H (h as H2)" of dN_H = -n (clean-up topic 8, E2; "H loss" and "H2 loss" are n = 1 and one H2)."""
     from pycalima.pahchem import population as P
 
-    if pop.p.loss_products != "cold":
-        raise NotImplementedError("population_chains with loss_products='sequential': its -n jumps are not built "
-                                  "(clean-up topic 5a, F1)")
     lh, lh2, k_add, per_mol, per_h = pop._chain_terms(env)
+    jumps = pop._h_jump_rates(env, lh, lh2, per_mol, per_h) if pop.p.loss_products == "sequential" else None
     out = []
     for s, mol in enumerate(pop.library):
-        kH, kH2 = P._chain_rates(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], per_mol[s], per_h[s])
         nh = np.arange(mol.nh + 1)
         net = PAHNetwork((0,), nh)
-        net.add("H loss", kH[None, :], dnh=-1)
-        net.add("H2 loss", kH2[None, :], dnh=-2, h2_released=1)
+        if jumps is None:
+            kH, kH2 = P._chain_rates(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], per_mol[s], per_h[s])
+            net.add("H loss", kH[None, :], dnh=-1)
+            net.add("H2 loss", kH2[None, :], dnh=-2, h2_released=1)
+        else:
+            K = jumps[s]
+            net.add("H loss", K[:, 0, 0][None, :], dnh=-1)
+            net.add("H2 loss", K[:, 1, 1][None, :], dnh=-2, h2_released=1)
+            for n in range(1, K.shape[1] + 1):
+                for h in range(K.shape[2]):
+                    if (n, h) not in ((1, 0), (2, 1)) and K[:, n - 1, h].any():
+                        net.add(f"loss of {n} H ({h} as H2)", K[:, n - 1, h][None, :], dnh=-n, h2_released=h)
         net.add("H addition", np.where(nh < mol.nh, k_add[s], 0.0)[None, :], dnh=+1)
         out.append(net)
     return out

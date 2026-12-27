@@ -133,6 +133,12 @@ source_suffix = {".rst": "restructuredtext", ".md": "myst-nb", ".ipynb": "myst-n
 root_doc = "index"
 language = "en"
 
+# Numbered figures, tables, code listings, and hyperlinkable equations site-wide.
+numfig = True
+numfig_secnum_depth = 0
+numfig_format = {"figure": "Figure %s"}
+math_eqref_format = "Eq. ({number})"
+
 # Required for the :template: option in api/*.md to resolve
 # "autosummary/module.rst"; without it autosummary falls back to its built-in
 # template, which omits :members:.
