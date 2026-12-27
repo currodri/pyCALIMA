@@ -1384,7 +1384,7 @@ def test_vectorised_charges_equal_the_scalar_chain():
 
 def test_h_loss_table_interpolates_the_multiphoton_steady_state():
     """The state's own H-loss table (``StateBasis.ladder_h[0]``) per unit G0 does not fall with G0, and ``_interp_g0`` of
-    the H-only multiphoton steady state on the G0 nodes is the direct steady state at a midpoint within 5 % (until
+    the H-only multiphoton steady state on the G0 nodes is the direct steady state at a midpoint within 0.1 % (until
     clean-up topic 9, C1, this was the basis's own ``k_h`` table, now retired)."""
     from pycalima.pahchem import energy_me, photo, rates
 
@@ -1408,7 +1408,8 @@ def test_h_loss_table_interpolates_the_multiphoton_steady_state():
     table = np.array([cm.steady_state(population.E_DEP, g * h, {"H": k}).rates["H"]
                       for g in population.g0_nodes(shape)])
     direct = cm.steady_state(population.E_DEP, g0 * h, {"H": k}).rates["H"]
-    assert float(pop._interp_g0(table, g0, shape)) == pytest.approx(direct, rel=0.05)
+    # 1e-5 here with PCHIP (clean-up topic 9, F1); 5 % was the log-log chord's tolerance (review R11)
+    assert float(pop._interp_g0(table, g0, shape)) == pytest.approx(direct, rel=1e-3)
 
 
 def test_basis_disk_cache_round_trips(tmp_path):

@@ -869,7 +869,8 @@ class _ByteLRU(OrderedDict):
 
 #: ``escape_table`` and ``deposit_response`` results of this process, keyed by what they depend on, so that every
 #: Population shares them (populations differing only in other parameters, the tests, the checks' on/off pairs);
-#: each bounded to MEMO_BYTES, least recently used out (clean-up topic 9, A6)
+#: each bounded to MEMO_BYTES, least recently used out (clean-up topic 9, A6). The bound is per memo: the seven
+#: ``_ByteLRU``s of this module may hold 7 x MEMO_BYTES (1.75 GiB) together, in each pool worker too (review R9)
 MEMO_BYTES = 256 * 2**20
 _ESCAPE_TABLES, _RESPONSE_MEMO = _ByteLRU(MEMO_BYTES), _ByteLRU(MEMO_BYTES)
 _RESPONSE_SEQ_MEMO = _ByteLRU(MEMO_BYTES)  # ``_response_seq_key`` -> ``deposit_response_seq``
@@ -4655,7 +4656,10 @@ def _warn_no_rf():
 TDEP_WINDOW_SHAPES = 3
 #: the Draine shapes with old-star light (("draine", optical_isrf / G0): one per G0) whose per-shape arrays a Population
 #: keeps in ``_arrays`` and its molecules' ``_cache``; the least recently used one's are dropped past it (rebuilt,
-#: bitwise, if it comes back; clean-up topic 9, D4: a G0 scan of such cells grew without bound)
+#: bitwise, if it comes back; clean-up topic 9, D4: a G0 scan of such cells grew without bound). Only those: the Draine
+#: shapes with a cut (("draine", r, e_min)) and the "sum" shapes of the zeta > 0 cells (one per G0 and zeta, CR-UV per
+#: G0, ``_cell_env``) are not bounded, so a scan over them (``export_pah_tables.export_v2``'s G0 x zeta axes: ~7x the
+#: builds of its zeta = 0 nodes) keeps every one (review R5, open)
 DRAINE_SHAPES_KEPT = 4
 
 

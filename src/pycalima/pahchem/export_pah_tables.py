@@ -300,7 +300,7 @@ def export_v2(bins, output_dir, axes=None, params=None, library=None, cache_dir=
     """Write one pahchem-nd v2 table per bin (the module docstring): ``bins`` [(label, nc_min, nc_max)], N_C in
     [nc_min, nc_max) (``group_tables.nc_range_weights``); ``library`` the population's raw library (``library_v400()``
     by default); ``cache_dir`` the population's table cache. Returns the paths written."""
-    from pycalima.pahchem import population
+    from pycalima.pahchem import cr_uv, population
     from pycalima.pahchem._keys import table_stamp
     from pycalima.pahchem.baseline import Params
     from pycalima.pahchem.group_tables import nc_range_weights
@@ -325,7 +325,8 @@ def export_v2(bins, output_dir, axes=None, params=None, library=None, cache_dir=
                   f"# Bin: {label}; {len(mols)} PAHdb v4.00 molecules with {lo} <= N_C < {hi}, equal weights: "
                   + ", ".join(m.name for m in mols),
                   "# Physics: pahchem.population (charge-averaged chain, its defaults); Draine 1978 x G0, no old stars, "
-                  "to 13.6 eV; n(H) = nH; no ions",
+                  f"to 13.6 eV; n(H) = nH; no ions; the CR-UV field of the zeta > 0 nodes at x(H2) = {cr_uv.X_H2_REF:g} "
+                  "(cr_uv.X_H2_REF, its reference gas; the H chemistry takes atomic gas)",
                   "# Units: log_k_carbon log10(C atoms lost s^-1 / 2), log_k_fold log10(fold events s^-1) (floor -100); "
                   "f_* shares; h2_per_pah_per_s [s^-1]",
                   f"# Stamp: {table_stamp(params)}"]

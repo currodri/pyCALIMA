@@ -257,8 +257,8 @@ def _malloci_coronene_cation():
 def test_population_rf_closes_the_energy_and_lowers_h_loss():
     """Malloci's coronene+ levels injected into C24H12+'s basis: emitted IR + RF power = absorbed + recombination,
     the ladder's H loss with RF <= without at every G0 node and well below it at G0 = 1 (the retired StateBasis.k_h gave
-    0.47 there, as the code review's c05 found; ladder_h[0], which competes with H2/C2H2 loss, gives 0.57: a check, not a
-    pin), and the ladder's states close too."""
+    0.47 there, as the code review's c05 found; ladder_h[0], which competes with H2/C2H2 loss, gives 0.565: a check
+    within 0.03), and the ladder's states close too."""
     levels = _malloci_coronene_cation()
     _, plain = _coronene_cation_inputs()
     _, with_rf = _coronene_cation_inputs(levels)
@@ -270,7 +270,7 @@ def test_population_rf_closes_the_energy_and_lowers_h_loss():
             assert e.sum() + r == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
     assert np.all(b1.ladder_h <= b0.ladder_h * (1 + 1e-12))
     i1 = list(population.K_H_G0_GRID).index(1.0)                 # the state's own H loss (StateBasis.k_h until topic 9 C1)
-    assert b1.ladder_h[0][i1] / b0.ladder_h[0][i1] < 0.8
+    assert b1.ladder_h[0][i1] / b0.ladder_h[0][i1] == pytest.approx(0.57, abs=0.03)       # review R11: 0.565
     assert population._basis_key(with_rf) != population._basis_key(plain)
 
 
