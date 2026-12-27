@@ -556,7 +556,7 @@ def test_c2h2_loss_and_proton_emission_open_where_their_physics_allows():
     from dataclasses import replace
 
     from pycalima.pahchem import dos, impact
-    from pycalima.pahchem.baseline import Params
+    from pycalima.pahchem.baseline import Params, c2h2_peri_channel
 
     lib = _library()
     p = Params()
@@ -565,7 +565,7 @@ def test_c2h2_loss_and_proton_emission_open_where_their_physics_allows():
     names = lambda m, z: [c[0] for c in population.loss_extras(population.extend_ladder(m), z, m.nh, p)]   # noqa: E731
     assert "C2H2" in names(cata, 1) and "C2H2" in names(cata, 2) and "C2H2" in names(peri, 1)
     e0 = lambda m, z, q: dict((c[0], c[1]) for c in population.loss_extras(population.extend_ladder(m), z, m.nh, q))  # noqa: E731
-    assert e0(peri, 1, p)["C2H2"] == p.c2h2_peri[0] > e0(cata, 1, p)["C2H2"]
+    assert e0(peri, 1, p)["C2H2"] == c2h2_peri_channel(peri.nc, 1, p.c2h2_peri)[0] > e0(cata, 1, p)["C2H2"]
     assert "C2H2" not in e0(peri, 1, replace(p, c2h2_peri=None))
     assert "C2H2" not in names(cata, 0) and "C2H2" not in names(cata, -1)
     assert "Hp" not in names(peri, 0) and "Hp" in names(peri, 1)
