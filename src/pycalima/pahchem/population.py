@@ -4649,6 +4649,26 @@ TDEP_WINDOW_SHAPES = 3
 DRAINE_SHAPES_KEPT = 4
 
 
+#: what ``Population.map_cells`` computes per cell
+MAP_CELL_QUANTITIES = ("charge_matrix", "emission_weights", "band_fluxes")
+#: the population a ``map_cells`` worker serves (inherited on fork, built by ``_map_init`` otherwise)
+_MAP_POP = None
+
+
+def _map_init(spec):
+    """A ``map_cells`` worker's start: its bases run serially, and without fork it builds its population from ``spec``,
+    the constructor's arguments (``Population._spec``)."""
+    global _MAP_POP
+    os.environ["CALIMA_WORKERS"] = "1"
+    if spec is not None:
+        given, windows, local, de_cm, e_max_ev, params, cache_dir, deh, convention, deep = spec
+        _MAP_POP = Population(given, windows, local, de_cm, e_max_ev, params, cache_dir, deh, convention, deep)
+
+
+def _map_cell(env, what):
+    return {w: getattr(_MAP_POP, w)(env) for w in what}
+
+
 class Population:
     """Band fluxes, charge and intact fractions of a library at an environment (module docstring).
 
@@ -4670,6 +4690,9 @@ class Population:
 
         self.band_convention = band_conventions.get(band_convention)
         given = list(library)
+        # the constructor's arguments, from which ``map_cells``' spawned workers build their own population
+        self._spec = (given, dict(windows_um), tuple(local), de_cm, e_max_ev, params, cache_dir,
+                      dehydrogenated_emission, band_convention, deep_emission)
         if params.charge_ladder not in ("cold_limit", "library"):
             raise ValueError(f"charge_ladder must be 'cold_limit' or 'library', not {params.charge_ladder!r}")
         if params.hydrogen_chain not in ("charge_averaged", "joint"):
@@ -7856,6 +7879,37 @@ class Population:
     def _bare_share(self, env):
         """p0[s]: the bare skeleton's share f(N_H = 0) of each molecule's hydrogenation chain at ``env``."""
         return np.array([float(c[0]) for c in self._chain_distributions(env)])
+
+    def map_cells(self, envs, what=MAP_CELL_QUANTITIES, workers=None, start_method=None):
+        """[{name: self.name(env)} for env in envs], ``name`` over ``what`` (a subset of MAP_CELL_QUANTITIES), the cells
+        shared out in contiguous chunks to a pool of ``default_workers(workers)`` processes (clean-up topic 9, D3); one
+        worker or one cell runs here. Each worker builds the bases its cells need, through the disk cache
+        (``cache_dir``) when there is one, so give a population a cache before pooling; order the cells by field shape
+        so that a worker's chunk reuses its memos. With the "fork" start method (``start_method``, else
+        multiprocessing's default: "fork" on Linux before Python 3.14, "spawn" on macOS) the workers inherit this
+        population and its memos; with "spawn" or "forkserver" each builds a fresh one from the constructor's arguments
+        and rebuilds the memos it needs. The workers' bases run serially inside them ($CALIMA_WORKERS = 1). The
+        results equal the serial calls bitwise; this population's memos do not learn the pooled cells."""
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+
+        envs, what = list(envs), tuple(what)
+        bad = [w for w in what if w not in MAP_CELL_QUANTITIES]
+        if bad:
+            raise ValueError(f"map_cells computes {MAP_CELL_QUANTITIES}, not {bad}")
+        workers = min(default_workers(workers), len(envs))
+        if workers <= 1:
+            return [{w: getattr(self, w)(env) for w in what} for env in envs]
+        ctx = mp.get_context(start_method)
+        global _MAP_POP
+        _MAP_POP = self                                    # what forked workers inherit
+        spec = None if ctx.get_start_method() == "fork" else self._spec
+        try:
+            with ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_map_init,
+                                     initargs=(spec,)) as ex:
+                return list(ex.map(_map_cell, envs, [what] * len(envs), chunksize=-(-len(envs) // workers)))
+        finally:
+            _MAP_POP = None
 
     @_in_cell
     def band_fluxes(self, env):

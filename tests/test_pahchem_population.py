@@ -2957,3 +2957,32 @@ def test_draine_old_star_shapes_are_kept_lru_and_rebuild_bitwise(monkeypatch):
     for a, b, c in zip(first, again, want):
         assert all(np.array_equal(u, v) and np.array_equal(u, w) for u, v, w in zip(flat(a), flat(b), flat(c)))
 
+
+
+def _leaves(x):
+    if isinstance(x, dict):
+        return [v for k in sorted(x, key=repr) for v in [repr(k)] + _leaves(x[k])]
+    if isinstance(x, (tuple, list)):
+        return [v for e in x for v in _leaves(e)]
+    return [np.asarray(x)]
+
+
+@pytest.mark.parametrize("start_method", ["fork", "spawn"])
+def test_map_cells_pool_equals_the_serial_calls_bitwise(start_method):
+    """Clean-up topic 9, D3: ``map_cells`` over 12 cells (2 shapes) in 2 workers of a fresh population (forked: its
+    memos inherited, empty here; spawned: a population rebuilt from the constructor's arguments) gives bitwise what the
+    serial calls give."""
+    import multiprocessing as mp
+
+    if start_method not in mp.get_all_start_methods():
+        pytest.skip(f"no {start_method} start method here")
+    mol = next(m for m in _library() if m.nc <= 24)
+    cells = [Environment(f"c{i}", g0, 1e3, n_e, 100.0, ts) for i, (ts, g0, n_e) in
+             enumerate((ts, g0, n_e) for ts in (None, 40000) for g0 in (10.0, 100.0, 1e3) for n_e in (0.1, 1.0))]
+    serial = population.Population([mol], WINDOWS, cache_dir=_cache_dir()).map_cells(cells, workers=1)
+    pooled = population.Population([mol], WINDOWS, cache_dir=_cache_dir()).map_cells(cells, workers=2,
+                                                                                    start_method=start_method)
+    assert len(pooled) == len(serial) == 12 and all(set(r) == set(population.MAP_CELL_QUANTITIES) for r in pooled)
+    for a, b in zip(serial, pooled):
+        la, lb = _leaves(a), _leaves(b)
+        assert len(la) == len(lb) and all(np.array_equal(u, v) for u, v in zip(la, lb))
