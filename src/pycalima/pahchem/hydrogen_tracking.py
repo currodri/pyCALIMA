@@ -1,5 +1,7 @@
 """Tabulate or track the hydrogen of PAHs? Timescales, fast charge, a one-scalar closure, parcels.
 
+**GSD-facing, no RAMSES reader** (clean-up topic 9, G2, the user's D2: kept for the GSD tests and diagnostics).
+
 A diagnostic: no RAMSES path since 2026-11-24 (RAMSES solves the PAH hydrogenation in equilibrium per cell); kept for
 the paused GSD side and the studies in diagnostics/gsd/. The PAH half of test P2 of the carbon-carrier plan (the a-C(:H) half is ``gsd.hydrogen``). A PAH family is a (Z, N_H)
 ``network.PAHNetwork`` (``baseline.BaselineModel.network``, ``montillaud13.Montillaud13.network``, ...); these tools

@@ -1928,9 +1928,12 @@ def test_chain_reproduces_the_baseline_network_given_its_rates():
     base = BaselineModel("C54", sp[0], Params(uv_cross_section="malloci_average"), anion=sp[-1])
     nc, nh0, n_solo = PARENTS["C54"]
     # recorded with the Malloci average (0.000 and 0.650 with Li & Draine; only the cross section changed), which this test pins: the
-    # library default gives other values (the check is that the chain follows the network for whatever the rates are)
-    for env, expected in ((Environment("Atomic most", 7.1e4, 5e4, 10.0, 722.0, 40000), 0.025),
-                          (Environment("DF3 most", 5e3, 3.5e3, 0.49, 661.0, 40000), 0.880)):
+    # library default gives other values (the check is that the chain follows the network for whatever the rates are).
+    # Since clean-up topic 9 (G2, C19) BaselineModel takes the ladder's thresholds: f_net 0.019 -> 0.032 (atomic) and
+    # 0.875 -> 0.892 (DF3). The charge-averaged chain sits x1.7-1.8 above the network in the atomic cell under both
+    # (0.032 vs 0.019 before, 0.057 vs 0.032 now): its tolerance there is 0.03, 0.02 in DF3
+    for env, expected, tol in ((Environment("Atomic most", 7.1e4, 5e4, 10.0, 722.0, 40000), 0.032, 0.03),
+                               (Environment("DF3 most", 5e3, 3.5e3, 0.49, 661.0, 40000), 0.892, 0.02)):
         pr = base.photo_rates(env)
         net = base.network(pr, env)
         fss = net.steady_state()
@@ -1941,7 +1944,7 @@ def test_chain_reproduces_the_baseline_network_given_its_rates():
         k_add = sum(fz[z] * (1.4e-10 if z > 0 else neutral) * env.n_h for z in base.charges)
         f_net = net.hydrogenation_fractions(fss)[nh0]
         assert f_net == pytest.approx(expected, abs=0.01)
-        assert population._chain_distribution(nh0, n_solo, lh, lh2, k_add)[nh0] == pytest.approx(f_net, abs=0.02)
+        assert population._chain_distribution(nh0, n_solo, lh, lh2, k_add)[nh0] == pytest.approx(f_net, abs=tol)
 
 
 def _hydrogenation_pair():

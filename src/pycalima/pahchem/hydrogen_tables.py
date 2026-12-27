@@ -1,5 +1,7 @@
 """Equilibrium tables of the PAH hydrogenation state, per molecular bin, from pahchem's joint (Z, N_H) chain.
 
+**GSD-facing, no RAMSES reader** (clean-up topic 9, G2, the user's D2: kept for the GSD tests and diagnostics).
+
 No RAMSES reader since 2026-11-24: RAMSES solves the PAH hydrogenation in equilibrium per cell (the charge-averaged
 chain), superseding the tables of the 2026-11-15 decision. Kept for the paused GSD side (``gsd/pah_kernels.py`` uses
 the joint APIs; its test uses ``library()``) and diagnostics. A bin is a set of PAHdb molecules with weights (``group_tables.nc_range_weights``, or any other). At each node of the
