@@ -1558,11 +1558,17 @@ def test_populations_without_a_cache_share_their_bases():
 
 
 def test_pools_default_to_at_most_eight_workers_unless_calima_workers_says(monkeypatch):
+    """... of the cores the process may run on: its affinity where the OS has one (a taskset; clean-up topic 9, D3),
+    else os.cpu_count."""
     monkeypatch.delenv("CALIMA_WORKERS", raising=False)
+    monkeypatch.delattr(population.os, "sched_getaffinity", raising=False)
     monkeypatch.setattr(population.os, "cpu_count", lambda: 64)
     assert population.default_workers() == population.POOL_WORKERS_MAX == 8 and population.default_workers(3) == 3
     monkeypatch.setattr(population.os, "cpu_count", lambda: 2)
     assert population.default_workers() == 2
+    monkeypatch.setattr(population.os, "cpu_count", lambda: 64)
+    monkeypatch.setattr(population.os, "sched_getaffinity", lambda pid: {160, 161, 162}, raising=False)
+    assert population.default_workers() == 3
     monkeypatch.setenv("CALIMA_WORKERS", "32")
     assert population.default_workers() == 32 and population.default_workers(1) == 1
 

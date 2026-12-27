@@ -212,11 +212,16 @@ POOL_WORKERS_MAX = 8
 
 
 def default_workers(workers=None):
-    """``workers`` if given, else $CALIMA_WORKERS, else min(POOL_WORKERS_MAX, the cores)."""
+    """``workers`` if given, else $CALIMA_WORKERS, else min(POOL_WORKERS_MAX, the cores this process may run on: its
+    affinity, ``os.sched_getaffinity``, where the OS has one, so a ``taskset`` is respected; else ``os.cpu_count``;
+    clean-up topic 9, D3)."""
     if workers is not None:
         return int(workers)
     env = os.environ.get("CALIMA_WORKERS")
-    return int(env) if env else min(POOL_WORKERS_MAX, os.cpu_count() or 1)
+    if env:
+        return int(env)
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    return min(POOL_WORKERS_MAX, cores)
 
 
 #: the work [s] done in this process before the rest of a batch goes to a pool (``_run_jobs``): a pool's start and its
