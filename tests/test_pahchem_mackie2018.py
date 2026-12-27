@@ -4,6 +4,7 @@ polyad's uncoupled limit, and 6H-pyrene's CH stretches against their supplement 
 import numpy as np
 import pandas as pd
 import pytest
+from _gates import record_gate
 
 from pycalima import _paths
 from pycalima.pahchem import mackie2018 as M
@@ -49,4 +50,8 @@ def test_6h_pyrene_ch_stretches_are_mackie18s_cascade():
     for ev, limit in ((3, 0.13), (9, 0.15)):
         s = M.run(ff, float(ev), inten).spectrum_distribution(grid)
         m = d[(d.molecule == "123678-hexahydropyrene") & (d.e_uv_ev == ev)]
-        assert np.sqrt(np.mean((np.interp(m.nu_cm, grid, s / s.max()) - m.intensity) ** 2)) < limit, ev
+        rms = np.sqrt(np.mean((np.interp(m.nu_cm, grid, s / s.max()) - m.intensity) ** 2))
+        record_gate(f"mackie2018_6h_pyrene_{ev}eV", rms, kind="regression", paper="Mackie+18",
+                    target="supplement cascade spectra, CH stretches", quantity="rms of the peak-normalised spectrum",
+                    tolerance=f"< {limit} (2026-10-21 level)", paper_uncertainty="none stated")
+        assert rms < limit, ev

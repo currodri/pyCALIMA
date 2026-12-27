@@ -6,6 +6,7 @@ The figure gates need the CosmicPAH-IRDB laws (``calima-fetch-data fetch cosmicp
 import numpy as np
 import pandas as pd
 import pytest
+from _gates import record_gate
 
 from pycalima import _paths
 from pycalima.pahchem import demyk2026 as D, dos
@@ -100,4 +101,8 @@ def test_69_33_ratios_are_their_sect43_values(laws):
     measured intensity over the CH2 scissoring modes (mode lists not published)."""
     for key, b69, b33, ev, target in (("6h-pyrene", 1448.8, 3028.0, 4.0, 1.08), ("me-pyrene", 1448.6, 3049.9, 6.0, 0.19)):
         em = D.run(key, ev)
-        assert em.energy(b69) / em.energy(b33) == pytest.approx(target, rel=0.20)
+        ratio = em.energy(b69) / em.energy(b33)
+        record_gate(f"demyk2026_69_33_{key}", {"ours": ratio, "theirs": target}, kind="reproduction",
+                    paper="Demyk+26", target="Sect. 4.3 6.9/3.3 um", quantity="band energy ratio", tolerance="rel 0.20",
+                    paper_uncertainty="none stated (excitation-dependent, mode lists adjusted)")
+        assert ratio == pytest.approx(target, rel=0.20)

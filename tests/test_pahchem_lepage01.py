@@ -5,6 +5,7 @@ the docstrings were measured on 2026-10-05.
 """
 import numpy as np
 import pytest
+from _gates import record_gate
 
 from pycalima.pahchem import lepage01 as L
 from pycalima.pahchem import rates
@@ -37,6 +38,10 @@ def test_coronene_rate_reproduces_lepage01_fig9():
     d = pd.read_csv(get_external_data_path("dissoc_rate_coronene_Montillaud.csv"), skiprows=1)
     x, y = d["X.1"].dropna().to_numpy(), d["Y.1"].dropna().to_numpy()
     dex = np.log10(L.k_of_E(24, 12, 4.8, 5.0, 12.0, x) / y)
+    record_gate("lepage01_fig9_coronene_k", {"max_dex": np.abs(dex).max(), "max_dex_above_threshold": np.abs(dex[1:]).max()},
+                kind="reproduction", paper="Le Page+01", target="Fig. 9 (Montillaud+13 Fig. 3 'LePage' curve)",
+                quantity="|log10(ours/theirs)| of C24H12 H loss k(E)", tolerance="0.25 dex (0.16 above threshold)",
+                paper_uncertainty="none stated; digitised curve")
     assert np.all(np.abs(dex) < 0.25) and np.all(np.abs(dex[1:]) < 0.16), np.round(dex, 2)
 
 
@@ -283,20 +288,27 @@ def _standard(nc, nh0):
 
 
 def test_lp03_fig9_small_pahs_are_extremely_dehydrogenated():
-    """C24Hn at nt = 100, chi = 1: measured 0.86 of the population at N_H <= 2
+    """C24Hn at nt = 100, chi = 1: measured 0.81 of the population at N_H <= 2 (0.86 recorded earlier)
     (Fig. 9: N_H ~ 0-2; Sect. 4.1: 20-30 C 'extremely dehydrogenated'). It was
     0.96 with eq. 11 as printed (from IP, no 1 - Y_ion); Paper I Fig. 10 fixes
     both (k_photodissociation)."""
     f = _standard(24, 12)
+    record_gate("lepage03_fig9_C24_dehydrogenated", f[:, :3].sum(), kind="reproduction", paper="Le Page+03",
+                target="Fig. 9 and Sect. 4.1", quantity="fraction of C24Hn at N_H <= 2", tolerance="> 0.8",
+                paper_uncertainty="none stated")
     assert f[:, :3].sum() > 0.8
 
 
 def test_lp03_fig9_mid_and_large_pahs():
     """Against the card's reading of the 3-D bars (+-0.03; low confidence):
-    C32H14+ 0.45 / C32H14 0.37 -> measured 0.56 / 0.30; C50H20+ 0.6 -> 0.64;
-    C80H24+ 0.6 / C80H25+ 0.27 -> 0.59 / 0.26. The C32 split follows the
+    C32H14+ 0.45 / C32H14 0.37 -> measured 0.50 / 0.33; C50H20+ 0.6 -> 0.60;
+    C80H24+ 0.6 / C80H25+ 0.27 -> 0.58 / 0.26 (re-measured at clean-up topic 10; 0.56 / 0.30 and 0.64 earlier). The C32 split follows the
     k_ion excess of the sigma substitute (test_pahchem_k_ion_against_lp03_table2)."""
     f32, f50, f80 = _standard(32, 14), _standard(50, 20), _standard(80, 24)
+    record_gate("lepage03_fig9_mid_large", {"C32H14+": f32[1, 14], "C32H14": f32[0, 14], "C50H20+": f50[1, 20],
+                                            "C80H24+": f80[1, 24], "C80H25+": f80[1, 25]},
+                kind="reproduction", paper="Le Page+03", target="Fig. 9 (3-D bars, card reading +-0.03)",
+                quantity="fractions", tolerance="abs 0.05-0.12 per species", paper_uncertainty="none stated")
     assert f32[1, 14] == pytest.approx(0.45, abs=0.12) and f32[0, 14] == pytest.approx(0.37, abs=0.1)
     assert f50[1, 20] == pytest.approx(0.6, abs=0.08)
     assert f80[1, 24] == pytest.approx(0.6, abs=0.05) and f80[1, 25] == pytest.approx(0.27, abs=0.05)

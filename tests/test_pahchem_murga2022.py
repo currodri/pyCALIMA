@@ -14,6 +14,7 @@ to it, so the first run takes ~3 min.
 import numpy as np
 import pandas as pd
 import pytest
+from _gates import record_gate
 
 from pycalima._paths import get_external_data_path
 from pycalima.pahchem import murga2022 as N
@@ -122,6 +123,9 @@ def test_small_pahs_are_dehydrogenated_as_in_figshare(data, model_b, region):
     (without the C2H2 hydrogen in R_H: 0.96, 0.86, 1.00, 0.83). abs 0.05 is a
     regression level: Murga+22 state no uncertainty for their model."""
     ours, theirs = _regional(data, model_b, 0, region)
+    record_gate(f"murga2022_small_pahs_{region.replace(' ', '')}", {"ours": ours[0], "theirs": theirs[0]},
+                kind="reproduction", paper="Murga+22", target="Figshare model b, 3.3 A at 1e5 yr",
+                quantity="lowest-bin fraction", tolerance="abs 0.05", paper_uncertainty="none stated")
     assert ours[0] == pytest.approx(theirs[0], abs=0.05)
 
 

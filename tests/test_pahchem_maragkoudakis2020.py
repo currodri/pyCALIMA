@@ -9,6 +9,7 @@ manual dataset ``pahdb-theoretical-v3-20``); without it these tests skip.
 import numpy as np
 import pandas as pd
 import pytest
+from _gates import record_gate
 
 from pycalima._paths import get_external_data_path
 from pycalima.pahchem import maragkoudakis2020 as M
@@ -70,6 +71,10 @@ def test_fig2_is_recovered_molecule_by_molecule():
     t = _thermal()
     t = t[t.field == "isrf"].assign(ratio=lambda d: d["11.2"] / d["3.3"])
     dex = _match_fig2(t)
+    record_gate("maragkoudakis2020_fig2", {f"median_dex_Z{z}": np.median(d) for z, d in dex.items()},
+                kind="reproduction", paper="Maragkoudakis+20", target="Fig. 2 (ISRF)",
+                quantity="median log10(ours/theirs) of 11.2/3.3 per charge", tolerance="|median| < 0.003 dex",
+                paper_uncertainty="their own calculation (vector figure)")
     assert len(dex[0]) >= 120 and len(dex[1]) >= 116 and len(dex[-1]) == 35
     for z, d in dex.items():
         assert abs(np.median(d)) < 0.003, z

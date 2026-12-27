@@ -12,6 +12,7 @@ from importlib import resources
 from pathlib import Path
 
 import pytest
+from _gates import record_gate
 
 try:
     import tomllib
@@ -457,6 +458,9 @@ def test_rrkm_reproduces_west2018_esi_rates(west_esi, n, sigma):
     ours = k[np.rint(r.energy_cm).astype(int)]
     ok = (r.k_s > 0) & (ours > 0)
     dex = np.abs(np.log10(ours[ok] / r.k_s[ok]))
+    record_gate(f"west2018_rrkm_R{n}", {"median_dex": np.median(dex), "max_dex": dex.max()}, kind="lab",
+                paper="West+18", target="ESI k(E) (their RRKM)", quantity="|log10(ours/theirs)|",
+                tolerance="median < 0.02, max < 0.05 dex", paper_uncertainty="their own calculation (E0 +-0.25-1.3 eV)")
     assert ok.sum() > 100
     assert np.median(dex) < 0.02 and dex.max() < 0.05, (np.median(dex), dex.max())
 
@@ -1208,12 +1212,20 @@ def test_montillaud13_fig10_contour_offset(montillaud_c54):
     the crossing stays within 0.1 dex of the measured offset."""
     lo = _m13_dehydrogenated(montillaud_c54, M13_G0 * 10 ** (M13_OFFSET_DEX - 0.1))
     hi = _m13_dehydrogenated(montillaud_c54, M13_G0 * 10 ** (M13_OFFSET_DEX + 0.1))
+    record_gate("montillaud13_fig10_offset", {"f(+1.28)": lo, "f(+1.48)": hi}, kind="regression",
+                paper="Montillaud+13", target="Fig. 10, 50 % contour of C54H18 at nH = 1276",
+                quantity="f(N_H = 0) at the measured offset -+0.1 dex", tolerance="crossing at +1.38 +- 0.1 dex",
+                paper_uncertainty="none stated (H addition 50 %)")
     assert lo < 0.5 < hi
 
 
 @pytest.mark.xfail(strict=True, reason=M13_GAP)
 def test_montillaud13_fig10_agreement(montillaud_c54):
-    assert 0.25 < _m13_dehydrogenated(montillaud_c54, M13_G0) < 0.75
+    f = _m13_dehydrogenated(montillaud_c54, M13_G0)
+    record_gate("montillaud13_fig10_agreement", f, kind="reproduction", paper="Montillaud+13",
+                target="Fig. 10, 50 % contour of C54H18 at nH = 1276", quantity="f(N_H = 0) at their G0",
+                tolerance="0.25-0.75 (strict xfail)", paper_uncertainty="none stated")
+    assert 0.25 < f < 0.75
 
 
 def _threshold_energy_ev(sp, E0_ev, A=6.8e17):
@@ -1247,8 +1259,9 @@ def test_montillaud13_circumcoronene_threshold_energy(pah_states):
 def test_andrews16_eq7_emulation_reproduces_table_b(pah_states, malloci2007, name, nh, nh0, n_solo, table, tol):
     """Andrews+16 Table B is eq. 7, the sink-free average of k_i over the
     stationary distribution. With all absorptions heating and a Kurucz 15000 K
-    field, measured |dex| at G0 = 1e2: 0.17 (C24H12), 0.08 (C24H13),
-    0.27 (C54H18), 0.52 (C96H24). With ionising photons removed from the
+    field, measured max |dex| over the channels at G0 = 1e2: 0.10 (C24H12),
+    0.11 (C24H13), 0.17 (C54H18), 0.35 (C96H24) (re-measured at clean-up
+    topic 10; 0.17, 0.08, 0.27, 0.52 recorded earlier). With ionising photons removed from the
     heating it is -0.5 to -1.5 dex, which is the evidence for the
     all-absorptions-heat reading. Tolerance 0.5 dex (0.6 for C96H24): Table B
     fits their own code with no error bars, and the card's own ambiguities
@@ -1266,9 +1279,13 @@ def test_andrews16_eq7_emulation_reproduces_table_b(pah_states, malloci2007, nam
     g0 = 1e2
     r = st.rates(E_PH, sigma, fields.kurucz(15000, g0))
     row = pd.read_csv(get_external_data_path(table)).query("Z == 0 and NH == @nh").iloc[0]
-    for c, k in r.k_eq7.items():
-        theirs = 10 ** sum(row[f"{c}_loss_p{i}"] * np.log10(g0) ** i for i in range(5))
-        assert abs(np.log10(k / theirs)) < tol, (c, np.log10(k / theirs))
+    dex = {c: float(np.log10(k / 10 ** sum(row[f"{c}_loss_p{i}"] * np.log10(g0) ** i for i in range(5))))
+           for c, k in r.k_eq7.items()}
+    record_gate(f"andrews16_tableB_{name[:3]}H{nh}", dex, kind="reproduction", paper="Andrews+16",
+                target="Table B, k_i(G0 = 1e2) of eq. 7", quantity="log10(ours/theirs) per channel",
+                tolerance=f"{tol} dex", paper_uncertainty="no error bars; ~0.5 dex from the card's ambiguities")
+    for c, d in dex.items():
+        assert abs(d) < tol, (c, d)
     assert sum(r.network_rates.values()) <= r.r_abs
 
 
