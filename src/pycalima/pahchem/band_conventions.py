@@ -284,9 +284,17 @@ def window_matrix(freqs_cm, windows_um, local, shift_cm, fwhm_cm, eta):
     return M
 
 
+#: the largest (lines x grid points) block ``line_spectrum`` evaluates at once: its temporaries stay <= 8 MiB each
+#: whatever the number of lines (clean-up topic 9 review R4: ``tdep_spectrum``'s one call over every kept bin's lines
+#: took 765 MiB at 6000 points, against 25 MiB for the per-bin calls before D2). A chunk of lines that fits is one block,
+#: as before; a larger one is split over the grid, which changes the BLAS sums by round-off (<= 1.3e-14 relative)
+LINE_BLOCK = 2**20
+
+
 def line_spectrum(freqs_cm, strength, grid_cm, shift_cm, fwhm_cm, eta, chunk=4096):
     """Sum of lines (per-mode shift, FWHM, pseudo-Voigt eta) of ``strength`` per cm^-1 on ``grid_cm``; each line
-    integrates to its strength over an infinite grid."""
+    integrates to its strength over an infinite grid. Lines go in chunks of ``chunk``, each over the grid in blocks of
+    at most LINE_BLOCK (lines x points) (review R4)."""
     f = np.asarray(freqs_cm, dtype=float) + np.asarray(shift_cm, dtype=float)
     s = np.asarray(strength, dtype=float)
     w = np.broadcast_to(np.asarray(fwhm_cm, dtype=float), f.shape)
@@ -297,7 +305,10 @@ def line_spectrum(freqs_cm, strength, grid_cm, shift_cm, fwhm_cm, eta, chunk=409
     f, s, w, e = f[on], s[on], w[on], e[on]
     for i in range(0, f.size, chunk):
         sl = slice(i, i + chunk)
-        out += s[sl] @ _pdf(grid[None, :] - f[sl, None], w[sl, None], e[sl, None])
+        step = grid.size if f[sl].size * grid.size <= LINE_BLOCK else max(1, LINE_BLOCK // f[sl].size)
+        for j in range(0, grid.size, step):
+            cols = slice(j, j + step)
+            out[cols] += s[sl] @ _pdf(grid[None, cols] - f[sl, None], w[sl, None], e[sl, None])
     return out
 
 
