@@ -134,10 +134,11 @@ def test_g5_default_convention_11p2_over_3p3_follows_their_8ev_track():
     their sample at N_C >= 50 (24 molecules, every ~3rd), one 8 eV photon, their PAHdb v3.20 modes and Table 1 windows,
     pahchem's exact cascade with the lines of ``band_conventions.DEFAULT`` (sourced_tdep), against their 8 eV size track
     (eq. 3, Table F10, a fit to their own thermal model). A gate on the model's band ratio, not a spectral fit.
-    Measured (2026-12-27): median log10(ours/track) +0.033 dex (-0.04 to +0.13); their thermal model gives -0.017 and
-    the exact cascade with their Lorentzians +0.000, so the convention adds ~+0.03 dex. Band 0.3 dex on the median."""
+    Measured (2026-12-27, laptop and megatron alike): median log10(ours/track) +0.031 dex (-0.04 to +0.13); their
+    thermal model gives -0.020 and the exact cascade with their Lorentzians -0.000, so the convention adds ~+0.03 dex.
+    Band 0.3 dex on the median."""
     s = M.sample()
-    neu = s[(s.charge == 0) & (s.nc >= 50)].sort_values("nc")
+    neu = s[(s.charge == 0) & (s.nc >= 50)].sort_values(["nc", "uid"])     # unique order: ties in N_C are isomers
     uids = neu.uid.to_numpy()[::max(1, len(neu) // 20)]
     species = _species()
     dex = []
