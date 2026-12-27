@@ -6,7 +6,7 @@ photophysics module (`pycalima.pahchem`), the physical prescriptions that still
 rest on extrapolations beyond laboratory or quantum-chemical data, and the
 measurements or calculations that would settle them. Each revised chapter
 documents the quantitative sensitivity and implementation details (note that
-{doc}`emission`, {doc}`numerics`, and {doc}`validation` are pending pages).
+{doc}`emission` and {doc}`numerics` are pending pages).
 
 :::{table} High-leverage open decisions across CALIMA's PAH photophysics chapters.
 :name: tbl-oq-summary
