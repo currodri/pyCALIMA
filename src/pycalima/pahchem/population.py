@@ -4668,6 +4668,20 @@ def _line_spectrum_of(conv, nc, z, freqs, emitted, nu, fwhm_cm, shift_cm, shares
     return bc.tdep_spectrum(conv, freqs, emitted, nc, z, nu, shares)
 
 
+def _canonical(v):
+    """``v`` as nested tuples of plain values and arrays for ``_feed``: dicts by sorted items, dataclasses by their
+    fields, so that a key never goes through an object's repr."""
+    import dataclasses
+
+    if dataclasses.is_dataclass(v) and not isinstance(v, type):
+        return (type(v).__name__,) + tuple((f.name, _canonical(getattr(v, f.name))) for f in dataclasses.fields(v))
+    if isinstance(v, dict):
+        return tuple((repr(k), _canonical(x)) for k, x in sorted(v.items(), key=lambda kv: repr(kv[0])))
+    if isinstance(v, (tuple, list)):
+        return tuple(_canonical(x) for x in v)
+    return v
+
+
 def _spectra_rows_item(item):
     return _spectra_rows(item[2])
 
@@ -5312,23 +5326,30 @@ class Population:
     def _spectra_file(self, kind, keys, nu, fwhm_cm, shift_cm, band_shape):
         """cache_dir/spectra/<kind>-<hash>.npy: stored spectra rows (clean-up topic 9, D1), keyed on ``keys`` (the
         basis, response and shares keys the rows are built from), the frequencies' bytes, the band convention and its
-        laws (``band_conventions``' module constants), the fixed profile or ``band_shape`` and SPECTRA_VERSION."""
+        laws (``band_conventions``' module constants) and SPECTRA_VERSION. None (rows not stored) without a cache_dir or
+        with a fixed profile (``fwhm_cm``, ``shift_cm``) or ``band_shape``: those are a fit's trials, each used once
+        (review R8)."""
         from pycalima.pahchem import band_conventions as bc
 
-        if self.cache_dir is None:
+        if self.cache_dir is None or fwhm_cm is not None or shift_cm is not None or band_shape is not None:
             return None
         h = hashlib.sha1(f"s{SPECTRA_VERSION}-{kind}".encode())
         h.update(hashlib.sha1(np.ascontiguousarray(nu, dtype="<f8").tobytes()).digest())
-        laws = tuple((k, v) for k, v in sorted(vars(bc).items()) if k.isupper() and not callable(v))
-        for v in (tuple(keys), repr(self.band_convention), repr(laws), fwhm_cm, shift_cm, repr(band_shape)):
+        # by value, not by repr, which np.set_printoptions changes (review R12)
+        laws = tuple((k, _canonical(v)) for k, v in sorted(vars(bc).items()) if k.isupper() and not callable(v))
+        for v in (tuple(keys), _canonical(self.band_convention), laws):
             _feed(h, v)
         return self.cache_dir / "spectra" / f"{kind}-{h.hexdigest()[:24]}.npy"
 
     def _row_keys(self, mol, z, shape, shifts, fwhm_cm, shift_cm, band_shape):
-        """The keys rows of (mol, z) under ``shape`` depend on through their modes and shares: the basis key, and under
-        the "tdep" convention the shares' files (``_shares_file``) at each threshold shift in ``shifts``."""
-        inp = _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p)
-        keys = (_basis_key(inp),)
+        """The keys rows of (mol, z) under ``shape`` depend on through their modes and shares: the key of every basis
+        they are built from, the unshifted one and the shifted members' at each threshold shift in ``shifts`` (the joint
+        chain's, ``_composite_basis``), under every convention (review R1: outside "tdep" only the unshifted one was
+        keyed, so a joint population read a charge-averaged one's rows); under "tdep" also the shares' files
+        (``_shares_file``) at those shifts."""
+        keys = tuple(_basis_key(_basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, d)) if d else
+                     _basis_key(_basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p))
+                     for d in sorted({0.0, *shifts}))
         if self._row_shares(mol, z, shape, fwhm_cm, shift_cm, band_shape, 0.0) is not None:
             keys += tuple(self._shares_file(_basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, d)).name
                           for d in shifts)
@@ -5336,7 +5357,8 @@ class Population:
 
     def _stored_rows(self, todo):
         """{tag: R} of ``todo`` [(tag, file, job)]: each read from its file, else built (``_spectra_rows``, the rest pooled
-        past POOL_AFTER_S by ``_run_jobs``) and stored atomically (a killed run leaves only *.tmp files)."""
+        past POOL_AFTER_S by ``_run_jobs``) and stored atomically (a killed run leaves only *.tmp files, which nothing
+        removes: review R12, as for every other store of the cache_dir)."""
         out, build = {}, []
         for tag, f, job in todo:
             if f is not None and f.exists():

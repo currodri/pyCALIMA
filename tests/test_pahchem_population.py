@@ -3025,3 +3025,31 @@ def test_spectra_rows_are_stored_and_read_bitwise(tmp_path, monkeypatch):
             run()
     left = list(store.iterdir())
     assert left and all(f.name.endswith(".tmp.npy") for f in left)
+
+
+@pytest.mark.parametrize("convention", ["sourced", "sourced_tdep"])
+def test_stored_state_rows_of_a_joint_population_are_its_own(tmp_path, monkeypatch, convention):
+    """Clean-up topic 9, review R1: a charge-averaged and a joint population sharing one spectra store each read their
+    own state-spectra rows (the joint chain's members emit at their shifted thresholds), under a constant and a "tdep"
+    convention: the joint rows read after the charge-averaged ones are stored equal those built without a store."""
+    from pycalima.pahchem.baseline import Params
+
+    mol = next(m for m in _library() if m.nc <= 24)
+    shape = population.field_shape(Environment("pdr", 1e3, 1e4, 1.0, 500.0, 40000))
+    nu = np.linspace(500.0, 3300.0, 561)
+    orig = population.Population._spectra_file
+    monkeypatch.setattr(population.Population, "_spectra_file",
+                        lambda self, *a: None if (f := orig(self, *a)) is None else tmp_path / f.name)
+    joint = Params(hydrogen_chain="joint", superh_levels=0)
+
+    def rows(params):
+        pop = population.Population([mol], WINDOWS, params=params, cache_dir=_cache_dir(), band_convention=convention)
+        return pop, np.asarray(pop.hydrogenation_state_spectra(shape, nu).rows)
+
+    _, ca = rows(Params())
+    pop, shared = rows(joint)
+    assert any(d for z in pop._live_charges(pop.library[0], shape) for d in pop._member_shifts(pop.library[0], z))
+    with monkeypatch.context() as m:
+        m.setattr(population.Population, "_spectra_file", lambda self, *a: None)
+        _, fresh = rows(joint)
+    assert np.array_equal(shared, fresh) and not np.array_equal(shared, ca)
