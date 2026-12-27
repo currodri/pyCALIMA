@@ -56,8 +56,9 @@ HOT_VERSION = 13
 #: bases book their single-event sinks (H, H2, C2H2, H+) and the products' re-emission (sink_bound, sink_dropped,
 #: product_emitted); "cold" bases are unchanged; 17 (topic 8 review M1) they also store each member's whole single-event
 #: sink (``StateBasis.sink_total``); 18 (clean-up topic 9, C1) ``StateBasis.k_h`` is no longer stored (nor its 13-node
-#: solve built: only the top node's, for the ceiling's convergence); every other field bitwise.
-BASIS_VERSION = 18
+#: solve built: only the top node's, for the ceiling's convergence); every other field bitwise; 19 (topic 9 review R3) the
+#: EUV bases' sinks back on LOSS_DE_CM (F2 had given those with ceilings above 45 eV RESPONSE_DE_CM).
+BASIS_VERSION = 19
 
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key, the classes,
 #: the temperature edges and ``bin_temperatures``' defaults: ``Population._shares_file``). 2: clean-up topic 8 (B1, B6)
@@ -110,8 +111,9 @@ SEQ_VERSION = 3
 #: 2026-11-30: the portable keys of ``_feed``; the shifted states' "ion" sets also hold the deposits of their exact
 #: shifted yield, ``_shifted_yield``; 7, 2026-12-13: the RF levels of the state in its cascades, ``rf_levels``,
 #: unchanged without them; 8, clean-up topic 8 B2/B7: the single-event loss channels as sinks of the emission cascade and
-#: the ``DepositResponse.budget``)
-RESPONSE_VERSION = 8
+#: the ``DepositResponse.budget``); 9, clean-up topic 9 review R3: only the "heat" sets take RESPONSE_DE_CM (the
+#: z >= +1 captures had taken it since F2)
+RESPONSE_VERSION = 9
 
 
 #: the resolution of the floats the cache keys hash (``_feed``): each to 2^-KEY_BITS of itself (~2e-10, ~10 significant

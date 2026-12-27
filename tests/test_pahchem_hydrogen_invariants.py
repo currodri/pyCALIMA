@@ -870,7 +870,8 @@ def test_sequential_responses_are_batched_and_stored_bitwise(tmp_path, monkeypat
     for (i, z, which), R in a._resp_seq.items():
         m = a.library[0]
         inp = P._response_inputs(m, z, a.de_cm, a.e_max_cm, a.p, which)
-        old = P.deposit_response_seq(*inp[:10], n_solo=m.edges.get("solo", 0), loss_ker=a.p.loss_ker)
+        old = P.deposit_response_seq(*inp[:10], n_solo=m.edges.get("solo", 0), loss_ker=a.p.loss_ker,
+                                     coarse=P._coarse_response(inp))          # the "heat" sets' bin (review R3)
         assert np.array_equal(old, R), which
     monkeypatch.setattr(P, "_RESPONSE_SEQ_MEMO", {})
     monkeypatch.setattr(P, "_build_response_seq", lambda inp: pytest.fail("rebuilt a stored response"))

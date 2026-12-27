@@ -2902,10 +2902,12 @@ def _basis_key(inp):
 #: overflow (``dos.count_tilt``). Until 2026-11-02 the ceiling dropped to 30 or 20 eV for N_C >~ 150 instead, which
 #: underestimated their k_H at G0 = 1e6 46x (C150).
 LOSS_E_MAX_EV, LOSS_DE_CM = 45.0, 200.0
-#: the bin [cm^-1] of the deposit responses' loss grids above LOSS_E_MAX_EV (``_response_loss_de``: the hot-gas and
-#: cosmic-ray responses to 335 eV, whose transfer grows as n^2): clean-up topic 9, F2, the user's D4 (b). Against 200:
-#: k_H <= 2.8e-3, P_H(10 eV) <= 0.6 %, P_H(20, 40 eV) <= 5e-4 (topic 9 scan, M7). The bases' tables and every grid to
-#: LOSS_E_MAX_EV keep LOSS_DE_CM, so the PDR cells are unchanged.
+#: the bin [cm^-1] of the "heat" responses' loss grids above LOSS_E_MAX_EV (``_response_loss_de``: the hot-gas and
+#: cosmic-ray passages' and the ions' deposits to 335 eV, whose transfer grows as n^2): clean-up topic 9, F2, the user's
+#: D4 (b). Against 200: k_H <= 2.8e-3, P_H(10 eV) <= 0.6 %, P_H(20, 40 eV) <= 5e-4 (topic 9 scan, M7). Only that set
+#: (``_coarse_response``): the captures (whose ceiling passes 45 eV for z >= +1), the photon sets ("aug", "ion"), the
+#: bases' sinks and every grid to LOSS_E_MAX_EV keep LOSS_DE_CM, so the photon-only cells are unchanged (review R3:
+#: until then the ceiling alone decided, and every cation's capture response took 400).
 RESPONSE_DE_CM = 400.0
 LOSS_OVERFLOW_TOL, LOSS_STEP_EV, LOSS_E_CAP_EV = 1e-2, 15.0, 150.0
 #: the deposit responses' loss grids (``_response_loss_ceiling``) rise above LOSS_E_MAX_EV in steps of this [eV]
@@ -2925,10 +2927,17 @@ def _response_loss_ceiling(top_ev):
     return LOSS_E_MAX_EV + RESPONSE_CEILING_STEP_EV * np.ceil((need - LOSS_E_MAX_EV) / RESPONSE_CEILING_STEP_EV)
 
 
-def _response_loss_de(e_max_ev):
+def _response_loss_de(e_max_ev, coarse=False):
     """The bin [cm^-1] of a deposit response's loss grid to ``e_max_ev`` (``_response_loss_ceiling``): RESPONSE_DE_CM
-    above LOSS_E_MAX_EV, else LOSS_DE_CM."""
-    return RESPONSE_DE_CM if float(e_max_ev) > LOSS_E_MAX_EV else LOSS_DE_CM
+    for a "heat" response (``coarse``, ``_coarse_response``) above LOSS_E_MAX_EV, else LOSS_DE_CM."""
+    return RESPONSE_DE_CM if coarse and float(e_max_ev) > LOSS_E_MAX_EV else LOSS_DE_CM
+
+
+def _coarse_response(inp):
+    """Whether ``_response_inputs``' ``inp`` is a "heat" set (its deposits are HEAT_NODES_EV exactly: no other set's
+    are), the one whose loss grids take RESPONSE_DE_CM (review R3)."""
+    e = np.asarray(inp[6], dtype=float)
+    return e.shape == HEAT_NODES_EV.shape and bool(np.array_equal(e, HEAT_NODES_EV))
 
 
 def _loss_converged(state, e_max_ev):
@@ -3998,7 +4007,7 @@ class DepositResponse(list):
 
 
 def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weights=None, parent_odd=False, rf_levels=(),
-                     seq=None):
+                     seq=None, coarse=False):
     """What one deposit of each of ``energies_ev`` does to a state, per molecule placed there: for each member of its
     hydrogenation ladder (``_basis_inputs``' ``ladder``: N_H0, N_H0-1, ..., with ``extras``' channels), (IR power per mode
     [cm^-1 per deposit], P(H loss), P(H2 loss), P(C2H2 loss), P(proton emission)), as [[(emitted, p_h, p_h2, p_c2h2, p_hp)
@@ -4035,11 +4044,11 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
         starts[np.arange(energies_ev.size), i0] = 1.0 - (x - i0)
         starts[np.arange(energies_ev.size), i0 + 1] += x - i0
         res = _sink_emission(ladder, extras, de_cm, top_cm, starts if W is None else W @ starts, m, h_even, h_odd, h2,
-                             parent_odd, rf_levels, seq, models)
+                             parent_odd, rf_levels, seq, models, coarse)
         emitted = res["ir"][m]
         ceil = _response_loss_ceiling(top)
         e_cl, Y = _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, ceil, extras[m] if extras else (),
-                                       parent_odd, rf_levels, _response_loss_de(ceil))
+                                       parent_odd, rf_levels, _response_loss_de(ceil, coarse))
         tol = max(ROUND_OFF, RECURSION_ULPS * np.finfo(float).eps * e_cl.size)   # the yields' recursion up e_cl
         p = {c: _round_off(np.interp(energies_ev * dos.CM_PER_EV, e_cl, y), 0.0, 1.0, f"P({c}) per deposit", tol)
              for c, y in Y.items()}
@@ -4118,7 +4127,7 @@ SINK_CHANNELS = ("H", "H2", "C2H2", "Hp")
 
 
 def _sink_emission(ladder, extras, de_cm, top_cm, starts, first, h_even, h_odd, h2, parent_odd=False, rf_levels=(),
-                   seq=None, models=None):
+                   seq=None, models=None, coarse=False):
     """The emission cascade of ladder member ``first`` from ``starts`` (rows of molecules over its bins, on a
     ``CascadeModel`` to ``top_cm`` with bins ``de_cm``), with its single-event loss channels as sinks (clean-up topic 8,
     B2/E1: the rates of ``_single_event_yields``, on the loss grid of ``deposit_response``, log-linear on the cascade's
@@ -4141,7 +4150,8 @@ def _sink_emission(ladder, extras, de_cm, top_cm, starts, first, h_even, h_odd, 
     n_solo, ker = (0, "klots") if seq is None else (int(seq[0]), seq[1])
     top_ev = top_cm / dos.CM_PER_EV
     ceil = _response_loss_ceiling(top_ev - 0.5)
-    sq = SeqCascade(ladder, extras, n_solo, h_even, h_odd, h2, ceil, ker, parent_odd, rf_levels, _response_loss_de(ceil))
+    sq = SeqCascade(ladder, extras, n_solo, h_even, h_odd, h2, ceil, ker, parent_odd, rf_levels,
+                    _response_loss_de(ceil, coarse))
 
     def model(i):
         if i not in models:
@@ -4266,7 +4276,7 @@ class SeqCascade:
     the chain does (``_chain_rates``), with their own N_H in the H-loss degeneracy (``_h_values``) and the H2 channel
     above ``n_solo`` for an even number lost; the bare skeleton (N_H = 0) loses no H. KER (``Params.loss_ker``): "klots",
     k_B T of the product at E - E0 (its microcanonical temperature, ``dos.whitten_rabinovitch``), "zero", or a number
-    [eV]. Every grid is the loss grid to ``e_max_ev`` (bins ``de_cm``: LOSS_DE_CM, or RESPONSE_DE_CM for the deposit
+    [eV]. Every grid is the loss grid to ``e_max_ev`` (bins ``de_cm``: LOSS_DE_CM, or RESPONSE_DE_CM for the "heat"
     responses above LOSS_E_MAX_EV), the same for every member; E' between two bins takes
     the outcomes interpolated between them.
 
@@ -4282,7 +4292,7 @@ class SeqCascade:
         self.n_solo, self.h_even, self.h_odd, self.h2 = int(n_solo), tuple(h_even), tuple(h_odd), tuple(h2)
         self.e_max_ev, self.ker = float(e_max_ev), _seq_ker(loss_ker)
         self.parent_odd, self.rf_levels = bool(parent_odd), tuple(rf_levels)
-        self.de_cm = float(de_cm)            # the deposit responses' above LOSS_E_MAX_EV: RESPONSE_DE_CM (topic 9, F2)
+        self.de_cm = float(de_cm)            # the "heat" responses' above LOSS_E_MAX_EV: RESPONSE_DE_CM (topic 9, F2, R3)
         n = int(np.floor(self.e_max_ev * dos.CM_PER_EV / self.de_cm)) + 1        # ``CascadeModel``'s grid
         self.energy_cm = np.arange(n) * self.de_cm
         self._prod, self._G, self._first, self._kt = {}, {}, {}, {}
@@ -4470,7 +4480,7 @@ def build_seq_tables(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_c
 
 
 def deposit_response_seq(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weights=None, parent_odd=False,
-                         rf_levels=(), seq=None, n_solo=0, loss_ker="klots"):
+                         rf_levels=(), seq=None, n_solo=0, loss_ker="klots", coarse=False):
     """R[row, member, c, o]: what one deposit (or one row of ``weights``, as ``deposit_response``) does to each member
     of the ladder with sequential products: the probability of a loss event starting with an H (c = 0) or H2 (c = 1)
     loss and ending in outcome o (``SeqCascade.first``, on the loss grid of ``deposit_response``'s single-event yields;
@@ -4483,7 +4493,7 @@ def deposit_response_seq(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, 
     top = float(energies_ev.max())
     ceil = _response_loss_ceiling(top)
     sq = SeqCascade(ladder, extras, n_solo, h_even, h_odd, h2, ceil, loss_ker, parent_odd, rf_levels,
-                    _response_loss_de(ceil))
+                    _response_loss_de(ceil, coarse))
     R = np.zeros((energies_ev.size if W is None else W.shape[0], len(ladder), 2, SEQ_SLOTS))
     for m in range(len(ladder)):
         for c, V in enumerate(sq.first(m)):
@@ -4553,26 +4563,26 @@ def _response_rows(inp):
 
 def _response_key(inp):
     h = hashlib.sha1(f"r{RESPONSE_VERSION}".encode() + physics_salt())
-    for v in (LOSS_E_MAX_EV, LOSS_DE_CM, RESPONSE_DE_CM, *inp):
+    for v in (LOSS_E_MAX_EV, LOSS_DE_CM, RESPONSE_DE_CM, RESPONSE_CEILING_STEP_EV, *inp):
         _feed(h, v)
     return h.hexdigest()[:20]
 
 
 def _build_response(inp):
-    return deposit_response(*inp)
+    return deposit_response(*inp, coarse=_coarse_response(inp))
 
 
 def _response_seq_key(inp):
     """Cache key of ``deposit_response_seq`` for ``_response_inputs``' ``inp`` (which ends in the (n_solo, loss_ker) tail
     under "sequential"): ``_response_key``'s inputs with RESPONSE_VERSION, SEQ_VERSION and SEQ_N_MAX."""
     h = hashlib.sha1(f"q{RESPONSE_VERSION}.{SEQ_VERSION}".encode() + physics_salt())
-    for v in (LOSS_E_MAX_EV, LOSS_DE_CM, RESPONSE_DE_CM, SEQ_N_MAX, *inp):
+    for v in (LOSS_E_MAX_EV, LOSS_DE_CM, RESPONSE_DE_CM, RESPONSE_CEILING_STEP_EV, SEQ_N_MAX, *inp):
         _feed(h, v)
     return h.hexdigest()[:20]
 
 
 def _build_response_seq(inp):
-    return deposit_response_seq(*inp)
+    return deposit_response_seq(*inp, coarse=_coarse_response(inp))
 
 
 def _build(inp):
