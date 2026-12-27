@@ -2762,3 +2762,76 @@ def test_deep_super_h_chain_holds_fewer_extra_h_and_its_observables_sum():
         for s, (w, (_, F)) in enumerate(zip(pop.joint_state_observables(env), pop.joint_fractions(env))):
             for name, r in ref.items():
                 assert (w[name] * F).sum() == pytest.approx(r[s], rel=1e-12, abs=1e-300), name
+
+
+def test_loss_model_memo_is_bitwise_and_cuts_the_builds(monkeypatch):
+    """Clean-up topic 9, A4: under the default sequential products a deposit response asks for each member's loss
+    cascade twice, for its single-event sinks (``_loss_grid``) and for its products' cascade (``SeqCascade``). Built
+    with ``_loss_model``'s memo, the responses ("rec" and the heat nodes' "heat" to 320 eV) are bitwise those built with
+    every model constructed anew (``deposit_response`` and ``deposit_response_seq``), from fewer constructions; built
+    again (the yields' memos cleared), they take every loss cascade from the memo."""
+    from pycalima.pahchem import energy_me
+
+    mol = next(m for m in _library() if m.nc <= 24)
+    pop = population.Population([mol], WINDOWS)
+
+    class Never(dict):
+        def __contains__(self, key):
+            return False
+
+    builds = []
+    real = energy_me.CascadeModel.__init__
+
+    def counted(self, *a, **k):
+        builds.append(a[3] if len(a) > 3 else k.get("de_cm"))
+        real(self, *a, **k)
+    monkeypatch.setattr(energy_me.CascadeModel, "__init__", counted)
+
+    def build():
+        builds.clear()
+        population._YIELD_MEMO.clear()
+        population._RATE_MEMO.clear()
+        out = []
+        for w in ("rec", "heat"):
+            r = population._build_response(population._response_inputs(mol, 0, pop.de_cm, pop.e_max_cm, pop.p, w))
+            out += [[[x[0] for x in row] for row in r], [[x[1:] for x in row] for row in r], r.budget,
+                    population._build_response_seq(pop._seq_response_inputs(mol, 0, w))]
+        return out, builds.count(population.LOSS_DE_CM), len(builds)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(population, "_LOSS_MODEL_MEMO", Never())
+        off, loss_off, n_off = build()
+    population._LOSS_MODEL_MEMO.clear()
+    on, loss_on, n_on = build()
+    again, loss_again, _ = build()
+    assert 0 < loss_on < loss_off and n_on - loss_on == n_off - loss_off and loss_again == 0
+    assert _same(off, on) and _same(on, again)
+
+
+def _same(x, y):
+    """x and y bitwise alike: arrays, floats, and dicts, lists and tuples of them."""
+    if isinstance(x, dict):
+        return isinstance(y, dict) and x.keys() == y.keys() and all(_same(x[k], y[k]) for k in x)
+    if isinstance(x, (list, tuple)):
+        return len(x) == len(y) and all(_same(u, v) for u, v in zip(x, y))
+    return np.array_equal(x, y)
+
+
+def test_byte_lru_evicts_and_rebuilds_identically():
+    """Clean-up topic 9, A6: ``_ByteLRU`` keeps the most recently used values within its byte bound (the newest always),
+    and a value evicted and rebuilt is identical."""
+    m = population._ByteLRU(3 * 800)
+    make = lambda i: (np.full(100, float(i)), {"k": np.arange(0)})              # noqa: E731: 800 bytes each
+    for i in range(3):
+        m[i] = make(i)
+    assert list(m) == [0, 1, 2] and m.nbytes == 2400
+    m[0]                                                                         # 0 is now the most recent
+    m[3] = make(3)
+    assert list(m) == [2, 0, 3] and 1 not in m and m.nbytes == 2400
+    m[1] = make(1)
+    assert np.array_equal(m[1][0], make(1)[0])
+    big = population._ByteLRU(10)
+    big["x"] = make(9)
+    assert list(big) == ["x"]                                                    # past the bound, but the newest
+    del m[1]
+    assert m.nbytes == 1600 and m.pop(3)[0][0] == 3.0 and m.nbytes == 800

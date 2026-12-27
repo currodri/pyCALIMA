@@ -802,6 +802,66 @@ ESCAPE_BEYOND_TOL = 1e-4
 #: keeps the distant hole)
 ESCAPE_VERSION = 3
 
+
+def _nbytes(v, seen=None):
+    """The bytes of the arrays in ``v`` (arrays, tuples, lists, dicts and objects' attributes, each array once)."""
+    seen = set() if seen is None else seen
+    if id(v) in seen:
+        return 0
+    seen.add(id(v))
+    if isinstance(v, np.ndarray):
+        return v.nbytes
+    if isinstance(v, dict):
+        return sum(_nbytes(u, seen) for u in v.values())
+    n = sum(_nbytes(u, seen) for u in v) if isinstance(v, (tuple, list)) else 0
+    return n + (sum(_nbytes(u, seen) for u in vars(v).values()) if hasattr(v, "__dict__") else 0)
+
+
+class _ByteLRU(OrderedDict):
+    """A process memo bounded by the bytes of its values (``_nbytes``): the least recently used entries leave once the
+    total passes ``max_bytes`` (the newest always stays). A dict otherwise; values must not be mutated by their readers
+    (clean-up topic 9, A4/A6: until then the response, yield and rate memos grew without bound, 1.5-2.4 GB in a hot
+    cell)."""
+
+    def __init__(self, max_bytes):
+        super().__init__()
+        self.max_bytes = int(max_bytes)
+        self._sizes = {}
+
+    def __getitem__(self, key):
+        v = super().__getitem__(key)
+        self.move_to_end(key)
+        return v
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.move_to_end(key)
+        self._sizes[key] = _nbytes(value)
+        while len(self) > 1 and sum(self._sizes.values()) > self.max_bytes:
+            self.popitem(last=False)
+
+    def __delitem__(self, key):
+        super().__delitem__(key)
+        self._sizes.pop(key, None)
+
+    def pop(self, key, *default):
+        self._sizes.pop(key, None)
+        return super().pop(key, *default)
+
+    def popitem(self, last=True):
+        key, value = super().popitem(last)
+        self._sizes.pop(key, None)
+        return key, value
+
+    def clear(self):
+        super().clear()
+        self._sizes.clear()
+
+    @property
+    def nbytes(self):
+        return sum(self._sizes.values())
+
+
 #: ``escape_table`` and ``deposit_response`` results of this process, keyed by what they depend on, so that every
 #: Population shares them (populations differing only in other parameters, the tests, the checks' on/off pairs)
 _ESCAPE_TABLES, _RESPONSE_MEMO = {}, {}
@@ -3101,7 +3161,7 @@ def _loss_grid(freqs, einstein_a, e_max_ev=LOSS_E_MAX_EV, rf_levels=()):
     """(CascadeModel, E, counts, beta) of the multiphoton loss cascade up to ``e_max_ev``, cooling by IR and by the
     recurrent fluorescence of ``rf_levels``: the state counts tilted by beta where they would overflow
     (``dos.count_tilt``; the rates are those of the untilted counts)."""
-    cm = energy_me.CascadeModel(freqs, einstein_a, e_max_ev * dos.CM_PER_EV, LOSS_DE_CM, electronic=rf_levels)
+    cm = _loss_model(freqs, einstein_a, e_max_ev, rf_levels)
     top = cm.energy_cm[-1] + 200.0
     beta = dos.count_tilt(freqs, top)
     E, counts = dos.beyer_swinehart(freqs, top, beta=beta)
@@ -3110,25 +3170,23 @@ def _loss_grid(freqs, einstein_a, e_max_ev=LOSS_E_MAX_EV, rf_levels=()):
     return cm, E, counts, beta
 
 
-#: the recent loss cascades of ``_loss_model`` (a bounded memo: 345 eV grids hold ~10 MB each)
-_LOSS_MODEL_MEMO = OrderedDict()
-LOSS_MODEL_MEMO_SIZE = 32
+#: the loss cascades of ``_loss_model`` of this process, keyed by their exact inputs; least recently used out past 256
+#: MiB (335 eV grids hold ~30 MB each, 45 eV ones ~4 MB). Until clean-up topic 9 (A4) 32 models, keyed through
+#: ``_feed`` (floats rounded), and ``_loss_grid`` built its own outside it.
+_LOSS_MODEL_MEMO = _ByteLRU(256 * 2**20)
 
 
 def _loss_model(freqs, einstein_a, e_max_ev, rf_levels=()):
-    """The CascadeModel of ``_loss_grid`` (the same construction), from a memo of the LOSS_MODEL_MEMO_SIZE most recent."""
-    h = hashlib.sha1()
-    for v in (np.asarray(freqs, dtype=float), np.asarray(einstein_a, dtype=float), float(e_max_ev), LOSS_DE_CM,
-              tuple(rf_levels)):
-        _feed(h, v)
-    key = h.hexdigest()
-    if key in _LOSS_MODEL_MEMO:
-        _LOSS_MODEL_MEMO.move_to_end(key)
-    else:
+    """``energy_me.CascadeModel(freqs, einstein_a, e_max_ev, LOSS_DE_CM, electronic=rf_levels)``: the loss cascade of
+    ``_loss_grid`` (``_single_event_yields``, ``bare_event_yields``, ``superh_event_yields``) and of ``SeqCascade``,
+    which ask for the same member's model one after the other (the sequential products' sinks and their cascade), from
+    a memo keyed by the exact inputs: bitwise a new construction (CascadeModels are not mutated after it). Clean-up topic
+    9, A4: until then ``_loss_grid`` built every one anew."""
+    f_, a_ = np.asarray(freqs, dtype=float), np.asarray(einstein_a, dtype=float)
+    key = (f_.tobytes(), a_.tobytes(), float(e_max_ev), LOSS_DE_CM, tuple(tuple(map(float, r)) for r in rf_levels))
+    if key not in _LOSS_MODEL_MEMO:
         _LOSS_MODEL_MEMO[key] = energy_me.CascadeModel(freqs, einstein_a, e_max_ev * dos.CM_PER_EV, LOSS_DE_CM,
                                                        electronic=rf_levels)
-        while len(_LOSS_MODEL_MEMO) > LOSS_MODEL_MEMO_SIZE:
-            _LOSS_MODEL_MEMO.popitem(last=False)
     return _LOSS_MODEL_MEMO[key]
 
 
