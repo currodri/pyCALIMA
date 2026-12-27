@@ -2832,7 +2832,7 @@ def test_loss_model_memo_is_bitwise_and_cuts_the_builds(monkeypatch):
             r = population._build_response(population._response_inputs(mol, 0, pop.de_cm, pop.e_max_cm, pop.p, w))
             out += [[[x[0] for x in row] for row in r], [[x[1:] for x in row] for row in r], r.budget,
                     population._build_response_seq(pop._seq_response_inputs(mol, 0, w))]
-        return out, builds.count(population.LOSS_DE_CM), len(builds)
+        return out, sum(d in (population.LOSS_DE_CM, population.RESPONSE_DE_CM) for d in builds), len(builds)
 
     with monkeypatch.context() as mp:
         mp.setattr(population, "_LOSS_MODEL_MEMO", Never())
@@ -2893,3 +2893,26 @@ def test_g0_interpolation_is_a_monotone_cubic_through_the_nodes():
     assert np.all(f(0.0) == 0.0)
     assert f(0.1)[0] == pytest.approx(table[0, 0] * 0.1 ** (np.log(table[0, 1] / table[0, 0]) / np.log(nodes[1])),
                                       rel=1e-12)
+
+
+def test_response_loss_grids_above_45_ev_take_the_coarser_bin(monkeypatch):
+    """Clean-up topic 9, F2 (the user's D4 b): the deposit responses whose loss grid rises above LOSS_E_MAX_EV ("heat",
+    to 320 eV) take bins of RESPONSE_DE_CM (400 cm^-1), the others LOSS_DE_CM: a "rec" response is bitwise the same
+    under any RESPONSE_DE_CM, and the "heat" response's loss probabilities at 400 are within 1 % (absolute 2e-3) of 200's
+    (the scan: P_H <= 0.6 %)."""
+    from pycalima.pahchem.baseline import Params
+
+    mol = next(m for m in _library() if m.nc <= 24)
+    pop = population.Population([mol], WINDOWS, params=Params(loss_products="cold"))
+    assert population.RESPONSE_DE_CM == 400.0 and population._response_loss_de(45.0) == population.LOSS_DE_CM
+    out = {}
+    for de in (200.0, 400.0):
+        monkeypatch.setattr(population, "RESPONSE_DE_CM", de)
+        population._YIELD_MEMO.clear()
+        population._RATE_MEMO.clear()
+        out[de] = [population._build_response(population._response_inputs(mol, 0, pop.de_cm, pop.e_max_cm, pop.p, w))
+                   for w in ("rec", "heat")]
+    (rec2, heat2), (rec4, heat4) = out[200.0], out[400.0]
+    assert _same([[x[1:] for x in row] for row in rec2], [[x[1:] for x in row] for row in rec4])
+    p2, p4 = (np.array([[x[1:] for x in row] for row in r]) for r in (heat2, heat4))
+    assert np.all(np.abs(p4 - p2) <= 1e-2 * p2 + 2e-3)

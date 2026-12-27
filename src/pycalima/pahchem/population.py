@@ -2887,8 +2887,8 @@ def _basis_key(inp):
     """Cache key of a basis: its inputs and every grid of build_state_basis (``_feed``)."""
     h = hashlib.sha1()
     h.update(f"v{BASIS_VERSION}".encode() + physics_salt() + _shape_salt(inp["shape"]))
-    for v in (E_PH, g0_nodes(inp["shape"]), E_DEP, LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
-              LOSS_E_CAP_EV, photo.PARTITION_NODES):
+    for v in (E_PH, g0_nodes(inp["shape"]), E_DEP, LOSS_E_MAX_EV, LOSS_DE_CM, RESPONSE_DE_CM, LOSS_OVERFLOW_TOL,
+              LOSS_STEP_EV, LOSS_E_CAP_EV, photo.PARTITION_NODES):
         _feed(h, v)
     for k in sorted(inp):
         h.update(k.encode())
@@ -2906,6 +2906,11 @@ def _basis_key(inp):
 #: overflow (``dos.count_tilt``). Until 2026-11-02 the ceiling dropped to 30 or 20 eV for N_C >~ 150 instead, which
 #: underestimated their k_H at G0 = 1e6 46x (C150).
 LOSS_E_MAX_EV, LOSS_DE_CM = 45.0, 200.0
+#: the bin [cm^-1] of the deposit responses' loss grids above LOSS_E_MAX_EV (``_response_loss_de``: the hot-gas and
+#: cosmic-ray responses to 335 eV, whose transfer grows as n^2): clean-up topic 9, F2, the user's D4 (b). Against 200:
+#: k_H <= 2.8e-3, P_H(10 eV) <= 0.6 %, P_H(20, 40 eV) <= 5e-4 (topic 9 scan, M7). The bases' tables and every grid to
+#: LOSS_E_MAX_EV keep LOSS_DE_CM, so the PDR cells are unchanged.
+RESPONSE_DE_CM = 400.0
 LOSS_OVERFLOW_TOL, LOSS_STEP_EV, LOSS_E_CAP_EV = 1e-2, 15.0, 150.0
 #: the deposit responses' loss grids (``_response_loss_ceiling``) rise above LOSS_E_MAX_EV in steps of this [eV]
 RESPONSE_CEILING_STEP_EV = 10.0
@@ -2922,6 +2927,12 @@ def _response_loss_ceiling(top_ev):
     if need <= LOSS_E_MAX_EV:
         return LOSS_E_MAX_EV
     return LOSS_E_MAX_EV + RESPONSE_CEILING_STEP_EV * np.ceil((need - LOSS_E_MAX_EV) / RESPONSE_CEILING_STEP_EV)
+
+
+def _response_loss_de(e_max_ev):
+    """The bin [cm^-1] of a deposit response's loss grid to ``e_max_ev`` (``_response_loss_ceiling``): RESPONSE_DE_CM
+    above LOSS_E_MAX_EV, else LOSS_DE_CM."""
+    return RESPONSE_DE_CM if float(e_max_ev) > LOSS_E_MAX_EV else LOSS_DE_CM
 
 
 def _loss_converged(state, e_max_ev):
@@ -3049,11 +3060,11 @@ def _loss_ceiling(e_dep, h):
     return max(LOSS_E_MAX_EV, top + LOSS_E_MAX_EV - fields.LYMAN_EV)
 
 
-def _loss_grid(freqs, einstein_a, e_max_ev=LOSS_E_MAX_EV, rf_levels=()):
+def _loss_grid(freqs, einstein_a, e_max_ev=LOSS_E_MAX_EV, rf_levels=(), de_cm=LOSS_DE_CM):
     """(CascadeModel, E, counts, beta) of the multiphoton loss cascade up to ``e_max_ev``, cooling by IR and by the
     recurrent fluorescence of ``rf_levels``: the state counts tilted by beta where they would overflow
     (``dos.count_tilt``; the rates are those of the untilted counts)."""
-    cm = _loss_model(freqs, einstein_a, e_max_ev, rf_levels)
+    cm = _loss_model(freqs, einstein_a, e_max_ev, rf_levels, de_cm)
     top = cm.energy_cm[-1] + 200.0
     beta = dos.count_tilt(freqs, top)
     E, counts = dos.beyer_swinehart(freqs, top, beta=beta)
@@ -3068,16 +3079,16 @@ def _loss_grid(freqs, einstein_a, e_max_ev=LOSS_E_MAX_EV, rf_levels=()):
 _LOSS_MODEL_MEMO = _ByteLRU(256 * 2**20)
 
 
-def _loss_model(freqs, einstein_a, e_max_ev, rf_levels=()):
-    """``energy_me.CascadeModel(freqs, einstein_a, e_max_ev, LOSS_DE_CM, electronic=rf_levels)``: the loss cascade of
+def _loss_model(freqs, einstein_a, e_max_ev, rf_levels=(), de_cm=LOSS_DE_CM):
+    """``energy_me.CascadeModel(freqs, einstein_a, e_max_ev, de_cm, electronic=rf_levels)``: the loss cascade of
     ``_loss_grid`` (``_single_event_yields``, ``bare_event_yields``, ``superh_event_yields``) and of ``SeqCascade``,
     which ask for the same member's model one after the other (the sequential products' sinks and their cascade), from
     a memo keyed by the exact inputs: bitwise a new construction (CascadeModels are not mutated after it). Clean-up topic
     9, A4: until then ``_loss_grid`` built every one anew."""
     f_, a_ = np.asarray(freqs, dtype=float), np.asarray(einstein_a, dtype=float)
-    key = (f_.tobytes(), a_.tobytes(), float(e_max_ev), LOSS_DE_CM, tuple(tuple(map(float, r)) for r in rf_levels))
+    key = (f_.tobytes(), a_.tobytes(), float(e_max_ev), float(de_cm), tuple(tuple(map(float, r)) for r in rf_levels))
     if key not in _LOSS_MODEL_MEMO:
-        _LOSS_MODEL_MEMO[key] = energy_me.CascadeModel(freqs, einstein_a, e_max_ev * dos.CM_PER_EV, LOSS_DE_CM,
+        _LOSS_MODEL_MEMO[key] = energy_me.CascadeModel(freqs, einstein_a, e_max_ev * dos.CM_PER_EV, de_cm,
                                                        electronic=rf_levels)
     return _LOSS_MODEL_MEMO[key]
 
@@ -4034,8 +4045,9 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
         res = _sink_emission(ladder, extras, de_cm, top_cm, starts if W is None else W @ starts, m, h_even, h_odd, h2,
                              parent_odd, rf_levels, seq, models)
         emitted = res["ir"][m]
-        e_cl, Y = _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, _response_loss_ceiling(top),
-                                       extras[m] if extras else (), parent_odd, rf_levels)
+        ceil = _response_loss_ceiling(top)
+        e_cl, Y = _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, ceil, extras[m] if extras else (),
+                                       parent_odd, rf_levels, _response_loss_de(ceil))
         tol = max(ROUND_OFF, RECURSION_ULPS * np.finfo(float).eps * e_cl.size)   # the yields' recursion up e_cl
         p = {c: _round_off(np.interp(energies_ev * dos.CM_PER_EV, e_cl, y), 0.0, 1.0, f"P({c}) per deposit", tol)
              for c, y in Y.items()}
@@ -4060,17 +4072,18 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
 _YIELD_MEMO = _ByteLRU(MEMO_BYTES)
 
 
-def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(), parent_odd=False, rf_levels=()):
+def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(), parent_odd=False, rf_levels=(),
+                         de_cm=LOSS_DE_CM):
     """(loss-grid energies [cm^-1], {"H": P(E), "H2": P(E), and those of ``extra``}): the single-event loss yields of one
     ladder member (``CascadeModel.photon_yields`` with the RRKM rates of the basis's ``_loss_tables``) on its loss grid to
     ``e_max_ev``."""
     h = hashlib.sha1()
     for v in (f_, np.asarray(a_, dtype=float), n_, h2_ok, tuple(h_even), tuple(h_odd), tuple(h2), float(e_max_ev),
-              tuple(extra), LOSS_DE_CM) + ((True,) if parent_odd else ()) + ((tuple(rf_levels),) if rf_levels else ()):
+              tuple(extra), float(de_cm)) + ((True,) if parent_odd else ()) + ((tuple(rf_levels),) if rf_levels else ()):
         _feed(h, v)
     key = h.hexdigest()
     if key not in _YIELD_MEMO:
-        cl, E, counts, beta = _loss_grid(f_, a_, e_max_ev, rf_levels)
+        cl, E, counts, beta = _loss_grid(f_, a_, e_max_ev, rf_levels, de_cm)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
         ch = {"H": _h_loss_rate(f_, E, counts, pick, n_, h_even, h_odd, beta, parent_odd)}
         if h2_ok:
@@ -4086,16 +4099,17 @@ def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(
 _RATE_MEMO = _ByteLRU(MEMO_BYTES)
 
 
-def _single_event_rates(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(), parent_odd=False, rf_levels=()):
+def _single_event_rates(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(), parent_odd=False, rf_levels=(),
+                        de_cm=LOSS_DE_CM):
     """(loss-grid energies [cm^-1], {channel: k(E) [s^-1]}): the RRKM rates of ``_single_event_yields`` (its arguments)."""
     h = hashlib.sha1()
     for v in (f_, np.asarray(a_, dtype=float), n_, h2_ok, tuple(h_even), tuple(h_odd), tuple(h2), float(e_max_ev),
-              tuple(extra), LOSS_DE_CM) + ((True,) if parent_odd else ()) + ((tuple(rf_levels),) if rf_levels else ()):
+              tuple(extra), float(de_cm)) + ((True,) if parent_odd else ()) + ((tuple(rf_levels),) if rf_levels else ()):
         _feed(h, v)
     key = h.hexdigest()
     if key not in _RATE_MEMO:
         _YIELD_MEMO.pop(key, None)
-        _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra, parent_odd, rf_levels)
+        _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra, parent_odd, rf_levels, de_cm)
     return _RATE_MEMO[key]
 
 
@@ -4134,8 +4148,8 @@ def _sink_emission(ladder, extras, de_cm, top_cm, starts, first, h_even, h_odd, 
     models = {} if models is None else models
     n_solo, ker = (0, "klots") if seq is None else (int(seq[0]), seq[1])
     top_ev = top_cm / dos.CM_PER_EV
-    sq = SeqCascade(ladder, extras, n_solo, h_even, h_odd, h2, _response_loss_ceiling(top_ev - 0.5), ker, parent_odd,
-                    rf_levels)
+    ceil = _response_loss_ceiling(top_ev - 0.5)
+    sq = SeqCascade(ladder, extras, n_solo, h_even, h_odd, h2, ceil, ker, parent_odd, rf_levels, _response_loss_de(ceil))
 
     def model(i):
         if i not in models:
@@ -4146,7 +4160,7 @@ def _sink_emission(ladder, extras, de_cm, top_cm, starts, first, h_even, h_odd, 
     def sinks(i, cm):
         f_, a_, n_, ok, extra = sq.spec(i)
         e_cl, ch = _single_event_rates(np.asarray(f_, dtype=float), a_, n_, ok, h_even, h_odd, h2, sq.e_max_ev, extra,
-                                       parent_odd, rf_levels)
+                                       parent_odd, rf_levels, sq.de_cm)
         return np.array([_rates_on(cm.energy_cm, e_cl, ch[c]) if c in ch else np.zeros(cm.n) for c in SINK_CHANNELS])
 
     def residual(i, c, e_cm):
@@ -4260,7 +4274,8 @@ class SeqCascade:
     the chain does (``_chain_rates``), with their own N_H in the H-loss degeneracy (``_h_values``) and the H2 channel
     above ``n_solo`` for an even number lost; the bare skeleton (N_H = 0) loses no H. KER (``Params.loss_ker``): "klots",
     k_B T of the product at E - E0 (its microcanonical temperature, ``dos.whitten_rabinovitch``), "zero", or a number
-    [eV]. Every grid is the loss grid to ``e_max_ev`` (LOSS_DE_CM), the same for every member; E' between two bins takes
+    [eV]. Every grid is the loss grid to ``e_max_ev`` (bins ``de_cm``: LOSS_DE_CM, or RESPONSE_DE_CM for the deposit
+    responses above LOSS_E_MAX_EV), the same for every member; E' between two bins takes
     the outcomes interpolated between them.
 
     ``outcomes(i, b)`` is G[o, j], the outcome distribution (slots ``seq_slot``, SEQ_OVER past the budget b) of member i
@@ -4269,14 +4284,15 @@ class SeqCascade:
     the steady-state tables weight by P(E) k(E) (``build_seq_tables``)."""
 
     def __init__(self, ladder, extras, n_solo, h_even, h_odd, h2, e_max_ev, loss_ker="klots", parent_odd=False,
-                 rf_levels=()):
+                 rf_levels=(), de_cm=LOSS_DE_CM):
         self.ladder, self.extras = tuple(ladder), tuple(extras)
         self.nh0 = int(self.ladder[0][2])
         self.n_solo, self.h_even, self.h_odd, self.h2 = int(n_solo), tuple(h_even), tuple(h_odd), tuple(h2)
         self.e_max_ev, self.ker = float(e_max_ev), _seq_ker(loss_ker)
         self.parent_odd, self.rf_levels = bool(parent_odd), tuple(rf_levels)
-        n = int(np.floor(self.e_max_ev * dos.CM_PER_EV / LOSS_DE_CM)) + 1        # ``CascadeModel``'s grid
-        self.energy_cm = np.arange(n) * LOSS_DE_CM
+        self.de_cm = float(de_cm)            # the deposit responses' above LOSS_E_MAX_EV: RESPONSE_DE_CM (topic 9, F2)
+        n = int(np.floor(self.e_max_ev * dos.CM_PER_EV / self.de_cm)) + 1        # ``CascadeModel``'s grid
+        self.energy_cm = np.arange(n) * self.de_cm
         self._prod, self._G, self._first, self._kt = {}, {}, {}, {}
 
     def spec(self, i):
@@ -4307,11 +4323,11 @@ class SeqCascade:
                 f_ = np.asarray(f_, dtype=float)
                 # the rates are ``_single_event_rates``' (memoised, the same formulas), the cascade the recent
                 # ``_loss_model``: a SeqCascade per response set rebuilt both for every product (clean-up topic 8)
-                cm = _loss_model(f_, a_, self.e_max_ev, self.rf_levels)
+                cm = _loss_model(f_, a_, self.e_max_ev, self.rf_levels, self.de_cm)
                 if cm.n != self.energy_cm.size:
                     raise ValueError("sequential cascade: the loss grids differ")
                 _, ch = _single_event_rates(f_, a_, n, ok, self.h_even, self.h_odd, self.h2, self.e_max_ev, extra,
-                                            self.parent_odd, self.rf_levels)
+                                            self.parent_odd, self.rf_levels, self.de_cm)
                 kh = ch["H"]
                 kh2 = ch["H2"] if ok else np.zeros(cm.n)
                 kx = sum((ch[e[0]] for e in extra), np.zeros(cm.n))
@@ -4343,7 +4359,7 @@ class SeqCascade:
 
     def _at(self, G, e_cm):
         """G[o, j] interpolated at energies ``e_cm`` (on or below the grid)."""
-        x = np.asarray(e_cm, dtype=float) / LOSS_DE_CM
+        x = np.asarray(e_cm, dtype=float) / self.de_cm
         j = np.clip(np.floor(x).astype(int), 0, self.energy_cm.size - 2)
         w = np.clip(x - j, 0.0, 1.0)
         return G[:, j] * (1.0 - w) + G[:, j + 1] * w
@@ -4473,8 +4489,9 @@ def deposit_response_seq(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, 
     energies_ev = np.asarray(energies_ev, dtype=float)
     W = None if weights is None else np.asarray(weights, dtype=float)
     top = float(energies_ev.max())
-    sq = SeqCascade(ladder, extras, n_solo, h_even, h_odd, h2, _response_loss_ceiling(top), loss_ker, parent_odd,
-                    rf_levels)
+    ceil = _response_loss_ceiling(top)
+    sq = SeqCascade(ladder, extras, n_solo, h_even, h_odd, h2, ceil, loss_ker, parent_odd, rf_levels,
+                    _response_loss_de(ceil))
     R = np.zeros((energies_ev.size if W is None else W.shape[0], len(ladder), 2, SEQ_SLOTS))
     for m in range(len(ladder)):
         for c, V in enumerate(sq.first(m)):
@@ -4544,7 +4561,7 @@ def _response_rows(inp):
 
 def _response_key(inp):
     h = hashlib.sha1(f"r{RESPONSE_VERSION}".encode() + physics_salt())
-    for v in (LOSS_E_MAX_EV, LOSS_DE_CM, *inp):
+    for v in (LOSS_E_MAX_EV, LOSS_DE_CM, RESPONSE_DE_CM, *inp):
         _feed(h, v)
     return h.hexdigest()[:20]
 
@@ -4557,7 +4574,7 @@ def _response_seq_key(inp):
     """Cache key of ``deposit_response_seq`` for ``_response_inputs``' ``inp`` (which ends in the (n_solo, loss_ker) tail
     under "sequential"): ``_response_key``'s inputs with RESPONSE_VERSION, SEQ_VERSION and SEQ_N_MAX."""
     h = hashlib.sha1(f"q{RESPONSE_VERSION}.{SEQ_VERSION}".encode() + physics_salt())
-    for v in (LOSS_E_MAX_EV, LOSS_DE_CM, SEQ_N_MAX, *inp):
+    for v in (LOSS_E_MAX_EV, LOSS_DE_CM, RESPONSE_DE_CM, SEQ_N_MAX, *inp):
         _feed(h, v)
     return h.hexdigest()[:20]
 
