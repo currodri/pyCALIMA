@@ -1573,7 +1573,7 @@ def test_v2_export_round_trips_and_is_the_population_at_its_nodes(tmp_path):
     """Clean-up topic 9, G1 (the user's D1): ``export_v2``'s two-bin test export (C24H12 and C54H18 bins, 2 x 1 x 1 x 1 x 2
     nodes, zeta 0 and 1e-16): ``read_pah_nd_table_v2`` gives back the axes and every column exactly (%.17g) without a
     stale-stamp warning; a cell is ``v2_cell`` of a fresh Population at that node to 1e-12, its carbon column
-    ``destruction_rates``' "carbon" / 2; the shares lie in [0, 1], cation + anion <= 1, the fold rate >= 0;
+    ``destruction_rates``' "carbon" / 2; the shares lie in [0, 1] and cation + anion <= 1 (to 1e-12), the fold rate >= 0;
     ``read_pah_nd_table`` refuses a v2 file."""
     import warnings
 
@@ -1597,7 +1597,7 @@ def test_v2_export_round_trips_and_is_the_population_at_its_nodes(tmp_path):
         assert [a.tolist() for a in got_axes] == [axes[k].tolist() for k in X.V2_AXES]
         assert tuple(cols) == X.V2_COLUMNS
         for c in ("f_cation", "f_anion", "f_dehydrogenated", "f_bare"):
-            assert np.all((cols[c] >= 0.0) & (cols[c] <= 1.0)), c
+            assert np.all((cols[c] >= 0.0) & (cols[c] <= 1.0 + 1e-12)), c   # a sum of shares: 1 + 1 ulp on megatron
         assert np.all(cols["f_cation"] + cols["f_anion"] <= 1.0 + 1e-12)
         assert np.all(cols["log_k_fold"] >= X.FLOOR) and np.all(cols["h2_per_pah_per_s"] >= 0.0)
         with pytest.raises(ValueError, match="v2"):
