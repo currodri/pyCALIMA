@@ -63,6 +63,11 @@ BASIS_VERSION = 18
 #: the temperature edges and ``bin_temperatures``' defaults: ``Population._shares_file``). 2: clean-up topic 8 (B1, B6)
 TSHARES_VERSION = 2
 
+#: bump when the line spectra change (``population._line_spectrum_of``, ``band_conventions``' line shapes beyond its
+#: module constants, which the key holds), so stored spectra rows are rebuilt (cache_dir/spectra,
+#: ``Population._spectra_file``; clean-up topic 9, D1)
+SPECTRA_VERSION = 1
+
 #: bump when the summed fields (``_unit_field`` "sum") change, so that their stored bases, shares and bare and super-H
 #: tables are rebuilt and no other shape's (``_shape_salt``; ``cr_uv.FIELD_VERSION`` does the same for "cr_uv"). 2
 #: (2026-11-29): each part counts its own edges (``fields.RadiationField.parts``); from PR #41 two abutting parts held

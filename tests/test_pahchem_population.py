@@ -2986,3 +2986,42 @@ def test_map_cells_pool_equals_the_serial_calls_bitwise(start_method):
     for a, b in zip(serial, pooled):
         la, lb = _leaves(a), _leaves(b)
         assert len(la) == len(lb) and all(np.array_equal(u, v) for u, v in zip(la, lb))
+
+
+def test_spectra_rows_are_stored_and_read_bitwise(tmp_path, monkeypatch):
+    """Clean-up topic 9, D1: the rows of ``hydrogenation_state_spectra`` and ``deposit_spectra`` are stored on disk; a
+    fresh population reads them without building any and gives bitwise the spectra built without the store, and a run
+    killed while storing leaves only *.tmp files."""
+    mol = next(m for m in _library() if m.nc <= 24)
+    env = Environment("pdr", 1e3, 1e4, 1.0, 500.0, 40000)
+    nu = np.linspace(500.0, 3300.0, 561)
+    store = tmp_path / "spectra"
+    orig = population.Population._spectra_file
+    monkeypatch.setattr(population.Population, "_spectra_file", lambda self, *a: store / orig(self, *a).name)
+
+    def run():
+        pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
+        return pop.spectra(env, nu), pop.deposit_spectra(env, nu)
+
+    built = run()
+    files = sorted(store.glob("*.npy"))
+    assert any(f.name.startswith("hstate-") for f in files) and any(f.name.startswith("deposit-") for f in files)
+    with monkeypatch.context() as m:
+        m.setattr(population, "_spectra_rows", lambda job: pytest.fail("a stored row was rebuilt"))
+        read = run()
+    for f in files:                                    # the store against rows built anew, without it
+        f.unlink()
+    with monkeypatch.context() as m:
+        m.setattr(population.Population, "_spectra_file", lambda self, *a: None)
+        fresh = run()
+    for a, b, c in zip(built, read, fresh):
+        assert np.array_equal(a, b) and np.array_equal(a, c)
+
+    def killed(src, dst):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(population.os, "replace", killed)
+        with pytest.raises(KeyboardInterrupt):
+            run()
+    left = list(store.iterdir())
+    assert left and all(f.name.endswith(".tmp.npy") for f in left)

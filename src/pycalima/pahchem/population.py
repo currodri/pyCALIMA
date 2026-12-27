@@ -188,7 +188,7 @@ from pycalima.pahchem import chemistry, dos, emission, energy_me, fields, impact
 from pycalima.pahchem._keys import (  # noqa: F401  versions, key hashing and the physics salt (clean-up topic 9, B1)
     BARE_RF_VERSION, BARE_VERSION, BASIS_VERSION, CR_VERSION, DEEP_C2H2_VERSION, DEEP_EMIT_VERSION, ESCAPE_VERSION,
     HOT_VERSION, KEY_BITS, KEY_FLOOR_BITS, LOSS_MACHINERY_VERSION, OLD_STARS_VERSION, RESPONSE_VERSION, SEQ_VERSION,
-    SUM_FIELD_VERSION, SUPERH_VERSION, TSHARES_VERSION, _feed, _file_digest, _key_floats, physics_salt)
+    SPECTRA_VERSION, SUM_FIELD_VERSION, SUPERH_VERSION, TSHARES_VERSION, _feed, _file_digest, _key_floats, physics_salt)
 from pycalima.pahchem.andrews16 import CORONENE_GEOMETRIC_A2
 from pycalima.pahchem.baseline import E_PH as E_PH_FUV
 from pycalima.pahchem.baseline import (  # noqa: F401
@@ -4649,6 +4649,37 @@ TDEP_WINDOW_SHAPES = 3
 DRAINE_SHAPES_KEPT = 4
 
 
+def _line_spectrum_of(conv, nc, z, freqs, emitted, nu, fwhm_cm, shift_cm, shares, band_shape=None):
+    """``Population._line_spectrum`` (``band_shape``: ``spectral_fit.shaped_spectrum``) for the population's band
+    convention ``conv``, with the "tdep" convention's temperature ``shares`` given; top-level, so that the spectra rows
+    are built in worker processes (clean-up topic 9, D1)."""
+    from pycalima.pahchem import band_conventions as bc
+
+    if band_shape is not None:
+        from pycalima.pahchem import spectral_fit
+
+        return spectral_fit.shaped_spectrum(freqs, emitted, nu, band_shape)
+    if fwhm_cm is not None or shift_cm is not None or conv.kind == "legacy":
+        return emission.spectrum(freqs, emitted, nu, 15.0 if fwhm_cm is None else fwhm_cm,
+                                 -15.0 if shift_cm is None else shift_cm)
+    if conv.kind in ("constant", "pahdb"):
+        sh, fw, et = conv.constant_lines(freqs, nc, z)
+        return bc.line_spectrum(freqs, emitted, nu, sh, fw, et)
+    return bc.tdep_spectrum(conv, freqs, emitted, nc, z, nu, shares)
+
+
+def _spectra_rows_item(item):
+    return _spectra_rows(item[2])
+
+
+def _spectra_rows(job):
+    """R[row, nu]: each row the sum of the line spectra of its modes [(freqs, emitted, shares)], ``job`` = (rows, nu, conv,
+    nc, z, fwhm_cm, shift_cm, band_shape): the stored rows of ``hydrogenation_state_spectra`` and ``deposit_spectra``."""
+    rows, nu, conv, nc, z, fwhm_cm, shift_cm, band_shape = job
+    return np.array([sum(_line_spectrum_of(conv, nc, z, f_, e_, nu, fwhm_cm, shift_cm, w_, band_shape)
+                         for f_, e_, w_ in row) for row in rows]).reshape(-1, np.size(nu))
+
+
 #: what ``Population.map_cells`` computes per cell
 MAP_CELL_QUANTITIES = ("charge_matrix", "emission_weights", "band_fluxes")
 #: the population a ``map_cells`` worker serves (inherited on fork, built by ``_map_init`` otherwise)
@@ -4767,6 +4798,7 @@ class Population:
         self._nonemit_warned = set()     # molecules ``_warn_nonemitting`` has warned of
         self._seq_warned = False
         self._resp = {}                  # (id(mol), z) -> ``_response``
+        self._resp_keys = {}             # the same -> its disk key (``deposit_spectra``'s stored rows)
         self._joints = {}                # environment -> ``_joint_distributions``, the last CHAIN_MEMO of them
         self._joint_wts = {}             # (environment, bare) -> ``_joint_weights``, the last FLOW_MEMO of them
         self._joint_builds = {}          # environment -> ``_joint_build``, the last FLOW_MEMO of them
@@ -5267,17 +5299,61 @@ class Population:
 
     def _line_spectrum(self, mol, z, shape, freqs, emitted, nu, fwhm_cm, shift_cm, threshold_shift=0.0):
         """IR power per cm^-1 on ``nu``: fixed Lorentzians (``fwhm_cm``, ``shift_cm``) if given, else the convention."""
+        return _line_spectrum_of(self.band_convention, mol.nc, z, freqs, emitted, nu, fwhm_cm, shift_cm,
+                                 self._row_shares(mol, z, shape, fwhm_cm, shift_cm, None, threshold_shift))
+
+    def _row_shares(self, mol, z, shape, fwhm_cm, shift_cm, band_shape, threshold_shift=0.0):
+        """The temperature shares a line spectrum of (mol, z) takes: the "tdep" convention's without a fixed profile or
+        ``band_shape``, else None."""
+        if band_shape is not None or fwhm_cm is not None or shift_cm is not None or self.band_convention.kind != "tdep":
+            return None
+        return self.temperature_shares(mol, z, shape, threshold_shift)
+
+    def _spectra_file(self, kind, keys, nu, fwhm_cm, shift_cm, band_shape):
+        """cache_dir/spectra/<kind>-<hash>.npy: stored spectra rows (clean-up topic 9, D1), keyed on ``keys`` (the
+        basis, response and shares keys the rows are built from), the frequencies' bytes, the band convention and its
+        laws (``band_conventions``' module constants), the fixed profile or ``band_shape`` and SPECTRA_VERSION."""
         from pycalima.pahchem import band_conventions as bc
 
-        conv = self.band_convention
-        if fwhm_cm is not None or shift_cm is not None or conv.kind == "legacy":
-            return emission.spectrum(freqs, emitted, nu, 15.0 if fwhm_cm is None else fwhm_cm,
-                                     -15.0 if shift_cm is None else shift_cm)
-        if conv.kind in ("constant", "pahdb"):
-            sh, fw, et = conv.constant_lines(freqs, mol.nc, z)
-            return bc.line_spectrum(freqs, emitted, nu, sh, fw, et)
-        return bc.tdep_spectrum(conv, freqs, emitted, mol.nc, z, nu,
-                                self.temperature_shares(mol, z, shape, threshold_shift))
+        if self.cache_dir is None:
+            return None
+        h = hashlib.sha1(f"s{SPECTRA_VERSION}-{kind}".encode())
+        h.update(hashlib.sha1(np.ascontiguousarray(nu, dtype="<f8").tobytes()).digest())
+        laws = tuple((k, v) for k, v in sorted(vars(bc).items()) if k.isupper() and not callable(v))
+        for v in (tuple(keys), repr(self.band_convention), repr(laws), fwhm_cm, shift_cm, repr(band_shape)):
+            _feed(h, v)
+        return self.cache_dir / "spectra" / f"{kind}-{h.hexdigest()[:24]}.npy"
+
+    def _row_keys(self, mol, z, shape, shifts, fwhm_cm, shift_cm, band_shape):
+        """The keys rows of (mol, z) under ``shape`` depend on through their modes and shares: the basis key, and under
+        the "tdep" convention the shares' files (``_shares_file``) at each threshold shift in ``shifts``."""
+        inp = _basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p)
+        keys = (_basis_key(inp),)
+        if self._row_shares(mol, z, shape, fwhm_cm, shift_cm, band_shape, 0.0) is not None:
+            keys += tuple(self._shares_file(_basis_inputs(mol, z, shape, self.de_cm, self.e_max_cm, self.p, d)).name
+                          for d in shifts)
+        return keys
+
+    def _stored_rows(self, todo):
+        """{tag: R} of ``todo`` [(tag, file, job)]: each read from its file, else built (``_spectra_rows``, the rest pooled
+        past POOL_AFTER_S by ``_run_jobs``) and stored atomically (a killed run leaves only *.tmp files)."""
+        out, build = {}, []
+        for tag, f, job in todo:
+            if f is not None and f.exists():
+                out[tag] = np.load(f)
+            else:
+                build.append((tag, f, job))
+
+        def keep(item, R):
+            tag, f, _ = item
+            out[tag] = R
+            if f is not None:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                tmp = f.with_name(f"{f.stem}.{os.getpid()}.tmp.npy")
+                np.save(tmp, R)
+                os.replace(tmp, f)
+        _run_jobs(_spectra_rows_item, build, default_workers(), keep)
+        return out
 
     def _stack(self, shape):
         """k_up[s, slot] at G0 = 1; 0 where absent (the log k_H table beside it went with ``StateBasis.k_h``, clean-up topic
@@ -5664,6 +5740,7 @@ class Population:
                 self._save_response(path, r)
             _RESPONSE_MEMO[key] = r
             self._resp[k] = (inp[0], r)
+            self._resp_keys[k] = key
         return self._resp[k]
 
     @staticmethod
@@ -6072,7 +6149,6 @@ class Population:
         or ``band_shape`` (``spectral_fit.BandShape``, the fitted spectra's). Rows are built only for the flows that differ
         from what the bases hold by more than round-off (none in a plain chain: its captures run at k_up). ``charges``:
         only the flows landing on these charges, the states that emit them (default all; ``deposit_powers``)."""
-        from pycalima.pahchem import spectral_fit
 
         nu = np.asarray(nu_cm, dtype=float)
         shape = self._shape(env)
@@ -6081,19 +6157,32 @@ class Population:
         rows = self._arrays.setdefault(key, {})
         h = self.emission_weights(env).sum(axis=1)
         dP = np.zeros((len(self.library), nu.size))
-        for part, flows in self._flow_parts(env):
+        parts = self._flow_parts(env)
+        # the missing rows first, from the disk (under the response and shares keys) or built in a pool (clean-up topic
+        # 9, D1; ``_stored_rows``)
+        todo, seen = [], set()
+        for _, flows in parts:
+            for s, z, which, idx, _, _ in flows:
+                tag = (s, z, which, idx)
+                if (charges is not None and z not in charges) or tag in rows or tag in seen:
+                    continue
+                seen.add(tag)
+                mol = self.library[s]
+                ladder, resp = self._response(mol, z, which)
+                w_ = self._row_shares(mol, z, shape, fwhm_cm, shift_cm, band_shape)
+                job = ([[(f_, e_, w_) for f_, e_ in _response_modes(ladder, resp, idx, k)]
+                        for k in range(len(resp[idx][:N_EMITTING]))], nu, self.band_convention, mol.nc, z, fwhm_cm,
+                       shift_cm, band_shape)
+                f = None if self.cache_dir is None else self._spectra_file(
+                    "deposit", self._row_keys(mol, z, shape, [0.0], fwhm_cm, shift_cm, band_shape)
+                    + (self._resp_keys[(id(mol), z, which)], int(idx)), nu, fwhm_cm, shift_cm, band_shape)
+                todo.append((tag, f, job))
+        rows.update(self._stored_rows(todo))
+        for part, flows in parts:
             for s, z, which, idx, rate, baked in flows:
                 if charges is not None and z not in charges:
                     continue
                 w = rate - baked
-                if (s, z, which, idx) not in rows:
-                    mol = self.library[s]
-                    ladder, resp = self._response(mol, z, which)
-                    rows[(s, z, which, idx)] = np.array([sum(
-                        spectral_fit.shaped_spectrum(f_, e_, nu, band_shape) if band_shape is not None else
-                        self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm)
-                        for f_, e_ in _response_modes(ladder, resp, idx, k))
-                        for k in range(len(resp[idx][:N_EMITTING]))])
                 R = rows[(s, z, which, idx)]
                 dP[s] += w * (h[s, : R.shape[0]][part] @ R[part])
         return dP
@@ -7948,7 +8037,6 @@ class Population:
         per k; the dehydrogenated states take the emission-temperature shares of N_H0, under the joint chain at their own
         threshold shift, M2); with ``band_shape``
         (``spectral_fit.BandShape``) that shape's profiles, as ``deposit_spectra`` (clean-up topic 8, C5)."""
-        from pycalima.pahchem import spectral_fit
 
         nu = np.asarray(nu_cm, dtype=float)
         conv = self.band_convention if fwhm_cm is None and shift_cm is None and band_shape is None else None
@@ -7957,18 +8045,30 @@ class Population:
             self.prepare(shape)
             if conv is not None and conv.kind == "tdep":
                 self.prepare_temperature_shares(shape)
-            rows, index = [], []
+            # each state's rows (N_H0 - k with modes) stored on disk under its basis and shares keys (clean-up topic 9,
+            # D1; ``_stored_rows``), the missing ones built in a pool
+            todo, index = [], []
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
                     ds = self._member_shifts(mol, z)
+                    ks, rows = [], []
                     for k, modes in enumerate(self._member_modes(self.basis(mol, z, shape))):
                         if modes:
-                            rows.append(sum(spectral_fit.shaped_spectrum(f_, e_, nu, band_shape) if band_shape is not None
-                                            else self._line_spectrum(mol, z, shape, f_, e_, nu, fwhm_cm, shift_cm, ds[k])
-                                            for f_, e_ in modes))
-                            index.append((s, z - self.zmin, k))
+                            w_ = self._row_shares(mol, z, shape, fwhm_cm, shift_cm, band_shape, ds[k])
+                            rows.append([(f_, e_, w_) for f_, e_ in modes])
+                            ks.append(k)
+                    if not ks:
+                        continue
+                    index += [(s, z - self.zmin, k) for k in ks]
+                    f = None if self.cache_dir is None else self._spectra_file(
+                        "hstate", self._row_keys(mol, z, shape, sorted(set(ds[k] for k in ks)), fwhm_cm, shift_cm,
+                                                 band_shape) + (tuple(ks),), nu, fwhm_cm, shift_cm, band_shape)
+                    todo.append(((s, z), f, (rows, nu, self.band_convention, mol.nc, z, fwhm_cm, shift_cm, band_shape)))
+            got = self._stored_rows(todo)
+            R = [got[tag] for tag, _, _ in todo]
             s_, slot, k_ = np.array(index, dtype=np.int64).reshape(-1, 3).T
-            self._arrays[key] = StateSpectra(np.array(rows).reshape(-1, nu.size), s_, slot, k_, len(self.library))
+            self._arrays[key] = StateSpectra(np.concatenate(R) if R else np.zeros((0, nu.size)), s_, slot, k_,
+                                             len(self.library))
         return self._arrays[key]
 
     @_in_cell
