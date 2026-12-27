@@ -121,6 +121,39 @@ def test_tdep_window_matrix_at_one_temperature_is_the_window_matrix_there():
     assert np.allclose(M, bc.window_matrix(FREQS, WINDOWS, (), sh, fw, et))
 
 
+def test_tdep_spectrum_is_the_per_bin_loop_to_round_off():
+    """Clean-up topic 9, D2: ``tdep_spectrum`` (every kept bin of a class in one ``line_spectrum``) is the per-bin loop
+    it replaced to 1e-13 of the spectrum's peak at every grid point, and conserves the power to 1e-14: shares spread
+    over every bin, one class without shares (the constant lines) and bins below ``min_share`` folded."""
+    rng = np.random.default_rng(9)
+    f = np.concatenate([FREQS, rng.uniform(500.0, 3100.0, 60)])
+    strength = rng.uniform(0.1, 1.0, f.size)
+    W = rng.uniform(0.0, 1.0, (bc.N_CLASSES, bc.T_MID.size)) ** 4
+    W[bc.mode_classes(f)[0]] = 0.0
+    W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-300)
+    grid = np.arange(400.0, 3400.0, 0.5)
+
+    def loop(conv, min_share=1e-4):
+        cls, t_cl, out = bc.mode_classes(f), conv.t_classical(f, bc.T_MID), np.zeros(grid.size)
+        for c in np.unique(cls):
+            m, w = cls == c, W[c]
+            keep = np.flatnonzero(w >= min_share * w.max()) if w.max() > 0 else np.zeros(0, int)
+            if keep.size == 0:
+                sh, fw, et = conv.constant_lines(f, 54, 1)
+                out += bc.line_spectrum(f[m], strength[m], grid, sh[m], fw[m], et[m])
+                continue
+            ww = np.zeros(keep.size)
+            np.add.at(ww, np.abs(np.arange(w.size)[:, None] - keep[None, :]).argmin(axis=1), w)
+            for t, share in zip(keep, ww):
+                sh, fw, et = conv.lines_at(f[m], 54, 1, bc.T_MID[t], t_cl[t])
+                out += bc.line_spectrum(f[m], share * strength[m], grid, sh, fw, et)
+        return out
+
+    new, old = bc.tdep_spectrum(bc.SOURCED_TDEP, f, strength, 54, 1, grid, W), loop(bc.SOURCED_TDEP)
+    assert np.max(np.abs(new - old)) <= 1e-13 * old.max()
+    assert abs(new.sum() / old.sum() - 1.0) <= 1e-14
+
+
 def test_bin_temperatures_tilt_where_the_count_overflows():
     """Clean-up topic 8, G2: a large PAH on a high-energy grid (534 modes to 60 eV, where the plain state count
     overflows float64) gets microcanonical bin temperatures from the tilted count, rising with E and within 2 % of the

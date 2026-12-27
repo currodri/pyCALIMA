@@ -378,7 +378,11 @@ def tdep_spectrum(convention, freqs_cm, strength, nc, z, grid_cm, shares, min_sh
             continue
         ww = np.zeros(keep.size)
         np.add.at(ww, np.abs(np.arange(w.size)[:, None] - keep[None, :]).argmin(axis=1), w)
-        for t, share in zip(keep, ww, strict=True):
-            sh, fw, et = convention.lines_at(f[m], nc, z, T_MID[t], t_cl[t])
-            out += line_spectrum(f[m], share * s[m], grid_cm, sh, fw, et)
+        # every kept bin's lines of the class at once: one line_spectrum over (bins x modes) lines, chunked there
+        # (clean-up topic 9, D2: until then one call per bin, 1.34 M calls in a hot C24H12 cell; round-off only)
+        lines = [convention.lines_at(f[m], nc, z, T_MID[t], t_cl[t]) for t in keep]
+        sh, fw, et = (np.concatenate([np.broadcast_to(np.asarray(x[k], dtype=float), f[m].shape) for x in lines])
+                      for k in range(3))
+        out += line_spectrum(np.tile(f[m], keep.size), np.concatenate([share * s[m] for share in ww]), grid_cm, sh, fw,
+                             et)
     return out
