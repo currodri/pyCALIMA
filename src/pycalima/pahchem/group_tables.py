@@ -228,7 +228,7 @@ def build_bin_table(library, weights, params=Params(),
             f"metal_adducts={params.metal_adducts} associative_detachment={params.associative_detachment} "
             f"attachment_fraction={params.attachment_fraction} attachment_model={params.attachment_model} "
             f"attachment_ea_half={params.attachment_ea_half} attachment_ea_width={params.attachment_ea_width} "
-            f"attachment_nc_half={params.attachment_nc_half} attachment_nc_power={params.attachment_nc_power} attachment_f_low={params.attachment_f_low} uv_cross_section={photo.uv_model_key(params.uv_cross_section)} "
+            f"attachment_nc_half={params.attachment_nc_half} attachment_nc_power={params.attachment_nc_power} attachment_f_low={params.attachment_f_low} uv_cross_section={photo.uv_model_key(params.uv_cross_section, params.nir_ions)} "
             f"threshold_calibration={params.threshold_calibration} "
             f"{ladder_stamp(mols)} "
             f"partition={params.photoelectron_partition} yield_euv={params.yield_euv}")

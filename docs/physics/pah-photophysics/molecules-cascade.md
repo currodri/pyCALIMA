@@ -712,6 +712,14 @@ reflects PAHdb v4.00 as released (`GAS_STRETCH_SCALE = 0.68` and
 explicitly an **ad hoc sensitivity multiplier** (used e.g. for `"IR x3"` bounding tests,
 motivated by the $\lesssim 2\times$ anharmonic cooling upper bound of
 {cite:t}`mc-Stockett2025`), not a physical radiative model.
+
+The default $s_{\rm CH} = 1$ was kept after fitting the PDRs4All Orion Bar templates
+({doc}`emission`). At $s_{\rm CH} = 1$ the model's $3.3/(11.0+11.2)$ band ratio is
+$0.70$ of the observed one under the default `sourced_tdep` band convention
+($0.56\text{–}0.80$ across the conventions); `GAS_STRETCH_SCALE` and
+`MATRIX_STRETCH_SCALE` lower it to $0.5\text{–}0.6$ for an rms residual only
+$2\text{–}4\%$ lower, so they remain brackets. The $3.3\,\mu\mathrm{m}$ deficit is
+open (`U57`, {doc}`open-questions`).
 :::
 
 ## Choices and parameters

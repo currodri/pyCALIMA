@@ -167,7 +167,8 @@ def test_baseline_applies_ir_scale_once(pah_states):
 def test_population_honours_ir_scale_and_closes_the_energy():
     mol = next(m for m in _v400() if m.name == "C24H12 (18)")
     shape = ("draine",)
-    pops = {s: population.Population([mol], {"all": (1.0, 1e4)}, params=Params(ir_scale=s)) for s in (1.0, 2.0)}
+    pops = {s: population.Population([mol], {"all": (1.0, 1e4)}, params=Params(ir_scale=s, loss_products="cold"))
+            for s in (1.0, 2.0)}                                                    # sink-free bases
     keys = {s: population._basis_key(population._basis_inputs(p.library[0], 1, shape, p.de_cm, p.e_max_cm, p.p))
             for s, p in pops.items()}
     assert keys[1.0] != keys[2.0]
@@ -230,7 +231,8 @@ def _coronene_cation_inputs(levels=()):
     from pycalima.pahchem import dos
 
     mol = population.extend_ladder(next(m for m in _v400() if m.name == "C24H12 (18)"))
-    inp = population._basis_inputs(mol, 1, ("draine",), 100.0, 21.5 * dos.CM_PER_EV, Params())
+    inp = population._basis_inputs(mol, 1, ("draine",), 100.0, 21.5 * dos.CM_PER_EV,
+                                   Params(loss_products="cold"))        # sink-free (the default is sequential since topic 8)
     assert "rf_levels" not in inp                                        # the default (malloci07) gives none
     return mol, (inp | {"rf_levels": levels}) if levels else inp
 
@@ -294,7 +296,7 @@ def test_ion_responses_with_levels_above_their_grid():
 
     mol = next(m for m in _v400() if m.name == "C24H12 (18)")
     shape = ("draine",)
-    p = Params(rf_levels="uvlib")
+    p = Params(rf_levels="uvlib", loss_products="cold")    # sink-free bases (the default is sequential since topic 8)
     pop = population.Population([mol], {"all": (1.0, 1e4)}, params=p)
     flux, _ = pop.band_fluxes(Environment("test", 1e4, 5e4, 10.0, 500.0, 40000))
     assert np.all(np.isfinite(flux)) and np.all(flux > 0)

@@ -352,6 +352,30 @@ photodetachment, CALIMA sets the standalone population photon grid floor to `0.5
 (`Environment.field_e_min_ev`). Coupled RAMSES-RTZ runs carry photons only above $1\,\mathrm{eV}$,
 so sub-1 eV absorption acts only under standalone ISRF or stellar SED inputs.
 
+Just above, over $1.12\text{–}1.80\,\mathrm{eV}$, the laboratory constrains the ions'
+integrated oscillator strength $f$ per ion ({numref}`tbl-abs-nir-ions`). For coronene⁺ the
+neon-matrix {cite:p}`abs-Ehrenfreund1992` and argon-matrix {cite:p}`abs-Mattioda2005b`
+values agree ($5\text{–}6\times 10^{-3}$ for the $1.31\text{–}1.56\,\mathrm{eV}$
+progression), and the library is $2\text{–}10\times$ high; the {cite:t}`abs-DraineLi2007`
+law (`Params.nir_ions = "dl07"`) lies inside the range. For pyrene⁺ the library sits at the
+top of the range and `"dl07"` inside it. For $\mathrm{C_{40}}\text{–}\mathrm{C_{50}}$ ions
+the measurements cover $0.50\text{–}1.80\,\mathrm{eV}$ only {cite:p}`abs-Mattioda2005b`; over
+that window the library lies inside their range, and `"dl07"` is $1.1\text{–}2.5\times$
+below the $\mathrm{C_{40}}\text{–}\mathrm{C_{44}}$ values ($0.028\text{–}0.063$). Neither
+law fits every size, so the library stays the default and `"dl07"` and `"cut_1p1"` are
+brackets.
+
+:::{table} Integrated oscillator strength per ion over $1.12\text{–}1.80\,\mathrm{eV}$ ($0.50\text{–}1.80\,\mathrm{eV}$ in the last row, the window of the measurements): laboratory ranges against CALIMA's library (`Params.nir_ions = "octopus"`) and the `"dl07"` bracket.
+:name: tbl-abs-nir-ions
+
+| Ion | Laboratory $f$ | Library | `"dl07"` |
+|---|---|---|---|
+| coronene⁺ ($\mathrm{C_{24}H_{12}^+}$) | $\sim 10^{-2}$ ($6\times 10^{-3}\text{–}3\times 10^{-2}$; {cite:t}`abs-Ehrenfreund1992` Table 3, {cite:t}`abs-Mattioda2005b`) | $0.061$ | $0.012$ |
+| pyrene⁺ ($\mathrm{C_{16}H_{10}^+}$) | $\sim 8\times 10^{-3}$ ($4\times 10^{-3}\text{–}1.5\times 10^{-2}$) | $0.014$ | $0.0082$ |
+| $\mathrm{C_{40}}\text{–}\mathrm{C_{50}}$ ions, $0.50\text{–}1.80\,\mathrm{eV}$ | $0.03\text{–}0.26$ (lower limits; {cite:t}`abs-Mattioda2005b`) | $0.23$ ($\mathrm{C_{42}^+}$; $0.17$ over $1.12\text{–}1.80\,\mathrm{eV}$) | $0.026$ ($0.022$ over $1.12\text{–}1.80\,\mathrm{eV}$) |
+
+:::
+
 :::{table} Fraction of absorbed energy (or prompt anion photodetachment) arising from photons below $1\,\mathrm{eV}$ in CALIMA's default cross-section library (comparing integration over $0.5\text{–}13.6\,\mathrm{eV}$, or from electron-detachment threshold to $13.6\,\mathrm{eV}$, against $1\text{–}13.6\,\mathrm{eV}$).
 :name: tbl-abs-sub1ev
 
@@ -529,6 +553,7 @@ reproductions (`photo.sigma_malloci_average`, `photo.sigma_li_draine`, `photo.si
 |---|---|---|
 | `Params.uv_cross_section` | `"octopus_library"` | Photoabsorption cross section ({numref}`tbl-abs-sigma-options`) |
 | `Params.sigma_scale` | `1.0` | Uniform scalar multiplier across all energies (sensitivity tests) |
+| `Params.nir_ions` | `"octopus"` | Ion absorption below $1.8\,\mathrm{eV}$: the library's own; brackets `"dl07"` ({cite:t}`abs-DraineLi2007` ion law: their Eq. 2 continuum plus the Eq. 1 Drude terms that reach below $1.8\,\mathrm{eV}$) and `"cut_1p1"` (none below $1.12\,\mathrm{eV}$); laboratory ranges in {numref}`tbl-abs-nir-ions` |
 | `Params.kshell` | `"auger"` | `"auger"` tracks C $1s$ photoelectrons & Auger cascades to $10\,\mathrm{keV}$; `"single"` treats $<500\,\mathrm{eV}$ as valence only |
 | `Params.rf_levels` | `"malloci07"` | RF electronic level source (`"malloci07"` inactive in `Population`; `"uvlib"` opt-in; `"none"`) |
 | `Environment.teff_k` | `15000` | Kurucz stellar effective temperature [K]; `None` selects `Draine + old stars` |

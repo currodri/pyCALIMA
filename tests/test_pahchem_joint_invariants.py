@@ -46,7 +46,8 @@ def _pop(params):
 def h_budget(net, F):
     """{"net", "uptake", "atoms", "protons", "h2", "er"} [H s^-1]: sum dN_H x flux, the H taken up (dN_H > 0), and the H
     released as atoms, in protons, in photolytic H2 (two each) and by Eley-Rideal abstraction (one H of the molecule
-    each, the other from the gas)."""
+    each, the other from the gas). A sequential event (clean-up topic 8, E2) of n H with h H2 releases h H2 and
+    n - 2h atoms."""
     out = dict.fromkeys(("net", "uptake", "atoms", "protons", "h2", "er"), 0.0)
     for p in net.processes:
         flux = float((F * p.rate).sum())
@@ -57,13 +58,13 @@ def h_budget(net, F):
             if p.name.startswith("Eley-Rideal"):
                 assert p.dnh == -1 and p.h2_released == 1
                 out["er"] += flux
-            elif p.h2_released:
-                assert p.dnh == -2 * p.h2_released
-                out["h2"] += p.h2_released * flux
             elif "proton" in p.name:
+                assert p.h2_released == 0
                 out["protons"] += -p.dnh * flux
             else:
-                out["atoms"] += -p.dnh * flux
+                assert -p.dnh >= 2 * p.h2_released
+                out["h2"] += p.h2_released * flux
+                out["atoms"] += (-p.dnh - 2 * p.h2_released) * flux
     return out
 
 
@@ -104,13 +105,15 @@ def test_joint_observables_equal_public_functions(chain, cell):
 
 
 @pytest.mark.slow
-def test_joint_gth_matches_mpmath():
+@pytest.mark.parametrize("lp, span", [("cold", 1e-100), ("sequential", 1e-80)])
+def test_joint_gth_matches_mpmath(lp, span):
     """The banded GTH solve (``PAHNetwork.steady_state_closed``) of C54H18's deep chain (8 levels) in the dense cell,
-    whose shares span 1e-118 ... 1, against a 200-digit dense LU solve of the same closed class: ln F within 1e-10
-    (the code scan found 1.4e-14; a float64 dense solve is off by x2400 there)."""
+    whose shares span 1e-118 ... 1 with cold products (1e-90 ... 1 with the sequential default; review R2-L2), against a
+    200-digit dense LU solve of the same closed class: ln F within 1e-10 (the code scan found 1.4e-14; a float64 dense
+    solve is off by x2400 there)."""
     mp = pytest.importorskip("mpmath")
     mp.mp.dps = 200
-    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS, params=replace(Params(), **CHAINS["deep K8"]))
+    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS, params=replace(Params(loss_products=lp), **CHAINS["deep K8"]))
     net, = pop.joint_networks(CELLS["dense (topic 4)"])
     F = net.steady_state_closed()
     R = net.transition_matrix()
@@ -131,7 +134,7 @@ def test_joint_gth_matches_mpmath():
     ref = np.array([float(v) for v in mp.lu_solve(Q, b)])
     got = F.ravel()[keep]
     ok = ref > 1e-300
-    assert ref[ok].min() < 1e-100
+    assert ref[ok].min() < span
     assert np.max(np.abs(np.log(got[ok]) - np.log(ref[ok]))) <= 1e-10
 
 
@@ -386,3 +389,239 @@ def test_population_warns_on_aliphatic_records():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         P.Population(_raw(), WINDOWS)
+
+
+# -- the shifted thresholds' own bases (clean-up topic 8, M2; the user's decision of 12-24, exact shifted bases) ---------
+@pytest.mark.parametrize("cell", ["translucent", "NGC7023 PDR"])
+def test_joint_member_loss_rates_are_their_shifted_bases(cell, monkeypatch):
+    """Under the joint chain each member N_H0 - k of charge Z takes its photon-driven H and H2 loss rates from the basis
+    at its own threshold (``Population.shifted_basis`` at ``_member_shifts``' d_k): the tables ``_ladders`` hands the
+    network are those bases', every G0 node bitwise, and the rates the network's (cold-products) chain is given at the
+    cell's G0 (0.1, low; 2600, a high node) are their interpolation; the sequential shares come from the same bases'
+    tables. Members with d = 0 keep the intact basis's."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint", loss_products="cold"))
+    env = CELLS[cell]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    th, th2 = pop._ladders(shape)[:2]
+    shifted_any = False
+    for z in pop._live_charges(mol, shape):
+        d = pop._member_shifts(mol, z)
+        shifted_any |= any(d)
+        for k in range(min(4, mol.nh)):
+            b = pop.shifted_basis(mol, z, shape, d[k])
+            assert np.array_equal(th[0, z - pop.zmin, k], b.ladder_h[k]) and np.array_equal(th2[0, z - pop.zmin, k],
+                                                                                            b.ladder_h2[k])
+    assert shifted_any
+    caps = []
+    orig = P._chain_rates
+
+    def spy(nh0, solo, lh, lh2, *a):
+        caps.append((np.array(lh), np.array(lh2)))
+        return orig(nh0, solo, lh, lh2, *a)
+
+    monkeypatch.setattr(P, "_chain_rates", spy)
+    pop.joint_networks(env)                        # the H steps of each charge come first, then the deposits'
+    want = pop._interp_g0(th, env.g0, shape)[0]
+    lo = pop._live_charges(mol, shape)[0] - pop.zmin
+    got = [c[0] for c in caps[:len(pop._live_charges(mol, shape))]]
+    for a, lh in enumerate(got):
+        np.testing.assert_array_equal(lh, want[lo + a])
+
+
+def test_joint_sequential_shares_are_their_shifted_bases():
+    """The sequential shares of each shifted member are the shifted inputs' own ``build_seq_tables`` row (M2)."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    jh = pop._seq_ladders(shape)[0]
+    z = 0
+    d = pop._member_shifts(mol, z)
+    k = int(np.argmax(np.abs(d)))
+    assert d[k] != 0.0
+    t = P.build_seq_tables(**pop._seq_inputs(mol, z, shape, d[k]))
+    np.testing.assert_array_equal(jh[0, z - pop.zmin, k], t.jh[k])
+    t0 = P.build_seq_tables(**pop._seq_inputs(mol, z, shape))
+    np.testing.assert_array_equal(jh[0, z - pop.zmin, 0], t0.jh[0])
+
+
+def test_unshifted_joint_chain_builds_no_shifted_bases():
+    """With ``threshold_shifts = "none"`` (d = 0 at every N_H) the joint chain's bases are the intact ones, the same
+    objects, and no shifted basis is built (M2: the books are then today's)."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint", threshold_shifts="none"))
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    pop.energy_budget(env)
+    mol = pop.library[0]
+    for z in pop._live_charges(mol, shape):
+        assert pop._member_shifts(mol, z) == (0.0,) * 4
+        assert pop.basis(mol, z, shape) is pop.shifted_basis(mol, z, shape, 0.0)
+    assert not any(isinstance(k[-1], tuple) and k[-1][:1] == ("shift",) for k in mol._cache if isinstance(k, tuple) and k)
+    assert not any(isinstance(k, tuple) and k[:1] == ("composite",) for k in mol._cache)
+
+
+def test_joint_member_temperature_shares_are_their_shifted_bases():
+    """Under the default ("tdep") band convention each shifted member N_H0 - k weighs its modes with the emission-
+    temperature shares of its own threshold (``temperature_shares`` at d_k; M2): its ``_hydrogenation_bands`` row is its
+    modes through the window matrix of those shares, which differ from the intact ones; member 0 keeps the intact shares."""
+    from pycalima.pahchem import band_conventions as bc
+
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    assert pop.band_convention.kind == "tdep"
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    B = pop._hydrogenation_bands(shape)
+    z = 0
+    d = pop._member_shifts(mol, z)
+    k = int(np.argmax(np.abs(d)))
+    assert d[k] != 0.0
+    W0, Wk = pop.temperature_shares(mol, z, shape), pop.temperature_shares(mol, z, shape, d[k])
+    assert not np.allclose(W0, Wk)
+    for j, dj in ((0, 0.0), (k, d[k])):
+        W = pop.temperature_shares(mol, z, shape, dj)
+        want = sum(e_ @ bc.tdep_window_matrix(pop.band_convention, np.asarray(f_, dtype=float), mol.nc, z, pop.windows,
+                                              pop.local, W)
+                   for f_, e_ in pop._member_modes(pop.basis(mol, z, shape))[j])
+        np.testing.assert_allclose(B[0, z - pop.zmin, j], want, rtol=1e-12, atol=0.0)
+
+
+def test_joint_superh_states_emit_from_their_shifted_bases():
+    """Under the joint chain (``superh_emission`` "parent") the super-hydrogenated states at a shifted threshold leave
+    ``emission_weights``' k = 0 for their own shares (``_superh_states``), which together keep the joint shares of
+    N_H0 and above, row by row; each emits member 0 of its ``shifted_basis`` (M2), and ``band_fluxes`` is the sum of
+    the bases', the deposits', the deep states' and theirs."""
+    pop = P.Population(_raw(("C24H12 (18)",)), {"3.3": (3.2, 3.4), "all": (1.0, 1e4)},
+                       params=Params(hydrogen_chain="joint"))
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    sh = pop._superh_states(env)
+    assert sh and all(d != 0.0 for _, _, d, _ in sh)
+    lo, F = pop._joint_distributions(env)[0][:2]
+    W = pop.emission_weights(env)
+    k0 = W[0, lo:lo + F.shape[0], 0].copy()
+    for _, z, _, w in sh:
+        k0[z - pop.zmin - lo] += w
+    np.testing.assert_allclose(k0, F[:, mol.nh] + F[:, mol.nh + 1:].sum(axis=1), rtol=1e-12, atol=0.0)
+    want = np.zeros(len(pop.bands))
+    for _, z, d, w in sh:
+        b = pop.shifted_basis(mol, z, shape, d)
+        want += env.g0 * w * sum(e_ @ pop._window_matrix(mol, z, shape, f_, d) for f_, e_ in pop._member_modes(b)[0])
+    np.testing.assert_allclose(pop.superh_bands(env)[0], want, rtol=1e-12, atol=0.0)
+    Fb = pop.band_fluxes(env)[0]
+    parts = (env.g0 * np.einsum("szk,szkb->sb", W, pop._hydrogenation_bands(shape)) + pop._deposit_bands_any(env, W)
+             + pop._deep_bands(env) + pop.superh_bands(env))
+    np.testing.assert_allclose(Fb, parts, rtol=1e-12, atol=0.0)
+    tab = pop.superh_mode_table(env)[0]
+    np.testing.assert_allclose(sum(float(np.sum(e_)) for _, e_ in tab),
+                               sum(env.g0 * w * float(np.sum(e_)) for _, z, d, w in sh
+                                   for _, e_ in pop._superh_modes(mol, z, shape, d)), rtol=1e-12)
+
+
+def test_joint_deep_states_take_their_own_cascade_start():
+    """With ``deep_emission`` under the joint chain each state below the ladder is heated from the cascade start of
+    its own threshold (``_extra_shifts``; M2): its IR is ``deep_state_emission`` on the inputs at its d alone, bitwise,
+    and differs from the intact start's where d is not 0."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"), deep_emission=True)
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    moved = False
+    for s, z, deep, r in pop._deep_states(shape):
+        ds = pop._extra_shifts(mol, z)
+        for j, (member, (e_, rf_)) in enumerate(zip(deep, r)):
+            inp = P._basis_inputs(mol, z, shape, pop.de_cm, pop.e_max_cm, pop.p, ds[j]) | {"deep": (member,)}
+            e1, rf1 = P.deep_state_emission(**inp)[0]
+            assert np.array_equal(e_, e1) and rf_ == rf1
+            if ds[j] and np.sum(e_) > 0.0:
+                inp0 = P._basis_inputs(mol, z, shape, pop.de_cm, pop.e_max_cm, pop.p) | {"deep": (member,)}
+                moved |= not np.allclose(P.deep_state_emission(**inp0)[0][0], e_)
+    assert moved
+
+
+@pytest.mark.parametrize("cell", ["translucent", "orion_shielded"])
+def test_joint_budget_closes_with_no_threshold_mismatch(cell):
+    """With every (Z, N_H) at its own threshold (its basis, absorbed power, captures at IP + d and the neutral's
+    attachment kinetic energy at its own rate; M2) the joint chain's energy budget closes to 1e-8 of the absorbed power
+    (1e-10 measured; 4e-6 in the shielded cell before) and "joint_threshold_mismatch" is zeros (kept one release)."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    B = pop.energy_budget(CELLS[cell])
+    assert np.all(B["joint_threshold_mismatch"] == 0.0)
+    assert np.all(np.abs(B["closure"]) <= 1e-8 * B["absorbed"])
+    assert np.all(B["nonemitting"] >= -1e-12 * B["absorbed"])          # review 3, C4: the residual hides no sign error
+
+
+def test_joint_budget_closes_where_only_the_shifted_states_ionise():
+    """Review 3, C1: a charge whose intact threshold lies above the field's cut while its super-hydrogenated states, at
+    lower thresholds, still ionise (``_live``'s C34H16 at +2 under a 30 kK star): the shifted bases bake the captures
+    into them, and the deposit tensor subtracts them at each N_H's own k_up, not gated on the intact one (0 there).
+    Before the fix the capture was counted twice, a closure of -1.9e-8 of the absorbed power."""
+    pop = P.Population(_raw(("C34H16 (7203)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    env = Environment("k30 G0 1e3 dense", 1e3, 1e5, 1.0, 100.0, 30000)
+    mol, shape = pop.library[0], pop._shape(env)
+    assert any(pop._input_and_k_up(mol, z, shape, 0.0)[1] == 0.0 and z + 1 in pop._live_charges(mol, shape)
+               for z in pop._live_charges(mol, shape))
+    B = pop.energy_budget(env)
+    assert np.all(np.abs(B["closure"]) <= 1e-10 * B["absorbed"])
+    assert np.all(B["nonemitting"] >= -1e-12 * B["absorbed"])          # review 3, C4
+
+
+def test_joint_nonemitting_without_dehydrogenated_emission_is_the_shifted_inputs():
+    """Review 3, C2: with the joint chain but without ``dehydrogenated_emission`` every N_H emits the intact parent's
+    basis while it takes in at its own threshold (M2), so "nonemitting" is G0 sum_(Z, N_H) F (input(d) - input(0))
+    (2.3 % of the absorbed power for C24H12 in NGC 7023's PDR), and the budget still closes."""
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"),
+                       dehydrogenated_emission=False)
+    env = CELLS["NGC7023 PDR"]
+    B = pop.energy_budget(env)
+    shape, mol = pop._shape(env), pop.library[0]
+    lo, F = pop._joint_distributions(env)[0][:2]
+    live = pop._live_charges(mol, shape)
+    x = 0.0
+    for a in range(F.shape[0]):
+        z = pop.zs[lo + a]
+        if z in live:
+            x0 = pop._input_power(mol, z, shape, 0.0)
+            x += sum(F[a, m] * (pop._input_power(mol, z, shape, float(pop._threshold_shift(mol, m, z))) - x0)
+                     for m in range(F.shape[1]))
+    assert env.g0 * x > 1e-2 * B["absorbed"][0]
+    np.testing.assert_allclose(B["nonemitting"][0], env.g0 * x, rtol=1e-9)
+    assert abs(B["closure"][0]) <= 1e-10 * B["absorbed"][0]
+
+
+def test_shifted_bases_book_the_old_threshold_mismatch():
+    """Cross-check of M2 against the formula it replaces (review M2's term (a), ``_joint_ion_energy``): at each shifted
+    member and super-hydrogenated state, the photon heating its own basis books less the intact basis's, less the
+    change of its absorbed power (the anion's sigma moves with its EA), is the photon energy the intact yield ionises
+    that the shifted one does not; and each capture set at a shift deposits IP + d plus the electron's energies."""
+    from pycalima.pahchem import dos
+
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    env = CELLS["NGC7023 PDR"]
+    shape = pop._shape(env)
+    mol = pop.library[0]
+    jion, jpe = pop._joint_ion_energy(shape)[0], pop._joint_pe(shape)[0]
+    A0 = pop._pe_stack(shape)[1][0]
+    seen = 0
+    for z in pop._live_charges(mol, shape):
+        i = z - pop.zmin
+        h0 = pop.basis(mol, z, shape).absorbed
+        ms = [mol.nh - k for k in range(1, 4)] + [mol.nh + j for j in range(1, int(pop.p.superh_levels) + 1)]
+        for m in ms:
+            d = float(pop._threshold_shift(mol, m, z))
+            if not d:
+                continue
+            got = (pop.shifted_basis(mol, z, shape, d).absorbed - h0) / dos.CM_PER_EV - (jpe[1][i, m] - A0[i])
+            want = jion[i, 0] - jion[i, 1 + m]
+            # review 3, C5: per member (they agree to round-off), so a sign error in the anion's small shifts fails
+            assert abs(got - want) <= 1e-6 * abs(want) + 1e-12 * abs(jion[i, 0]), (z, m, got, want)
+            seen += 1
+        if z < max(mol.charges):
+            e0 = pop._flow_energies(mol, z, "rec")[0]
+            for w, mask in pop._rec_groups(mol, z, mol.nh + int(pop.p.superh_levels) + 1):
+                d = 0.0 if w == "rec" else w[1]
+                assert all(float(pop._threshold_shift(mol, m, z)) == d for m in np.nonzero(mask)[0])
+                np.testing.assert_allclose(pop._flow_energies(mol, z, w)[0], e0 + d, rtol=0, atol=1e-12)
+    assert seen > 0

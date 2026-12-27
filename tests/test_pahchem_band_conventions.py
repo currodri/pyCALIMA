@@ -114,6 +114,26 @@ def test_tdep_window_matrix_at_one_temperature_is_the_window_matrix_there():
     assert np.allclose(M, bc.window_matrix(FREQS, WINDOWS, (), sh, fw, et))
 
 
+def test_bin_temperatures_tilt_where_the_count_overflows():
+    """Clean-up topic 8, G2: a large PAH on a high-energy grid (534 modes to 60 eV, where the plain state count
+    overflows float64) gets microcanonical bin temperatures from the tilted count, rising with E and within 2 % of the
+    canonical one at the top; on a grid where the plain count fits they are the untilted ones, bitwise."""
+    from pycalima.pahchem import dos
+
+    f = np.linspace(60.0, 3100.0, 534)
+    e = np.arange(0.0, 60.0 * dos.CM_PER_EV, 100.0)
+    assert dos.count_tilt(f, e[-1] + 200.0, 2.0) > 0.0                    # the plain count overflows here
+    T = bc.bin_temperatures(f, e)
+    assert np.all(np.diff(T[1:]) > 0.0)
+    assert T[-1] == pytest.approx(dos.canonical_temperature(f, e[-1:])[0], rel=0.02)
+    small = np.arange(0.0, 5.0 * dos.CM_PER_EV, 100.0)
+    assert dos.count_tilt(f, small[-1] + 200.0, 2.0) == 0.0                 # where it fits: the untilted count, as before
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        E, c = dos.beyer_swinehart(f, small[-1] + 200.0, 2.0)
+        ref = np.interp(small, E, dos.microcanonical_temperature(E, dos.smoothed_log_density(E, c, 200.0)))
+    np.testing.assert_array_equal(bc.bin_temperatures(f, small)[1:], ref[1:])
+
+
 # -- with the library -------------------------------------------------------------------------------------
 def _molecule():
     from pycalima._datasets import DatasetUnavailable
@@ -126,17 +146,57 @@ def _molecule():
     return next(m for m in population.library_m20(path) if m.name == "C54H18 (37)")
 
 
-def test_default_population_is_the_legacy_convention():
+def test_default_population_is_the_sourced_tdep_convention():
+    """Clean-up topic 8, G2 (the user's D3a): the default band convention is "sourced_tdep" (``band_conventions.DEFAULT``;
+    "legacy" until then): the default population's bands and spectra are bitwise those of an explicit sourced_tdep one."""
     mol = _molecule()
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
     shape = population.field_shape(env)
     a = population.Population([mol], WINDOWS)
-    b = population.Population([mol], WINDOWS, band_convention="legacy")
+    b = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
+    assert bc.DEFAULT == "sourced_tdep" and a.band_convention is bc.SOURCED_TDEP
     assert np.array_equal(a._hydrogenation_bands(shape), b._hydrogenation_bands(shape))
     nu = np.arange(600.0, 3300.0, 1.0)
+    assert np.array_equal(a.state_spectra(shape, nu), b.state_spectra(shape, nu))
+
+
+def test_legacy_bracket_is_the_lorentzian_of_the_members():
+    """The "legacy" bracket (the default until clean-up topic 8, G2): each state's spectrum is its members' modes as
+    Lorentzians of FWHM 15 cm^-1 shifted -15 cm^-1 (``emission.spectrum``)."""
+    mol = _molecule()
+    env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
+    shape = population.field_shape(env)
+    a = population.Population([mol], WINDOWS, band_convention="legacy")
+    nu = np.arange(600.0, 3300.0, 1.0)
     bas = a.basis(mol, 0, shape)
-    assert np.array_equal(a.state_spectra(shape, nu)[0, -a.zmin],
-                          population.emission.spectrum(bas.freqs_cm, bas.emitted, nu, 15.0, -15.0))
+    # the intact member's own lines and, under the default sequential products (clean-up topic 8, E1/E2), its products'
+    want = sum(population.emission.spectrum(f_, e_, nu, 15.0, -15.0) for f_, e_ in a._member_modes(bas)[0])
+    assert np.allclose(a.state_spectra(shape, nu)[0, -a.zmin], want, rtol=1e-12, atol=0.0)
+
+
+def test_tdep_window_memo_is_bitwise_the_unmemoised_path(monkeypatch):
+    """Clean-up topic 8, G2: ``Population._window_matrix`` memoises the "tdep" matrices (one shape at a time); the band
+    fluxes of two cells of a shape and of a cell of another shape are bitwise those built with the memo bypassed, the
+    matrices are built once per state and mode set, and a new shape replaces the memo."""
+    mol = _molecule()
+    cells = [Environment("a", 1e4, 5e4, 10.0, 500.0, 40000), Environment("b", 3e3, 1e4, 3.0, 300.0, 40000),
+             Environment("c", 1e4, 5e4, 10.0, 500.0, 25000)]
+    memo = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
+    calls = []
+    build = bc.tdep_window_matrix
+    monkeypatch.setattr(bc, "tdep_window_matrix",
+                        lambda *a: calls.append((memo._tdep_windows["shape"], a[3], a[1].tobytes())) or build(*a))
+    got = [memo.band_fluxes(e)[0] for e in cells]
+    assert len(calls) == len(set(calls)) and memo._tdep_windows["shape"] == population.field_shape(cells[2])
+
+    plain = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
+
+    def unmemoised(self, mol_, z, shape, freqs, shift=0.0):
+        return build(self.band_convention, freqs, mol_.nc, z, self.windows, self.local,
+                     self.temperature_shares(mol_, z, shape, shift))
+    monkeypatch.setattr(population.Population, "_window_matrix", unmemoised)
+    for e, g in zip(cells, got):
+        assert np.array_equal(plain.band_fluxes(e)[0], g)
 
 
 @pytest.mark.parametrize("name", ["sourced", "sourced_tdep"])

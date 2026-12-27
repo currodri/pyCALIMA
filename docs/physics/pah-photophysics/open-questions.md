@@ -13,7 +13,7 @@ documents the quantitative sensitivity and implementation details (note that
 
 | Topic | Default | Opt-in / bracket | Decisive missing data | Page |
 |---|---|---|---|---|
-| IR band shapes & positions | `legacy` ($11.2\,\mu\mathrm{m}$ at $11.39\,\mu\mathrm{m}$) | Sourced / $T$-dependent band shapes | Validated band-ratio calibration across PDR templates | {doc}`emission` (pending) |
+| IR band shapes & positions | `sourced_tdep` (chosen on the Orion Bar $11.2\,\mu\mathrm{m}$ peak position) | `legacy` ($11.2\,\mu\mathrm{m}$ at $11.39\,\mu\mathrm{m}$), `sourced`, `pahdb400` | Validated band-ratio calibration across PDR templates | {doc}`emission` |
 | Neutral UV band positions | $+0.4\,\mathrm{eV}$ uniform shift (`octopus_library`) | Unshifted TD-LDA ($0.0\,\mathrm{eV}$) | Gas-phase spectra of compact neutral PAHs ($N_{\rm C} \ge 54$) | {doc}`absorption`, {doc}`octopus-library` |
 | Population recurrent fluorescence | Off in `Population` (on in baseline parents via {cite:t}`oq-Malloci2007`) | `rf_levels = "uvlib"` (fails $\times 2$ gate) | Cation bands $< 1.1\,\mathrm{eV}$ ($N_{\rm C} = 24\text{–}54$); controlled UID 18 / UID 19 $\mathrm{C_{24}H_{12}^+}$ check | {doc}`molecules-cascade`, {doc}`absorption` |
 | Multiply charged EUV yields | `yield_euv = "unity20"` | `"continued"` (Wenzel plateau flat into X-rays) | Yield measurements for $Z \ge +2$ at any energy and cations above $20\,\mathrm{eV}$ | {doc}`photoionisation` |
@@ -28,10 +28,19 @@ documents the quantitative sensitivity and implementation details (note that
 
 ## Decisions still open
 
-- **IR band shapes and positions.** The `legacy` convention places the $11.2\,\mu\mathrm{m}$
-  band at $11.39\,\mu\mathrm{m}$. Sourced band conventions change the $11.0/11.2$ ratio by
-  about $2\times$, so band-ratio tests of the charge distribution depend on the convention.
-  ({doc}`emission`, pending)
+- **IR band shapes and positions.** The default `sourced_tdep` convention (sourced band
+  positions and widths that follow each state's emission temperature) puts the Orion Bar's
+  $11.2\,\mu\mathrm{m}$ peak within $0.01\,\mu\mathrm{m}$ of the observed one; the former
+  default, `legacy`, places the band at $11.39\,\mu\mathrm{m}$. The conventions change the
+  $11.0/11.2$ ratio by about $2\times$, so band-ratio tests of the charge distribution depend
+  on the convention, and every convention gives an $11.0/11.2$ several times the observed one.
+  The fits to observed spectra are being redone, so these comparisons are provisional.
+  ({doc}`emission`)
+- **The $3.3\,\mu\mathrm{m}$ deficit.** With the PAHdb intensities as released
+  (`stretch_scale = 1`), the model's $3.3/(11.0+11.2)$ falls short of the Orion Bar's (about
+  0.7 of it in the current fits); the gas-phase and matrix stretch scales make it weaker
+  still. Gas-phase C–H stretch and out-of-plane intensities at PAHdb v4.00's level of theory
+  would test it. ({doc}`molecules-cascade`, {doc}`emission`)
 - **UV band positions.** Neutral absorption bands are shifted up by $0.4\,\mathrm{eV}$, a
   calibration on seven measured bands in pyrene, ovalene, and HBC (mean $-0.03\,\mathrm{eV}$,
   rms $0.18\,\mathrm{eV}$); ions are not shifted. A per-molecule shift from hybrid-functional
@@ -319,13 +328,14 @@ $\mathrm{C_2H_2^+}$ charge separation ({doc}`destruction`, {doc}`energetic-parti
   $N_{\rm H}$-dependent ionisation-potential and electron-affinity shifts (available only in
   the opt-in `"joint"` solver). ({doc}`hydrogenation`)
 - **Kinetic energy release and sequential losses.** By default the product of an H loss
-  restarts cold (`loss_products = "cold"`). The opt-in `loss_products = "sequential"` retains
-  $E - E_0 - \mathrm{KER}$ with a statistical KER and allows consecutive losses. The only
-  measurements are {cite:t}`oq-Ling1995` for the pyrene cation ($0.35\,\mathrm{eV}$ for H,
-  $0.24\,\mathrm{eV}$ for consecutive H, $0.61\,\mathrm{eV}$ for $\mathrm{H_2}$), at
-  microseconds and high excess energy rather than near threshold. The option stays off
-  because the IR emission of a state is evaluated from a loss-free cascade that radiates the
-  energy removed by dissociation ($29\%$ of absorbed power for $\mathrm{C_{24}H_{12}^+}$).
+  keeps $E - E_0 - \mathrm{KER}$, with a statistical KER, and may lose again
+  (`loss_products = "sequential"`, on both hydrogenation chains). The emission cascades take
+  the losses as sinks and the products re-emit, so the energy the losses remove is not
+  radiated as well. `loss_products = "cold"` restarts the product cold and is kept as a
+  bracket. The only measurements are {cite:t}`oq-Ling1995` for the pyrene cation
+  ($0.35\,\mathrm{eV}$ for H, $0.24\,\mathrm{eV}$ for consecutive H, $0.61\,\mathrm{eV}$
+  for $\mathrm{H_2}$), at microseconds and high excess energy rather than near threshold.
+  Measured KER distributions of H loss from PAH cations near threshold would settle it.
   ({doc}`hydrogenation`)
 - **Only upper limits for interstellar hydrogenation.** Observed $3.4/3.3\,\mu\mathrm{m}$
   ratios place upper limits on excess hydrogenation ($\langle N_{\rm H}\rangle/N_{\rm H,0} - 1 \lesssim 0.04\text{–}0.09$),
