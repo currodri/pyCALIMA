@@ -85,10 +85,12 @@ def test_malloci_molecule_takes_the_nearest_computed_charge_and_scales():
 #: B1 (E_DEP's node below E_PH_MIN_EV, BASIS_VERSION 15), E1 (16) and review M1 (17, ``StateBasis.sink_total``), then
 #: E2's default ``loss_products="sequential"`` (the inputs carry the sinks; with "cold" the keys are those of M1:
 #: e1991881d3dfcf6c92d9, da9c453b48af54151215, b44464eae4b028a1848b, 764b6f058ca60419cd66; 08cc658b96dbb779cc06,
-#: 0af75d4d2d230bdf99e6)
-BASE_KEYS = {("default", 0): "5e2f08214fef36603f1b", ("default", 1): "ac066d354b3faefe4e7c",
-             ("li_draine", 0): "bce9c9aa8db375e42c51", ("li_draine", 1): "b53b07fe60757d60129a"}
+#: 0af75d4d2d230bdf99e6). Topic 7 follow-up 2: the "dft" law (8.05 eV / 70 at C24) moves the Z = +1 keys again;
+#: "trinquier17", topic 6's tuple, keeps topic 8's Z = +1 keys (BASE_KEYS_TOPIC6)
+BASE_KEYS = {("default", 0): "5e2f08214fef36603f1b", ("default", 1): "f124ce9e58f35fb0c27e",
+             ("li_draine", 0): "bce9c9aa8db375e42c51", ("li_draine", 1): "cde626d61bc4b0ffb2ca"}
 BASE_KEYS_NO_PERI = {("default", 1): "2ca582ec8229c0d5c5f3", ("li_draine", 1): "de7a3ac409ee79801786"}
+BASE_KEYS_TOPIC6 = {("default", 1): "ac066d354b3faefe4e7c", ("li_draine", 1): "b53b07fe60757d60129a"}
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -109,6 +111,9 @@ def test_li_draine_bases_keep_their_cache_keys():
         q = replace(p, c2h2_peri=None)
         assert population._basis_key(population._basis_inputs(mol, 1, ("kurucz", 40000), 100.0, 21.5 * 8065.54, q)) \
             == BASE_KEYS_NO_PERI[(name, 1)], name
+        q = replace(p, c2h2_peri="trinquier17")
+        assert population._basis_key(population._basis_inputs(mol, 1, ("kurucz", 40000), 100.0, 21.5 * 8065.54, q)) \
+            == BASE_KEYS_TOPIC6[(name, 1)], name
 
 
 def test_li_draine_params_warn():
