@@ -4,6 +4,8 @@ library that replaced it (``test_pahchem_uvlib.py``).
 These need the fetched ``malloci2007-spectra`` (``calima-fetch-data fetch malloci2007-spectra``) and skip without it.
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -73,6 +75,17 @@ def test_malloci_molecule_takes_the_nearest_computed_charge_and_scales():
                        96 / 54 * np.interp(E, e, s, left=0.0, right=0.0))
 
 
+#: the basis keys of a synthetic C24H12 at Z = 0, +1 in a 40 000 K Kurucz field, for Params() and
+#: Params(uv_cross_section="li_draine"); with ``c2h2_peri=None`` (BASE_KEYS_NO_PERI) and "trinquier17", topic 6's tuple
+#: (BASE_KEYS_TOPIC6), at Z = +1. Topics 2-8 and topic 7's "dft" C2H2 law moved them in turn (their history is in git).
+#: Clean-up topic 9 moves all of them: B1's physics salt and the Li & Draine model in every key, C1 and review R3
+#: (BASIS_VERSION 18, 19). Recomputed at the merge of pahchem/cleanup 8ddf033 into pc/09-numerics.
+BASE_KEYS = {("default", 0): "dee006c01b2da70efe91", ("default", 1): "9228b4657e0693f993e9",
+             ("li_draine", 0): "d93a4276c8586a6c2c97", ("li_draine", 1): "46aad740f13989b4a8db"}
+BASE_KEYS_NO_PERI = {("default", 1): "3d5bde0978cd73314353", ("li_draine", 1): "bdb87be5bfaaa68e86eb"}
+BASE_KEYS_TOPIC6 = {("default", 1): "d74f7642e5381c6a35d0", ("li_draine", 1): "775c70fc53d654077483"}
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_li_draine_bases_key_their_cross_section():
     """The inputs always carry the cross section (clean-up topic 2), and since clean-up topic 9 (B1, C3) so do the keys:
@@ -81,12 +94,19 @@ def test_li_draine_bases_key_their_cross_section():
     sp = {z: _species(z) for z in (0, 1)}
     mol = population.Molecule("x", 24, 12, {"solo": 0, "duo": 12, "trio": 0, "quartet": 0}, sp, {0: 0, 1: 0}, 7.2,
                               ionisation_ev={0: 7.2, 1: 11.0})
-    for z in (0, 1):
-        inp = {name: population._basis_inputs(mol, z, ("kurucz", 40000), 100.0, 21.5 * 8065.54, p)
-               for name, p in (("default", Params()), ("li_draine", Params(uv_cross_section="li_draine")))}
-        bare = {k: v for k, v in inp["li_draine"].items() if k != "uv_cross_section"}
-        keys = [population._basis_key(inp["default"]), population._basis_key(inp["li_draine"]), population._basis_key(bare)]
-        assert len(set(keys)) == 3, z
+    for name, p in (("default", Params()), ("li_draine", Params(uv_cross_section="li_draine"))):
+        for z in (0, 1):
+            inp = population._basis_inputs(mol, z, ("kurucz", 40000), 100.0, 21.5 * 8065.54, p)
+            assert population._basis_key(inp) == BASE_KEYS[(name, z)], (name, z)
+            if name == "li_draine":                  # keyed apart from the same input without it (topic 9, B1, C3)
+                bare = {k: v for k, v in inp.items() if k != "uv_cross_section"}
+                assert population._basis_key(bare) not in (BASE_KEYS[(name, z)], BASE_KEYS[("default", z)])
+        q = replace(p, c2h2_peri=None)
+        assert population._basis_key(population._basis_inputs(mol, 1, ("kurucz", 40000), 100.0, 21.5 * 8065.54, q)) \
+            == BASE_KEYS_NO_PERI[(name, 1)], name
+        q = replace(p, c2h2_peri="trinquier17")
+        assert population._basis_key(population._basis_inputs(mol, 1, ("kurucz", 40000), 100.0, 21.5 * 8065.54, q)) \
+            == BASE_KEYS_TOPIC6[(name, 1)], name
 
 
 def test_li_draine_params_warn():

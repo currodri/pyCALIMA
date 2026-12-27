@@ -29,6 +29,7 @@ model = { value = "thermal-approximation cascade (AmesPAHdbIDLSuite, 2015 Aug 27
 implementation = "emission.ThermalCascade, equal to the AmesPAHdb Python suite's Transitions.cascade to 5e-4 per band (test_pahchem_emission.py)"
 fixed_energies_eV = { value = [6.0, 8.0, 10.0, 12.0], source = "Sect. 3: single absorbed photons", confidence = "A" }
 isrf = { value = "Mathis+83, photon counting N = sigma F / nu", source = "App. A, eq. A5", confidence = "A" }
+old_stars = { value = [[7500.0, 1.0e-14], [4000.0, 1.65e-13], [3000.0, 4.0e-13]], unit = "(T [K], dilution W) of the Mathis old-star blackbodies", source = "inferred: Fig. 2 (median +0.001 dex with W(4000 K) = 1.65e-13, -0.008 dex with MMP83's 1.00e-13); the paper states only Mathis+83", confidence = "D", pinned_in = "maragkoudakis2020.OLD_STARS" }
 cross_section = { value = "AmesPAHdb suite form: Draine & Li 2007 UV Drude terms x Mattioda+05 cutoff, ion near-IR terms for Z != 0", source = "App. A ('Draine & Li 2007 and Mattioda 2005'); photo.sigma_amespahdb transcribes the suite", confidence = "C" }
 cross_section_inferred = "With Li & Draine 2001 tables instead, 11.2/3.3 comes out +0.03 to +0.05 dex against Fig. 2; with the suite form +0.001 (inferred: the suite's own cross section is what they used)"
 isrf_range_eV = { value = [0.1, 13.6], source = "pahchem choice; they state 3.1e-7 to 13.6 eV. Lowering it to 0.002 eV changes 11.2/3.3 by < 1e-4 (measured, UIDs 4, 5, 168, 169)", confidence = "D" }

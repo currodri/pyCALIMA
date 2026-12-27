@@ -177,9 +177,15 @@ def branching(nc, nh, nh0, charge, energy_ev, stepladder=True, k_rad=K_RAD, q_ir
 # Field, cross section, ionisation potential
 # ---------------------------------------------------------------------------
 
+#: the old stars of the Mathis ISRF, pinned (clean-up topic 10 A2): MMP83's own dilution factors, the
+#: ``fields.MMP83_OLD_STARS`` default of 2026-12-13, so a later change to that default cannot move this
+#: reproduction. The paper cites "Mathis+83" without the (T, W) (card ``lepage01``, field ``old_stars``)
+OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.00e-13), (3000.0, 4.0e-13))
+
+
 def field(chi=1.0):
     """Draine (1978) at 5-13.6 eV spliced to Mathis+83 below 5 eV, times chi (Sect. 2)."""
-    m, d = fields.mathis1983(), fields.draine1978()
+    m, d = fields.mathis1983(old_stars=OLD_STARS), fields.draine1978()
     E = np.concatenate([m.energy_ev[m.energy_ev < 5.0], d.energy_ev])
     F = np.concatenate([m.photon_flux[m.energy_ev < 5.0], d.photon_flux]) * chi
     return fields.RadiationField(E, F, f"Le Page+01 (Draine + Mathis < 5 eV) x {chi:g}")

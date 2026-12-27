@@ -1,4 +1,4 @@
-"""Mackie+18 (J. Chem. Phys. 149, 134302): anharmonic IR cascade spectra from VPT2, on pahchem's cascade.
+"""Mackie+18 (J. Chem. Phys. 149, 134302; doi:10.1063/1.5038725): anharmonic IR cascade spectra from VPT2, on pahchem's cascade.
 
 Their method, with one simplification:
 
@@ -20,6 +20,10 @@ Their method, with one simplification:
   same molecule (B3LYP/6-31G*) onto the modes by frequency rank within the CH stretches and the rest.
 
 ``CascadeSpectrum.spectrum(nu)`` is the emitted power per cm^-1 per absorbed photon.
+
+The target, ``data/external_data/pahchem/mackie2018_ch_cascades.csv``, is the supplement's own cascade spectra
+(``cascade_spectra.pdf``, the CH-stretch panel of each molecule at 3, 5, 7, 9 eV), read from its vector paths by
+``diagnostics/pahchem/digitise_mackie2018.py``: not a figure of the paper.
 """
 
 from __future__ import annotations

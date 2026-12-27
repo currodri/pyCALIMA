@@ -6,6 +6,7 @@ from the vector figure. Needs PAHdb v3.20 ($CALIMA_PAHDB_DIR); skips otherwise.
 
 import numpy as np
 import pytest
+from _gates import record_gate
 
 from pycalima.pahchem import rigopoulou2021 as R
 
@@ -35,6 +36,9 @@ def test_fig1_is_the_thermal_cascade_with_15_cm_bands(uid742):
     assert uid742.formula == "C210H36" and uid742.charge == 0
     rms15, max15 = _rms(R.fig1_peaks(uid742, 15.0))
     rms30, _ = _rms(R.fig1_peaks(uid742, 30.0))
+    record_gate("rigopoulou2021_fig1", {"rms15": rms15, "max15": max15, "rms30": rms30}, kind="reproduction",
+                paper="Rigopoulou+21", target="Fig. 1 (UID 742, 5 and 12.4 eV)", quantity="band-peak rms deviation",
+                tolerance="rms < 0.025, max < 0.06 (FWHM 15)", paper_uncertainty="vector figure, ~1 %")
     assert rms15 < 0.025 and max15 < 0.06
     assert rms30 > 0.10
 
