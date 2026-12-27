@@ -124,7 +124,7 @@ def test_small_pahs_are_dehydrogenated_as_in_figshare(data, model_b, region):
     regression level: Murga+22 state no uncertainty for their model."""
     ours, theirs = _regional(data, model_b, 0, region)
     record_gate(f"murga2022_small_pahs_{region.replace(' ', '')}", {"ours": ours[0], "theirs": theirs[0]},
-                kind="reproduction", paper="Murga+22", target="Figshare model b, 3.3 A at 1e5 yr",
+                kind="regression", paper="Murga+22", target="Figshare model b, 3.3 A at 1e5 yr",
                 quantity="lowest-bin fraction", tolerance="abs 0.05", paper_uncertainty="none stated")
     assert ours[0] == pytest.approx(theirs[0], abs=0.05)
 
@@ -143,18 +143,23 @@ def test_larger_pahs_stay_normal_as_in_figshare(data, model_b, region):
         assert abs(((ours - theirs) * N.X_BINS).sum()) < 0.1, (region, size)
 
 
-@pytest.mark.parametrize("name", N.CACHE_KEY_MODULES)
+@pytest.mark.parametrize("name", N.CACHE_KEY_MODULES + ("files",))
 def test_photo_loss_cache_key_follows_every_input_module(name, monkeypatch):
     """An edit to any module the photo-loss table integrates (field, rates, DOS,
-    kernels) changes the cache key, so a stale table is never served (topic 10 A1)."""
+    kernels, the WD01 yield and the LD01/DL84 readers), or to any of the data files it
+    reads (LD01 tables, DL84 graphite), changes the cache key (topic 10 A1, review R3).
+    Not covered: the modules these import in turn."""
     import importlib
     from pathlib import Path
 
-    target = Path(importlib.import_module(f"pycalima.pahchem.{name}").__file__)
-    key0 = N._cache_key()
-    read = Path.read_bytes
-    monkeypatch.setattr(Path, "read_bytes", lambda self: read(self) + (b"#" if self == target else b""))
-    assert N._cache_key() != key0
+    targets = (list(N.cache_key_files()) if name == "files"
+               else [Path(importlib.import_module(name).__file__)])
+    for target in targets:
+        key0 = N._cache_key()
+        read = Path.read_bytes
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "read_bytes", lambda self, t=target: read(self) + (b"#" if self == t else b""))
+            assert N._cache_key() != key0, target
 
 
 def test_photo_loss_table_is_written_atomically_and_reread(isolated_env, monkeypatch):
