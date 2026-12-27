@@ -1552,6 +1552,22 @@ def test_every_key_takes_the_physics_salt(monkeypatch):
     assert keys() == ref
 
 
+def test_the_salt_does_not_depend_on_where_the_malloci_spectra_are(monkeypatch):
+    """Clean-up topic 9, review R2: whether the Malloci+07 dataset is located changes no key of the default physics,
+    only those of a cross section that reads it ("malloci_*")."""
+    from pycalima.pahchem import _keys
+
+    salts = []
+    for digest in ("absent", "abc123"):
+        with monkeypatch.context() as mp:
+            _keys.malloci_digest.cache_clear()
+            mp.setattr(_keys, "malloci_digest", lambda d=digest: d)
+            salts.append((_keys.physics_salt(), _keys.physics_salt("octopus_library@x"),
+                          _keys.physics_salt("malloci_average")))
+    assert salts[0][0] == salts[1][0] == salts[0][1] == salts[1][1]
+    assert salts[0][2] != salts[1][2] and salts[0][2] != salts[0][0]
+
+
 def test_populations_without_a_cache_share_their_bases():
     """Bases are kept per process by their inputs (``_BASIS_MEMO``): a population differing only in what a basis does not
     read (capture_scale) takes the first one's."""

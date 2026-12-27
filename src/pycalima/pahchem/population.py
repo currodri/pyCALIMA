@@ -2882,7 +2882,7 @@ def _shape_salt(shape):
 def _basis_key(inp):
     """Cache key of a basis: its inputs and every grid of build_state_basis (``_feed``)."""
     h = hashlib.sha1()
-    h.update(f"v{BASIS_VERSION}".encode() + physics_salt() + _shape_salt(inp["shape"]))
+    h.update(f"v{BASIS_VERSION}".encode() + physics_salt(inp.get("uv_cross_section")) + _shape_salt(inp["shape"]))
     for v in (E_PH, g0_nodes(inp["shape"]), E_DEP, LOSS_E_MAX_EV, LOSS_DE_CM, RESPONSE_DE_CM, LOSS_OVERFLOW_TOL,
               LOSS_STEP_EV, LOSS_E_CAP_EV, photo.PARTITION_NODES):
         _feed(h, v)
@@ -3279,7 +3279,7 @@ def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 
 def _bare_key(inp):
-    h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + physics_salt() + _shape_salt(inp["shape"])
+    h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + physics_salt(inp.get("uv_cross_section")) + _shape_salt(inp["shape"])
                      + (f"rf{BARE_RF_VERSION}".encode() if inp.get("rf_levels") else b""))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
@@ -3364,7 +3364,7 @@ def deep_c2h2_table(nc, z, yield_, shape, sigma_scale, threshold_ev, members, h_
 
 def _deep_key(inp):
     # BASIS_VERSION (in ``physics_salt`` since topic 9, B1) too: the deep tables run on the bases' machinery (review R6)
-    h = hashlib.sha1(f"deep-c2h2{DEEP_C2H2_VERSION}".encode() + physics_salt() + _shape_salt(inp["shape"]))
+    h = hashlib.sha1(f"deep-c2h2{DEEP_C2H2_VERSION}".encode() + physics_salt(inp.get("uv_cross_section")) + _shape_salt(inp["shape"]))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
         _feed(h, v)
@@ -3566,7 +3566,7 @@ def _superh_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 
 def _superh_key(inp):
-    h = hashlib.sha1(f"superh{SUPERH_VERSION}".encode() + physics_salt() + _shape_salt(inp["shape"]))
+    h = hashlib.sha1(f"superh{SUPERH_VERSION}".encode() + physics_salt(inp.get("uv_cross_section")) + _shape_salt(inp["shape"]))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
         _feed(h, v)

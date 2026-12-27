@@ -153,6 +153,7 @@ def _feed(h, v):
         h.update(repr(v.item() if isinstance(v, np.generic) else v).encode())
 
 
+@functools.lru_cache(maxsize=None)
 def _file_digest(name):
     """sha1 of the bundled data file ``pahchem/<name>``'s bytes (a table read into a cache key by its content)."""
     from pycalima import _paths
@@ -182,10 +183,10 @@ def _digest_files(paths):
 
 @functools.lru_cache(maxsize=1)
 def data_digest():
-    """sha1 of the bytes of ``DATA_FILES`` and of the Malloci+07 spectra (the dataset ``malloci2007-spectra``; "absent"
-    where it is not fetched, never fetched here), once per process."""
+    """sha1 of the bytes of ``DATA_FILES``, once per process. The Malloci+07 spectra are not in it (clean-up topic 9,
+    review R2: their presence changed every key, so runs with and without $CALIMA_DATASETS had disjoint caches): only
+    the products whose cross section reads them salt on them (``malloci_digest``, ``physics_salt(uv)``)."""
     from pycalima import _paths
-    from pycalima._datasets import get_dataset
 
     files = []
     for parts in DATA_FILES:
@@ -194,18 +195,29 @@ def data_digest():
             files += sorted(str(f) for f in root.glob(parts[-1]))
         else:
             files.append(str(_paths.get_external_data_path(*parts)))
+    return _digest_files(tuple(files))
+
+
+@functools.lru_cache(maxsize=1)
+def malloci_digest():
+    """sha1 of the Malloci+07 spectra (the dataset ``malloci2007-spectra``; "absent" where it is not fetched, never
+    fetched here), once per process."""
+    from pycalima._datasets import get_dataset
+
     root = get_dataset("malloci2007-spectra").locate()
-    malloci = ("absent" if root is None
-               else _digest_files(tuple(sorted(str(f) for f in Path(root).rglob("*") if f.is_file()))))
-    return _digest_files(tuple(files)) + malloci
+    return ("absent" if root is None
+            else _digest_files(tuple(sorted(str(f) for f in Path(root).rglob("*") if f.is_file()))))
 
 
-def physics_salt():
+def physics_salt(uv=None):
     """bytes every ``population._*_key`` hashes: the versions of the machinery the products share (BASIS, RESPONSE,
     SEQ, LOSS_MACHINERY), ``data_digest``, the calibrated threshold shifts and the ladder step fits the thresholds
     extend on (``population.CALIBRATED_SHIFTS``, ``CALIBRATED_SHIFTS_V1``, ``LADDER_STEP_FIT``, ``LADDER_STEP_FIT_V1``),
     and the old-star light (``fields.MMP83_OLD_STARS``, ``MMP83_BREAK_EV``). Read at each call, so that a change of
-    any of them (or a monkeypatch) changes every key."""
+    any of them (or a monkeypatch) changes every key. ``uv``: the key's UV cross-section model (``photo.uv_model_key``);
+    one that reads the Malloci+07 spectra ("malloci_*") adds their digest (``malloci_digest``), no other does (review
+    R2). The salt is one for every product family (review R7): a BASIS/RESPONSE/SEQ bump rebuilds the hot, CR and escape
+    tables too and makes every stamped table warn, accepted as the price of one rule."""
     from pycalima.pahchem import fields
     from pycalima.pahchem import population as pop
 
@@ -214,6 +226,8 @@ def physics_salt():
               sorted(pop.CALIBRATED_SHIFTS.items()), sorted(pop.CALIBRATED_SHIFTS_V1.items()), pop.LADDER_STEP_FIT,
               pop.LADDER_STEP_FIT_V1, fields.MMP83_OLD_STARS, fields.MMP83_BREAK_EV):
         _feed(h, v)
+    if uv is not None and str(uv).startswith("malloci"):
+        _feed(h, malloci_digest())
     return b"salt" + h.hexdigest()[:16].encode()
 
 
@@ -238,7 +252,7 @@ def params_hash(params):
 def table_stamp(params):
     """"stamp=physics:<salt>,params:<hash>,code:<commit>": what a written table (``group_tables``, the RAMSES
     ``export_pah_tables``) was built with (clean-up topic 9, B2, C14). ``stale_stamp`` reads it back."""
-    return (f"stamp=physics:{physics_salt().decode()[4:]},params:{params_hash(params)},code:{code_version()}")
+    return (f"stamp=physics:{physics_salt(getattr(params, 'uv_cross_section', None)).decode()[4:]},params:{params_hash(params)},code:{code_version()}")
 
 
 def stale_stamp(text, params=None):
@@ -250,7 +264,7 @@ def stale_stamp(text, params=None):
     if not m:
         return []
     out = []
-    now = physics_salt().decode()[4:]
+    now = physics_salt(getattr(params, "uv_cross_section", None)).decode()[4:]
     if m.group(1) != now:
         out.append(f"its physics salt {m.group(1)} (code {m.group(3)}) differs from the current {now}")
     if params is not None and m.group(2) != params_hash(params):
