@@ -30,9 +30,13 @@ def test_partition_nodes_are_the_measured_mean_shares():
         assert med == pytest.approx(node, abs=0.02), hv
 
 
-#: photon energy [eV] -> the shape tolerance of the total ion yield (relative): no tighter than the spread of the eight
-#: molecules about their mean (Zenodo deposit, normalised at 17 eV: 0.87-1.15 at 11-15 eV, 0.74-1.26 at 9-10 eV,
-#: where the ~0.1 eV step of their IEs moves the threshold too). The paper states no uncertainty.
+#: photon energy [eV] -> the shape tolerance of the total ion yield (relative), on the mean of the eight molecules. The
+#: paper states no uncertainty. The single molecules spread about their mean (this test's reduction: +-0.25 eV mean,
+#: normalised at 17 eV) 0.76-1.26 at 9 eV, 0.80-1.16 at 10, 0.82-1.19 at 11, 0.83-1.36 at 12 (fluoranthene), 0.87-1.09
+#: at 13.6 and 0.89-1.12 at 15 eV, so +-15 % at 11-12 eV is tighter than one molecule's spread; on the mean of eight it
+#: is 3-5 standard errors (2.9-5.6 % of the mean at 11-15 eV, 4.9-6.8 % at 9-10 eV, where the ~0.1 eV step of their IEs
+#: also moves the threshold). The 15 eV miss is 0.165 against 0.15: a small change of the default sigma_uv shape (an
+#: octopus-library rebuild) can flip it to XPASS, which is then a real change of the model to read, not noise.
 TIY_SHAPE_TOL = {9.0: 0.25, 10.0: 0.25, 11.0: 0.15, 12.0: 0.15, 13.6: 0.15, 15.0: 0.15}
 TIY_SHAPE_MISS = (9.0, 10.0, 11.0, 12.0, 13.6, 15.0)
 
@@ -60,7 +64,7 @@ def _tiy_shapes():
     return E, data, model
 
 
-@pytest.mark.parametrize("hv", [pytest.param(e, marks=pytest.mark.xfail(strict=True, reason=(
+@pytest.mark.parametrize("hv", [pytest.param(e, marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     "the default sigma_uv x Jochims+96 rises more steeply than the measured total ion yield: 0.43-0.84 of it at "
     "9-15 eV, normalised at 17 eV (clean-up topic 10, UNRESOLVED U67)"))) if e in TIY_SHAPE_MISS else e
     for e in sorted(TIY_SHAPE_TOL)])
@@ -81,11 +85,12 @@ def test_default_ionisation_has_the_measured_energy_shape(hv):
 
 def test_default_ionisation_at_17ev_is_near_the_papers_22_mb_per_carbon():
     """The absolute scale, against the 22 Mb per C on the 17 eV peak that the paper imposes (Fig. 4 caption, Sect. 4,
-    after Malloci+11's TD-DFT; DL07 give 33 Mb/C): a choice, not a measurement, hence +-50 %."""
+    after Malloci+11's TD-DFT; DL07 give 33 Mb/C). A consistency check against the paper's chosen scale, a model value,
+    not a measurement, hence +-50 %. Needs no deposit (it runs on CI)."""
     per_c = [_default_ionisation_sigma(nc, ie, np.array([17.0]))[0] / nc / 1e-18
              for n, (ie, nc) in H.IE.items() if n not in H.DEPLETED]
     record_gate("hrodmarsson2025_sigma_ion_17eV", {"model_mb_per_c": [min(per_c), max(per_c)], "paper": 22.0},
-                kind="default", paper="Hrodmarsson+25", target="22 Mb/C at 17 eV (their normalisation, after Malloci+11)",
+                kind="model", paper="Hrodmarsson+25", target="22 Mb/C at 17 eV (their normalisation, after Malloci+11)",
                 quantity="sigma_ion(17 eV) / N_C [Mb]", tolerance="rel 0.5", paper_uncertainty="a choice (22 vs DL07 33)",
                 topic="10 B4")
     assert all(c == pytest.approx(22.0, rel=0.5) for c in per_c)
