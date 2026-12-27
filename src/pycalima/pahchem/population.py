@@ -896,7 +896,6 @@ def _cr_constants():
             cosmic_rays.PDG2022_GROUPS, cosmic_rays.PDG2022_H, cosmic_rays.NUCLEI_ETA)
 
 
-@functools.lru_cache(maxsize=None)
 def _ion_constants():
     """The module constants of ``impact`` that ``hot_ion_passages`` reads (the disc's jellium, the friction table by its
     content, the knock-on thresholds, the atoms and Ziegler's exponent), for ``_hot_key`` (clean-up topic 7, C2)."""
