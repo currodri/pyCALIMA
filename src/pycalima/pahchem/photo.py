@@ -688,11 +688,16 @@ def ionisation_rate(field, sigma_cm2, yield_, energy_ev) -> float:
 PHOTOELECTRON_PARTITION = 0.46
 
 
-#: (hv [eV], <E_k>/(hv - IP)) above 13.6 eV: the means over 8 PAHs (C13-C20) of the Hrodmarsson+25 (A&A 698, A202)
+#: (hv [eV], <E_k>/(hv - IP)) above 13.6 eV: the shares of 8 PAHs (C13-C20) in the Hrodmarsson+25 (A&A 698, A202)
 #: photoelectron matrices (Zenodo 10.5281/zenodo.15271348, deposited by Verstraete et al.; their 7-22 eV SOLEIL
-#: data, reduced 2026-10-22; ``pahchem.hrodmarsson2025``): 0.43-0.48 at 13.6, 0.47-0.52 at 15,
-#: 0.53-0.59 at 18, 0.55-0.61 at 20, 0.54-0.62 at 21.9 eV. The mean over all nine (0.473, 0.499, 0.564, 0.585, 0.582)
-#: matches the nodes to <= 0.015; the 13.6 eV node is set to 0.46 to join PHOTOELECTRON_PARTITION (the data give 0.47)
+#: data; ``pahchem.hrodmarsson2025``), Phenanthrene left out (``DEPLETED``), as the paper leaves it out of its mean eKER
+#: (Fig. A.1 caption). Per molecule the median over hv +- 0.25 eV, as tests/test_pahchem_hrodmarsson2025.py reduces them
+#: (re-measured at clean-up topic 10): 0.45-0.52 at 13.6, 0.47-0.52 at 15, 0.54-0.60 at 18, 0.56-0.61 at 20,
+#: 0.55-0.60 at 21.9 eV. The median over the eight (0.487, 0.503, 0.565, 0.577, 0.574) matches the nodes above 13.6 eV
+#: to <= 0.013 (the test holds 0.02); the 13.6 eV node is set to 0.46 to join PHOTOELECTRON_PARTITION (the data give
+#: 0.49). The nodes follow the measured matrices, not the paper's linear fit <KE> = 0.55 (hv - 7.74 eV): that fit is
+#: least squares over 10-25 eV with "significant dispersion" (their Sect. 3.4, Figs. A.3-A.4) and gives ~0.55 at 13.6 eV,
+#: against the matrices' 0.45-0.52
 PARTITION_NODES = ((13.6, 0.46), (15.0, 0.49), (18.0, 0.56), (20.0, 0.58), (21.9, 0.58))
 
 #: (excess hv - IE [eV], <E_k>/(hv - IE)) below 13.6 eV for the opt-in partition "hrodmarsson25"
