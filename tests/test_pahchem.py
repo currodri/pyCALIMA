@@ -1219,7 +1219,7 @@ def test_montillaud13_fig10_contour_offset(montillaud_c54):
     assert lo < 0.5 < hi
 
 
-@pytest.mark.xfail(strict=True, reason=M13_GAP)
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=M13_GAP)
 def test_montillaud13_fig10_agreement(montillaud_c54):
     f = _m13_dehydrogenated(montillaud_c54, M13_G0)
     record_gate("montillaud13_fig10_agreement", f, kind="reproduction", paper="Montillaud+13",

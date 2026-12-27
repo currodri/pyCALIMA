@@ -45,7 +45,7 @@ G1_MISSES = {
 
 
 def _g1_params():
-    return [pytest.param(sp, id=sp, marks=[pytest.mark.xfail(strict=True, reason=f"G1 (UNRESOLVED U64): {G1_MISSES[sp]}")]
+    return [pytest.param(sp, id=sp, marks=[pytest.mark.xfail(strict=True, raises=AssertionError, reason=f"G1 (UNRESOLVED U64): {G1_MISSES[sp]}")]
                          if sp in G1_MISSES else []) for sp in dict.fromkeys(_LAB.species)]
 
 
@@ -56,7 +56,12 @@ def test_g1_default_capture_recombines_cations_as_measured(species):
     measurements of one cation disagree beyond their errors (naphthalene: Abouelaziz+93 3e-7, Wiens+15 9e-7, both from
     charge-transfer ions), the band spans both. Photo-ions (FlAPI): azulene, acenaphthene, anthracene, pyrene, the four
     rates lab_cold is fitted to; charge-transfer ions (FALP-MS, VENDAMS, possibly internally hot): benzene, naphthalene,
-    phenanthrene, fluoranthene."""
+    phenanthrene, fluoranthene.
+
+    So for the four photo-ion cations G1 is partly a self-consistency check of the fit, not an independent test of the
+    default; the four charge-transfer ones are independent of it. The band is linear in the quoted error, as the papers
+    give it: where 2 sigma exceeds 100 % (fluoranthene, 60 %) its lower edge is 0, so that cation cannot fail low. No floor
+    is added (it would be ad hoc)."""
     rows = _LAB[_LAB.species == species]
     nc = int(rows.n_c.iloc[0])
     k = P.capture_coefficient(types.SimpleNamespace(nc=nc, name=species), 1, 300.0, Params())
@@ -65,7 +70,8 @@ def test_g1_default_capture_recombines_cations_as_measured(species):
     record_gate(f"G1_{species}", {"model": k, "measured": rows.k_cm3_s.tolist(), "band": [lo, hi],
                                   "n_sigma": ((k / rows.k_cm3_s - 1.0) / rows.err_frac).tolist(),
                                   "ion_source": rows.ion_source.tolist()},
-                kind="default", paper="; ".join(rows.source), target="alpha(300 K) of the cation",
+                kind="default", paper="; ".join(rows.source),
+                target="alpha(300 K) of the cation" + (" (a lab_cold fit point)" if (rows.ion_source == "photo").all() else ""),
                 quantity="capture coefficient [cm^3 s^-1]", tolerance="2 sigma (spanning disagreeing measurements)",
                 paper_uncertainty=", ".join(f"{e:.0%}" for e in rows.err_frac), topic="F1 G1")
     assert lo <= k <= hi
@@ -79,13 +85,21 @@ NAMES = ("C24H12 (18)", "C54H18 (37)")
 @pytest.fixture(scope="module")
 def default_population():
     from pycalima import _paths
+    from pycalima._datasets import DatasetUnavailable
 
-    lib = P.library_v400(cache_dir=_paths.get_model_data_dir() / "pahchem_pahdb_index")
+    basis_dir = _paths.get_model_data_dir() / "pahchem_population_basis"
+    if not basis_dir.is_dir():
+        # never start the cold build (58 min on the laptop) by accident: the hub and megatron have the shared cache
+        pytest.skip(f"no shared basis cache at {basis_dir}")
+    try:
+        lib = P.library_v400(cache_dir=_paths.get_model_data_dir() / "pahchem_pahdb_index")
+    except DatasetUnavailable:
+        pytest.skip("PAHdb v4.00 not installed (pahdb-theoretical-v4-00)")
     by = {m.name: m for m in lib}
     if not all(n in by for n in NAMES):
         pytest.skip("needs the PAHdb v4.00 library (pahdb-theoretical-v4-00)")
     return P.Population([by[n] for n in NAMES], {"all": (1.0, 1e4)}, params=Params(),
-                        cache_dir=_paths.get_model_data_dir() / "pahchem_population_basis")
+                        cache_dir=basis_dir)
 
 
 #: G2 cells outside |d<Z>| <= 0.5 at 2026-12-27 (UNRESOLVED U65, not tuned)
@@ -104,7 +118,8 @@ def _wd01_mean_charge(nc, n_e, temperature_k):
 
 def _g2_params():
     return [pytest.param(n, psi, id=f"{n.split()[0]}-psi{psi:g}",
-                         marks=[pytest.mark.slow] + ([pytest.mark.xfail(strict=True, reason=f"G2 (UNRESOLVED U65): "
+                         marks=[pytest.mark.slow] + ([pytest.mark.xfail(strict=True, raises=AssertionError,
+                                                                               reason=f"G2 (UNRESOLVED U65): "
                                                                                              f"{G2_MISSES[(n, psi)]}")]
                                                      if (n, psi) in G2_MISSES else []))
             for psi in (1e2, 1e3, 1e4) for n in NAMES]
@@ -142,11 +157,13 @@ def test_g3_default_c54_dehydrogenation_at_montillaud_fig10(default_population):
     fz = np.array([pop._chain_distributions(Environment("m13", g, 0.5 * nh, 1.4e-4 * nh, 100.0, None,
                                                         optical_isrf=0.0))[s][0] for g in g0])
     i = int(np.argmax(fz > 0.5))
+    # i = 0: above 0.5 at the first node, or never; no crossing on the scan, recorded as NaN and failed below
     off = float(np.interp(0.5, fz[i - 1:i + 1], np.log10(g0[i - 1:i + 1])) - np.log10(g0_m13)) if i > 0 else float("nan")
     record_gate("G3_C54H18_fig10_offset", {"offset_dex": off, "f_nh0": dict(zip(np.log10(g0).round(3), fz))},
                 kind="default", paper="Montillaud+13", target="Fig. 10, 50 % contour at nH = 1276",
                 quantity="log G0(50 %) - log G0(theirs)", tolerance="recorded only",
                 paper_uncertainty="none stated", topic="F1 G3")
+    assert i > 0, f"no 50 % crossing of f(N_H = 0) on G0 = {g0[0]:g}-{g0[-1]:g} (f = {fz[0]:.3g}-{fz[-1]:.3g})"
     assert np.all((fz >= 0) & (fz <= 1 + 1e-9)) and np.all(np.diff(fz) >= -1e-9)    # a fraction, rising with G0
 
 
@@ -160,7 +177,7 @@ G4_PARENTS = {"C24H12 (18)": ("C24H12", 12, 0, "table_B1_coronene.csv"),
 
 def _g4_params():
     return [pytest.param(n, g, id=f"{n.split()[0]}-G0{g:g}",
-                         marks=[pytest.mark.slow] + ([pytest.mark.xfail(strict=True, reason=(
+                         marks=[pytest.mark.slow] + ([pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
                              f"G4 (UNRESOLVED U66, with U28): {G4_MISSES[(n, g)]:+.2f} dex against Andrews' network rate"))]
                              if (n, g) in G4_MISSES else []))
             for n in G4_PARENTS for g in (1e2, 1e3, 1e4)]
@@ -189,9 +206,13 @@ def _andrews_network_rate(formula, nh0, n_solo, g0):
 
 
 @pytest.mark.parametrize("name, g0", _g4_params())
-def test_g4_default_k_h_against_andrews16(default_population, name, g0):
+def test_g4_default_k_h_against_andrews16(default_population, malloci2007, name, g0):
     """The first-H-loss photo-rate of the neutral intact parent in the Kurucz 15000 K field from the default basis (West+18
     RRKM, sequential products, default cross sections) against Andrews+16's network rate r_abs P_H, within 1 dex.
+
+    The target is pahchem's own emulation of Andrews+16 (``andrews16``, on Malloci+07 coronene or Li & Draine sigma), not a
+    published number: their network rate was never tabulated. So G4 compares the default with another pahchem
+    configuration, validated only through eq. 7 against Table B.
 
     Like for like: both are rates per molecule in the field, bounded by its absorption rate. Table B is not: it tabulates
     their eq. 7, the sink-free average of k_H(T) over the temperature distribution, which for coronene exceeds the
@@ -212,7 +233,8 @@ def test_g4_default_k_h_against_andrews16(default_population, name, g0):
     dex = float(np.log10(max(ours, 1e-300) / network))
     record_gate(f"G4_{formula}_G0{g0:g}", {"ours": ours, "andrews_network": network, "dex": dex,
                                            "table_b_eq7": table_b, "emulation_eq7": eq7},
-                kind="default", paper="Andrews+16", target="network rate r_abs P_H (Table B eq. 7 recorded)",
+                kind="default", paper="pahchem emulation of Andrews+16 (andrews16)",
+                target="network rate r_abs P_H of the emulation, not a published number (Table B eq. 7 recorded)",
                 quantity="log10(ours/theirs) of k_H", tolerance="1 dex", paper_uncertainty="no error bars (their model)",
                 topic="F1 G4")
     assert abs(dex) <= 1.0
