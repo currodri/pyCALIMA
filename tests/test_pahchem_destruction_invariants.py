@@ -30,6 +30,13 @@ def _env(g0):
     return Environment("pdr", g0, 1e4, 1.0, 500.0, 40000)
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _raw(names=NAMES):
     if "lib" not in _CACHE:
         import v400_records
@@ -42,7 +49,7 @@ def _raw(names=NAMES):
 def _pop(branch):
     if branch not in _CACHE:
         p = Params() if branch == "charge_averaged" else replace(Params(), hydrogen_chain="joint", superh_levels=0)
-        _CACHE[branch] = P.Population(_raw(), WINDOWS, params=p)
+        _CACHE[branch] = P.Population(_raw(), WINDOWS, params=p, cache_dir=_cache_dir())
     return _CACHE[branch]
 
 
@@ -87,7 +94,7 @@ def test_destruction_books_close_with_passages(branch, routing):
         p = Params(hot_gas=True, passage_multifragmentation=routing)
         if branch == "joint":
             p = replace(p, hydrogen_chain="joint", superh_levels=0)
-        _CACHE[key] = P.Population(_raw(NAMES[1:3]), WINDOWS, params=p)
+        _CACHE[key] = P.Population(_raw(NAMES[1:3]), WINDOWS, params=p, cache_dir=_cache_dir())
     pop = _CACHE[key]
     env = Environment("hot", 1.0, 1.0, 1.0, 1e5, 40000, ions=(("H+", 1.0),), zeta_cr=1e-16)
     d = pop.destruction_rates(env)
@@ -234,7 +241,7 @@ def test_cp_and_explosions_on_the_fractions_of_the_states_that_take_them():
     """G-Cp (clean-up topic 6, C2): in an EUV cell with two charge solves (``_two_solves``), past an emission-limited
     top (C150H30) "Cp" = f(N_H = 0) sum_z f_deh past(z) to 1e-12 and "Cp_atoms" >= "Cp" >= 0; past a thermodynamic top
     (C24H12) "explosions" = sum_z f_mix past(z), f_mix = p(N_H0) f + (1 - p(N_H0)) f_deh, to 1e-12."""
-    pop = P.Population(_raw(("C24H12 (18)", "C150H30 (612)")), WINDOWS)
+    pop = P.Population(_raw(("C24H12 (18)", "C150H30 (612)")), WINDOWS, cache_dir=_cache_dir())
     ne = 1e4 * 100.0 / 1e6
     env = Environment("euv", 1e4, 1.0, ne, 1e4, 40000, field_e_max_ev=100.0, ions=(("H+", ne),))
     assert pop._two_solves(env) and pop._routed().tolist() == [False, True]
@@ -273,7 +280,7 @@ CATA = ("C22H14 (301)", "C32H18 (535)")
 
 def _cata():
     if "cata" not in _CACHE:
-        _CACHE["cata"] = P.Population(_raw(CATA), WINDOWS)
+        _CACHE["cata"] = P.Population(_raw(CATA), WINDOWS, cache_dir=_cache_dir())
     return _CACHE["cata"]
 
 
@@ -498,7 +505,7 @@ def test_baseline_carbon_loss_matches_the_population(name, key):
     from pycalima.pahchem.export_pah_tables import PARENT_UIDS, pahdb_bare_skeletons
 
     mol = _raw((name,))[0]
-    pop = P.Population([mol], WINDOWS)
+    pop = P.Population([mol], WINDOWS, cache_dir=_cache_dir())
     env = _env(1e3)
     shape = P.field_shape(env)
     stack = {c: pop._interp_g0(t, env.g0, shape) for c, t in pop._bare_stack(shape).items()}

@@ -5678,6 +5678,8 @@ class Population:
             path = self._response_file(key)
             if key in _RESPONSE_MEMO:
                 r = _RESPONSE_MEMO[key]
+                if path is not None and not path.exists():   # another population's memo: store it here too (topic 9, L1)
+                    self._save_response(path, r)
             elif path is not None and path.exists():
                 r = self._load_response(path, len(inp[0]), _response_rows(inp))
             else:
@@ -5922,6 +5924,8 @@ class Population:
             path = self._response_seq_file(key)
             if key in _RESPONSE_SEQ_MEMO:
                 R = _RESPONSE_SEQ_MEMO[key]
+                if path is not None and not path.exists():   # as ``_response`` (topic 9, L1)
+                    self._save_response_seq(path, R)
             elif path is not None and path.exists():
                 R = np.load(path)
             else:

@@ -28,6 +28,13 @@ CHAINS = {"andrews16 K4": dict(hydrogen_chain="joint"),
 _CACHE = {}
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _raw(names=NAMES):
     if "lib" not in _CACHE:
         import v400_records
@@ -39,7 +46,7 @@ def _raw(names=NAMES):
 def _pop(params):
     key = ("pop", params)
     if key not in _CACHE:
-        _CACHE[key] = P.Population(_raw(), WINDOWS, params=params)
+        _CACHE[key] = P.Population(_raw(), WINDOWS, params=params, cache_dir=_cache_dir())
     return _CACHE[key]
 
 
@@ -113,7 +120,7 @@ def test_joint_gth_matches_mpmath(lp, span):
     solve is off by x2400 there)."""
     mp = pytest.importorskip("mpmath")
     mp.mp.dps = 200
-    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS, params=replace(Params(loss_products=lp), **CHAINS["deep K8"]))
+    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS, params=replace(Params(loss_products=lp), **CHAINS["deep K8"]), cache_dir=_cache_dir())
     net, = pop.joint_networks(CELLS["dense (topic 4)"])
     F = net.steady_state_closed()
     R = net.transition_matrix()
@@ -180,7 +187,7 @@ def test_joint_anion_rule_options():
                 if p.name != "H addition":
                     assert np.array_equal(p.rate, q.rate), (rule, p.name)
     with pytest.raises(ValueError, match="anion_h_addition"):
-        P.Population(_raw(), WINDOWS, params=replace(Params(), hydrogen_chain="joint", anion_h_addition="all"))
+        P.Population(_raw(), WINDOWS, params=replace(Params(), hydrogen_chain="joint", anion_h_addition="all"), cache_dir=_cache_dir())
 
 
 def test_joint_anion_rules_are_bitwise_without_super_h():
@@ -204,7 +211,7 @@ def test_joint_superh_matches_baseline_by_process(cell):
     from pycalima.pahchem.baseline import BaselineModel
 
     p = replace(Params(), hydrogen_chain="joint", superh_cation_kept="andrews16")
-    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS, params=p)
+    pop = P.Population(_raw(("C54H18 (37)",)), WINDOWS, params=p, cache_dir=_cache_dir())
     mol = pop.library[0]
     env = CELLS[cell]
     bm = BaselineModel("C54", mol.species[0], p, mol.species[-1])
@@ -310,7 +317,7 @@ def test_er_normalisation_scales_with_the_site_count():
         assert b["atoms"] + b["protons"] + 2.0 * b["h2"] + b["er"] == pytest.approx(b["uptake"], rel=1e-12)
     with pytest.raises(ValueError, match="eley_rideal_norm"):
         P.Population(_raw(), WINDOWS, params=replace(Params(), hydrogen_chain="joint", superh_chemistry="deep",
-                                                      superh_levels=8, eley_rideal_norm="aliphatic_site"))
+                                                      superh_levels=8, eley_rideal_norm="aliphatic_site"), cache_dir=_cache_dir())
 
 
 def test_loss_rates_hp_equals_the_networks_proton_flux_joint():
@@ -319,7 +326,7 @@ def test_loss_rates_hp_equals_the_networks_proton_flux_joint():
     states below N_H0 - 3 keep theirs; coronene in an EUV field to 100 eV at 1e4 K (fission on, the default). A
     regression guard: it recomputes the code's own sum."""
     env = Environment("euv", 1e3, 1e2, 1.0, 1e4, 15000, field_e_max_ev=100.0)
-    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=replace(Params(), hydrogen_chain="joint"))
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=replace(Params(), hydrogen_chain="joint"), cache_dir=_cache_dir())
     net, = pop.joint_networks(env)
     F = net.steady_state_closed()
     flux = sum(float((F * q.rate).sum()) for q in net.processes
@@ -385,10 +392,10 @@ def test_population_warns_on_aliphatic_records():
     wide = P.library_v400(v400_records.records(), include_superh=True)
     aliph = next(m for m in wide if m.edges.get("aliphatic", 0) > 0 and m.nc == 54)
     with pytest.warns(UserWarning, match="aliphatic H"):
-        P.Population([aliph] + _raw(("C54H18 (37)",)), WINDOWS)
+        P.Population([aliph] + _raw(("C54H18 (37)",)), WINDOWS, cache_dir=_cache_dir())
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        P.Population(_raw(), WINDOWS)
+        P.Population(_raw(), WINDOWS, cache_dir=_cache_dir())
 
 
 # -- the shifted thresholds' own bases (clean-up topic 8, M2; the user's decision of 12-24, exact shifted bases) ---------
@@ -431,7 +438,7 @@ def test_joint_member_loss_rates_are_their_shifted_bases(cell, monkeypatch):
 
 def test_joint_sequential_shares_are_their_shifted_bases():
     """The sequential shares of each shifted member are the shifted inputs' own ``build_seq_tables`` row (M2)."""
-    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"), cache_dir=_cache_dir())
     env = CELLS["NGC7023 PDR"]
     shape = pop._shape(env)
     mol = pop.library[0]
@@ -467,7 +474,7 @@ def test_joint_member_temperature_shares_are_their_shifted_bases():
     modes through the window matrix of those shares, which differ from the intact ones; member 0 keeps the intact shares."""
     from pycalima.pahchem import band_conventions as bc
 
-    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"), cache_dir=_cache_dir())
     assert pop.band_convention.kind == "tdep"
     env = CELLS["NGC7023 PDR"]
     shape = pop._shape(env)
@@ -493,7 +500,7 @@ def test_joint_superh_states_emit_from_their_shifted_bases():
     N_H0 and above, row by row; each emits member 0 of its ``shifted_basis`` (M2), and ``band_fluxes`` is the sum of
     the bases', the deposits', the deep states' and theirs."""
     pop = P.Population(_raw(("C24H12 (18)",)), {"3.3": (3.2, 3.4), "all": (1.0, 1e4)},
-                       params=Params(hydrogen_chain="joint"))
+                       params=Params(hydrogen_chain="joint"), cache_dir=_cache_dir())
     env = CELLS["NGC7023 PDR"]
     shape = pop._shape(env)
     mol = pop.library[0]
@@ -524,7 +531,7 @@ def test_joint_deep_states_take_their_own_cascade_start():
     """With ``deep_emission`` under the joint chain each state below the ladder is heated from the cascade start of
     its own threshold (``_extra_shifts``; M2): its IR is ``deep_state_emission`` on the inputs at its d alone, bitwise,
     and differs from the intact start's where d is not 0."""
-    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"), deep_emission=True)
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"), deep_emission=True, cache_dir=_cache_dir())
     env = CELLS["NGC7023 PDR"]
     shape = pop._shape(env)
     mol = pop.library[0]
@@ -546,7 +553,7 @@ def test_joint_budget_closes_with_no_threshold_mismatch(cell):
     """With every (Z, N_H) at its own threshold (its basis, absorbed power, captures at IP + d and the neutral's
     attachment kinetic energy at its own rate; M2) the joint chain's energy budget closes to 1e-8 of the absorbed power
     (1e-10 measured; 4e-6 in the shielded cell before) and "joint_threshold_mismatch" is zeros (kept one release)."""
-    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"), cache_dir=_cache_dir())
     B = pop.energy_budget(CELLS[cell])
     assert np.all(B["joint_threshold_mismatch"] == 0.0)
     assert np.all(np.abs(B["closure"]) <= 1e-8 * B["absorbed"])
@@ -558,7 +565,7 @@ def test_joint_budget_closes_where_only_the_shifted_states_ionise():
     lower thresholds, still ionise (``_live``'s C34H16 at +2 under a 30 kK star): the shifted bases bake the captures
     into them, and the deposit tensor subtracts them at each N_H's own k_up, not gated on the intact one (0 there).
     Before the fix the capture was counted twice, a closure of -1.9e-8 of the absorbed power."""
-    pop = P.Population(_raw(("C34H16 (7203)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    pop = P.Population(_raw(("C34H16 (7203)",)), WINDOWS, params=Params(hydrogen_chain="joint"), cache_dir=_cache_dir())
     env = Environment("k30 G0 1e3 dense", 1e3, 1e5, 1.0, 100.0, 30000)
     mol, shape = pop.library[0], pop._shape(env)
     assert any(pop._input_and_k_up(mol, z, shape, 0.0)[1] == 0.0 and z + 1 in pop._live_charges(mol, shape)
@@ -573,7 +580,7 @@ def test_joint_nonemitting_without_dehydrogenated_emission_is_the_shifted_inputs
     basis while it takes in at its own threshold (M2), so "nonemitting" is G0 sum_(Z, N_H) F (input(d) - input(0))
     (2.3 % of the absorbed power for C24H12 in NGC 7023's PDR), and the budget still closes."""
     pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"),
-                       dehydrogenated_emission=False)
+                       dehydrogenated_emission=False, cache_dir=_cache_dir())
     env = CELLS["NGC7023 PDR"]
     B = pop.energy_budget(env)
     shape, mol = pop._shape(env), pop.library[0]
@@ -598,7 +605,7 @@ def test_shifted_bases_book_the_old_threshold_mismatch():
     that the shifted one does not; and each capture set at a shift deposits IP + d plus the electron's energies."""
     from pycalima.pahchem import dos
 
-    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"))
+    pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=Params(hydrogen_chain="joint"), cache_dir=_cache_dir())
     env = CELLS["NGC7023 PDR"]
     shape = pop._shape(env)
     mol = pop.library[0]

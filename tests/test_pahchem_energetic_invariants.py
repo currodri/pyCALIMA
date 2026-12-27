@@ -21,6 +21,13 @@ from pycalima.pahchem.baseline import Environment, Params
 _CACHE = {}
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _ladder(ip0, n=6, step=3.0):
     """[(IP, yield)] of a ladder rising by ``step`` per charge (Jochims+96 yields)."""
     return [(ip0 + step * k, lambda E, i=ip0 + step * k: photo.yield_jochims1996(E, i)) for k in range(n)]
@@ -145,7 +152,7 @@ def test_destruction_keys_frozen_with_cosmic_rays_and_hot_gas():
     from pycalima.gsd import pah_kernels
 
     by = {m.name: m for m in P.library_v400(v400_records.records())}
-    pop = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)}, params=Params(cosmic_rays=True, hot_gas=True))
+    pop = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)}, params=Params(cosmic_rays=True, hot_gas=True), cache_dir=_cache_dir())
     env = Environment("warm", 1.0, 0.1, 0.1, 3e4, None, ions=(("H+", 0.1),), zeta_cr=1e-16)
     d = pop.destruction_rates(env)
     frozen = {"C2H2", "explosions", "Cp", "Cp_atoms", "cr_beyond", "hot_beyond", "knockout", "events", "carbon"}
@@ -156,7 +163,7 @@ def test_destruction_keys_frozen_with_cosmic_rays_and_hot_gas():
     assert d["cr_beyond"][0] > 0.0 and d["hot_beyond"][0] >= 0.0
     for routing in ("fragmentation_chain", "grid_top"):
         jt = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)},
-                          params=replace(pop.p, hydrogen_chain="joint", superh_levels=0, passage_multifragmentation=routing))
+                          params=replace(pop.p, hydrogen_chain="joint", superh_levels=0, passage_multifragmentation=routing), cache_dir=_cache_dir())
         assert set(jt.destruction_rates(env)) == set(d)
         for W, mol in zip(jt.joint_state_observables(env), jt.library):
             assert set(W) - frozen - channels <= {"h2", "heating", "cooling", "absorbed", "Hp"}
@@ -240,7 +247,7 @@ def _pop1(params, name="C24H12 (18)"):
     import v400_records
 
     by = {m.name: m for m in P.library_v400(v400_records.records())}
-    return P.Population([by[name]], {"all": (1.0, 1e4)}, params=params)
+    return P.Population([by[name]], {"all": (1.0, 1e4)}, params=params, cache_dir=v400_records.cache_dir())
 
 
 def test_cosmic_rays_at_zero_zeta_are_bitwise_the_population_without_them():
@@ -510,7 +517,7 @@ def test_gas_rates_take_the_routed_passages():
     out, f0 = {}, None
     for r in P.PASSAGE_ROUTINGS:
         pop = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)},
-                           params=Params(hot_gas=True, passage_multifragmentation=r))
+                           params=Params(hot_gas=True, passage_multifragmentation=r), cache_dir=_cache_dir())
         if f0 is None:
             f0, fd0, p0 = pop.charge_matrix(env), pop._charge_deh(env), pop.intact_fractions(env)
         pop.charge_matrix, pop._charge_deh, pop.intact_fractions = (lambda e: f0), (lambda e: fd0), (lambda e: p0)

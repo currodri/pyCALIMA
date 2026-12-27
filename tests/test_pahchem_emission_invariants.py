@@ -28,6 +28,13 @@ FLOOR_MAX = 3.2e-3
 _CACHE = {}
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _lib():
     if "lib" not in _CACHE:
         import v400_records
@@ -39,7 +46,7 @@ def _lib():
 def _pop(params=Params(), **kw):
     key = (params, tuple(sorted(kw.items())))
     if key not in _CACHE:
-        _CACHE[key] = P.Population(_lib(), WINDOWS, params=params, **kw)
+        _CACHE[key] = P.Population(_lib(), WINDOWS, params=params, cache_dir=_cache_dir(), **kw)
     return _CACHE[key]
 
 
@@ -222,7 +229,7 @@ def test_superh_states_emit_their_own_modes_under_ch_split():
     B = b.energy_budget(env)
     assert np.all(np.abs(B["closure"]) <= 1e-3 * B["absorbed"])
     with pytest.raises(ValueError):
-        P.Population(_lib(), WINDOWS, params=Params(superh_emission="ch_split"))
+        P.Population(_lib(), WINDOWS, params=Params(superh_emission="ch_split"), cache_dir=_cache_dir())
 
 
 def test_population_rf_is_zero_without_levels_and_booked_with_them():

@@ -14,6 +14,13 @@ WINDOWS = {"3.3": (3.2, 3.36), "6.2": (6.0, 6.6), "11.0": (10.9, 11.1), "11.2": 
 FREQS = np.array([3050.0, 1610.0, 1300.0, 1150.0, 908.0, 890.0, 845.0, 790.0, 500.0])
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _numeric_window(freqs, strength, shift, fwhm, eta, lo_um, hi_um, local):
     grid = np.arange(100.0, 6000.0, 0.02)
     s = bc.line_spectrum(freqs, strength, grid, shift, fwhm, eta)
@@ -152,8 +159,8 @@ def test_default_population_is_the_sourced_tdep_convention():
     mol = _molecule()
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
     shape = population.field_shape(env)
-    a = population.Population([mol], WINDOWS)
-    b = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
+    a = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
+    b = population.Population([mol], WINDOWS, band_convention="sourced_tdep", cache_dir=_cache_dir())
     assert bc.DEFAULT == "sourced_tdep" and a.band_convention is bc.SOURCED_TDEP
     assert np.array_equal(a._hydrogenation_bands(shape), b._hydrogenation_bands(shape))
     nu = np.arange(600.0, 3300.0, 1.0)
@@ -166,7 +173,7 @@ def test_legacy_bracket_is_the_lorentzian_of_the_members():
     mol = _molecule()
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
     shape = population.field_shape(env)
-    a = population.Population([mol], WINDOWS, band_convention="legacy")
+    a = population.Population([mol], WINDOWS, band_convention="legacy", cache_dir=_cache_dir())
     nu = np.arange(600.0, 3300.0, 1.0)
     bas = a.basis(mol, 0, shape)
     # the intact member's own lines and, under the default sequential products (clean-up topic 8, E1/E2), its products'
@@ -204,7 +211,7 @@ def test_band_conventions_conserve_the_emitted_energy(name):
     """A window over the whole spectrum holds every state's IR power, as for the legacy lines."""
     mol = _molecule()
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
-    pop = population.Population([mol], {"all": (1.0, 1e4)}, band_convention=name)
+    pop = population.Population([mol], {"all": (1.0, 1e4)}, band_convention=name, cache_dir=_cache_dir())
     for z in mol.charges:
         b = pop.basis(mol, z, population.field_shape(env))
         absorbed = env.g0 * (b.absorbed + b.recombination)
@@ -214,7 +221,7 @@ def test_band_conventions_conserve_the_emitted_energy(name):
 def test_emission_temperature_shares_are_normalised_and_order_the_classes():
     mol = _molecule()
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
-    pop = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
+    pop = population.Population([mol], WINDOWS, band_convention="sourced_tdep", cache_dir=_cache_dir())
     shape = population.field_shape(env)
     for z in mol.charges:
         W = pop.temperature_shares(mol, z, shape)

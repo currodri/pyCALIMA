@@ -17,6 +17,13 @@ from pycalima.pahchem.molecule import CH_STRETCH_CM, PAHSpecies
 _CACHE = {}
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _records():
     from pycalima import _paths
     from pycalima._datasets import DatasetUnavailable
@@ -167,7 +174,7 @@ def test_baseline_applies_ir_scale_once(pah_states):
 def test_population_honours_ir_scale_and_closes_the_energy():
     mol = next(m for m in _v400() if m.name == "C24H12 (18)")
     shape = ("draine",)
-    pops = {s: population.Population([mol], {"all": (1.0, 1e4)}, params=Params(ir_scale=s, loss_products="cold"))
+    pops = {s: population.Population([mol], {"all": (1.0, 1e4)}, params=Params(ir_scale=s, loss_products="cold"), cache_dir=_cache_dir())
             for s in (1.0, 2.0)}                                                    # sink-free bases
     keys = {s: population._basis_key(population._basis_inputs(p.library[0], 1, shape, p.de_cm, p.e_max_cm, p.p))
             for s, p in pops.items()}
@@ -180,10 +187,10 @@ def test_population_honours_ir_scale_and_closes_the_energy():
 # -- A5: Population rejects the BaselineModel-only grid fields ----------------------------------------------------------
 def test_population_rejects_baseline_grid_fields():
     mol = next(m for m in _v400() if m.name == "C24H12 (18)")
-    population.Population([mol], {"all": (1.0, 1e4)})
+    population.Population([mol], {"all": (1.0, 1e4)}, cache_dir=_cache_dir())
     for over in ({"de_cm": 600.0}, {"e_max_ev": 30.0}):
         with pytest.raises(ValueError, match="BaselineModel"):
-            population.Population([mol], {"all": (1.0, 1e4)}, params=Params(**over))
+            population.Population([mol], {"all": (1.0, 1e4)}, params=Params(**over), cache_dir=_cache_dir())
 
 
 # -- B: PAHdb data QC ---------------------------------------------------------------------------------------------------
@@ -283,7 +290,7 @@ def test_states_without_levels_are_unchanged_by_the_rf_flag():
 
     with warnings.catch_warnings():                      # population RF off at the default is by design: no warning
         warnings.simplefilter("error")
-        population.Population([mol], {"all": (1.0, 1e4)})
+        population.Population([mol], {"all": (1.0, 1e4)}, cache_dir=_cache_dir())
 
 
 def test_ion_responses_with_levels_above_their_grid():
@@ -297,7 +304,7 @@ def test_ion_responses_with_levels_above_their_grid():
     mol = next(m for m in _v400() if m.name == "C24H12 (18)")
     shape = ("draine",)
     p = Params(rf_levels="uvlib", loss_products="cold")    # sink-free bases (the default is sequential since topic 8)
-    pop = population.Population([mol], {"all": (1.0, 1e4)}, params=p)
+    pop = population.Population([mol], {"all": (1.0, 1e4)}, params=p, cache_dir=_cache_dir())
     flux, _ = pop.band_fluxes(Environment("test", 1e4, 5e4, 10.0, 500.0, 40000))
     assert np.all(np.isfinite(flux)) and np.all(flux > 0)
     lmol = pop.library[0]
