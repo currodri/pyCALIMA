@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Figures of the IR emission (clean-up topic 8), into results/plots/pahchem/cleanup_2026-12/08-emission/.
+"""Figures of the IR emission (clean-up topic 8), into docs/_static/pah_photophysics/08-emission/ (pass --outdir).
 
 1. conventions.png: C24H12, C24H12+ and C54H18 after one 10 eV photon under the band conventions legacy, sourced,
    sourced_tdep and pahdb400; inset 10.5-11.8 um with 11.207 um (the observed band) and 11.195 um marked.
@@ -353,7 +353,6 @@ def fig_hydrogenation(lib, cache, outdir):
         axes[1].plot(um2, S2 / S.max(), color=COL[c], lw=1.0, label=tag)
     axes[1].set_xlabel(r"$\lambda$ [$\mu$m]")
     axes[1].set_ylabel(r"$F_\lambda$ (parent's peak = 1)")
-    axes[1].text(0.02, 0.90, r"coronene, one 10 eV photon; dashed: parent's modes", transform=axes[1].transAxes, fontsize=7)
     axes[1].legend(fontsize=7, frameon=False, loc="upper right")
     for ax in axes:
         ticks(ax)
