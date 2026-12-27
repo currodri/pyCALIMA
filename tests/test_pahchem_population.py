@@ -2871,3 +2871,25 @@ def test_byte_lru_evicts_and_rebuilds_identically():
     assert list(big) == ["x"]                                                    # past the bound, but the newest
     del m[1]
     assert m.nbytes == 1600 and m.pop(3)[0][0] == 3.0 and m.nbytes == 800
+
+
+def test_g0_interpolation_is_a_monotone_cubic_through_the_nodes():
+    """Clean-up topic 9, F1 (the user's D3): ``_interp_g0`` is PCHIP in (ln G0, ln k): through every node to 1e-12; a
+    table rising with G0 (single photons below, a multiphoton k ~ G0^2 above, the crossover that biased the log-log chord
+    high) stays rising on a fine G0 grid and is closer to the exact curve at the midpoints than the chord; G0 = 0 gives
+    0, below the grid the first interval's slope continues, and a rate 0 at both nodes stays 0."""
+    nodes = population.K_H_G0_GRID
+    exact = lambda g: 1e-9 * g + 1e-15 * g ** 2                                 # noqa: E731
+    table = np.array([exact(nodes), np.zeros(nodes.size)])
+    f = lambda g: population.Population._interp_g0(None, table, g)               # noqa: E731
+    assert np.allclose([f(g)[0] for g in nodes], exact(nodes), rtol=1e-12, atol=0.0)
+    fine = np.geomspace(nodes[0], nodes[-1], 2001)
+    k = np.array([f(g)[0] for g in fine])
+    assert np.all(np.diff(k) > 0.0) and all(f(g)[1] == 0.0 for g in fine[::100])
+    mid = np.sqrt(nodes[1:] * nodes[:-1])
+    cubic = np.abs(np.array([f(g)[0] for g in mid]) / exact(mid) - 1.0)
+    chord = np.abs(np.sqrt(exact(nodes[1:]) * exact(nodes[:-1])) / exact(mid) - 1.0)
+    assert np.max(cubic) < 0.25 * np.max(chord)
+    assert np.all(f(0.0) == 0.0)
+    assert f(0.1)[0] == pytest.approx(table[0, 0] * 0.1 ** (np.log(table[0, 1] / table[0, 0]) / np.log(nodes[1])),
+                                      rel=1e-12)

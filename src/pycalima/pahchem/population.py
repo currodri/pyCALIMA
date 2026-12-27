@@ -7816,8 +7816,8 @@ class Population:
         return env.g0 * sum(e_ @ self._window_matrix(mol, z, self._shape(env), f_) for f_, e_ in self._member_modes(b)[0])
 
     def _interp_g0(self, table, g0, shape=None):
-        """Log-log interpolation of rate tables (..., nodes) at ``g0``, the nodes ``g0_nodes(shape)`` (K_H_G0_GRID without a
-        shape). Below the grid (shielded and dark gas, where cosmic rays matter) each rate continues its first interval's
+        """Interpolation of rate tables (..., nodes) at ``g0`` by a monotone cubic in (ln G0, ln k) (PCHIP; log-log linear
+        until clean-up topic 9, F1), the nodes ``g0_nodes(shape)`` (K_H_G0_GRID without a shape). Below the grid (shielded and dark gas, where cosmic rays matter) each rate continues its first interval's
         log-log slope: 1 where single photons dominate at G0 = 1, up to 2.02 where two photons do (large PAHs, 2026-11-04
         tables), whose single-photon floor below is then not followed. At G0 = 0 (a dark cloud, cosmic rays only) every
         rate is 0, that continuation's limit. A Draine shape with old stars has nodes around its cells' G0
@@ -7834,10 +7834,14 @@ class Population:
             slope = (lt[..., 1] - lt[..., 0]) / (np.log(nodes[1]) - np.log(nodes[0]))
             out = np.exp(lt[..., 0] + slope * (np.log(g0) - np.log(nodes[0])))
             return np.where(table[..., 0] == 0.0, 0.0, out)
+        from scipy.interpolate import PchipInterpolator
+
         x = np.log(g0)
         i = max(min(np.searchsorted(np.log(nodes), x), nodes.size - 1), 1)
-        lo, hi = np.log(nodes[i - 1]), np.log(nodes[i])
-        out = np.exp(lt[..., i - 1] + (lt[..., i] - lt[..., i - 1]) * (x - lo) / (hi - lo))
+        # monotone cubic (PCHIP) in (ln G0, ln k) on the nodes (clean-up topic 9, F1, the user's D3): the chord of the
+        # log-log line was biased high in the single -> multiphoton crossover, up to +4.9 % at the midpoints of the 160
+        # tables checked; PCHIP 0.92 %. It keeps monotone tables monotone and passes through the nodes.
+        out = np.exp(PchipInterpolator(np.log(nodes), lt, axis=-1)(x))
         # a rate that is 0 at both nodes stays 0, not 1e-300: no photon deposits (X-rays only), whose tiny floor would
         # make the hydrogenation chain's rate ratios overflow
         return np.where((table[..., i - 1] == 0.0) & (table[..., i] == 0.0), 0.0, out)
