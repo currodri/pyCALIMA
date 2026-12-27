@@ -38,6 +38,8 @@ def _plain(v):
         return {str(k): _plain(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
         return [_plain(x) for x in v]
+    if hasattr(v, "tolist") and getattr(v, "ndim", 0) > 0:     # a numpy array
+        return _plain(v.tolist())
     try:
         return float(v)
     except (TypeError, ValueError):

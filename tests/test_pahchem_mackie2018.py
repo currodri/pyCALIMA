@@ -47,11 +47,13 @@ def test_6h_pyrene_ch_stretches_are_mackie18s_cascade():
     nu = vpt2.fundamentals(ff.omega, vpt2.anharmonic_constants(ff))
     inten = M.intensities(ff, nu, 336)
     grid = np.linspace(2800, 3150, 1401)
+    got = {}
     for ev, limit in ((3, 0.13), (9, 0.15)):
         s = M.run(ff, float(ev), inten).spectrum_distribution(grid)
         m = d[(d.molecule == "123678-hexahydropyrene") & (d.e_uv_ev == ev)]
-        rms = np.sqrt(np.mean((np.interp(m.nu_cm, grid, s / s.max()) - m.intensity) ** 2))
-        record_gate(f"mackie2018_6h_pyrene_{ev}eV", rms, kind="regression", paper="Mackie+18",
+        got[ev] = (np.sqrt(np.mean((np.interp(m.nu_cm, grid, s / s.max()) - m.intensity) ** 2)), limit)
+        record_gate(f"mackie2018_6h_pyrene_{ev}eV", got[ev][0], kind="regression", paper="Mackie+18",
                     target="supplement cascade spectra, CH stretches", quantity="rms of the peak-normalised spectrum",
                     tolerance=f"< {limit} (2026-10-21 level)", paper_uncertainty="none stated")
+    for ev, (rms, limit) in got.items():          # every value recorded before the first assert
         assert rms < limit, ev

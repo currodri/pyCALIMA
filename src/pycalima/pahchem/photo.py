@@ -695,9 +695,9 @@ PHOTOELECTRON_PARTITION = 0.46
 #: (re-measured at clean-up topic 10): 0.45-0.52 at 13.6, 0.47-0.52 at 15, 0.54-0.60 at 18, 0.56-0.61 at 20,
 #: 0.55-0.60 at 21.9 eV. The median over the eight (0.487, 0.503, 0.565, 0.577, 0.574) matches the nodes above 13.6 eV
 #: to <= 0.013 (the test holds 0.02); the 13.6 eV node is set to 0.46 to join PHOTOELECTRON_PARTITION (the data give
-#: 0.49). The nodes follow the measured matrices, not the paper's linear fit <KE> = 0.55 (hv - 7.74 eV): that fit is
-#: least squares over 10-25 eV with "significant dispersion" (their Sect. 3.4, Figs. A.3-A.4) and gives ~0.55 at 13.6 eV,
-#: against the matrices' 0.45-0.52
+#: 0.49). The nodes follow the measured matrices, not the paper's linear fit <KE> = 0.55 (hv - 7.74 eV): that is a
+#: least-squares fit over all their photon energies (Fig. 5) with "significant dispersion" (their Sect. 3.4, Figs.
+#: A.3-A.4), and gives ~0.55 at 13.6 eV against the matrices' 0.45-0.52
 PARTITION_NODES = ((13.6, 0.46), (15.0, 0.49), (18.0, 0.56), (20.0, 0.58), (21.9, 0.58))
 
 #: (excess hv - IE [eV], <E_k>/(hv - IE)) below 13.6 eV for the opt-in partition "hrodmarsson25"

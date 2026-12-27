@@ -17,7 +17,7 @@ name = "Demyk2026"
 bib_key = "Demyk2026"
 citation = "Demyk, K., Joblin, C., de Bentzmann, L., Toublanc, D. & Mulas, G. 2026, A&A 715, A412 (doi:10.1051/0004-6361/202662036; arXiv:2607.16018)"
 read_from = "arXiv v2 HTML (Sect. 2.4, Table 4, Table 5, Appendices A, B, F, G); CosmicPAH-IRDB datasets 4, 9, 12, 17, 22 (2026-10-20); title, authors, temperature range and rotation checked against the A&A proof (arXiv v3) at clean-up topic 10"
-status = "reproduced (3 um profiles, photon temperatures); 6.9/3.3 um within 20 %, 15-20 % low (UNRESOLVED U63)"
+status = "reproduced (3 um profiles, photon temperatures); 6.9/3.3 um within 20 %, 14-16 % low (UNRESOLVED U63)"
 
 [species]
 molecules = { value = "pyrene, 2H- (4,5-dihydro-), 4H- (4,5,9,10-tetrahydro-), 6H- (1,2,3,6,7,8-hexahydro-) and 1-methylpyrene; emission modelled for 6H- and Me-pyrene", source = "Sects. 2, 4.3", confidence = "A" }
@@ -64,4 +64,4 @@ fig5_3um = "reproduced: main CH band positions within 0.5-1.5 cm^-1 and FWHM wit
 fig5_midir = "6.27 and 7.92 um peaks within 2-4 % of the 3.40 um peak scaling (6H, 6 eV); the 12 um band ~0.09 of 3.40 um in both"
 fig11 = "reproduced: 2.68 vs 2.67 3.4 um photons per 4 eV photon, mean emission T 924 vs 917 K, each 100 K bin within 7 %"
 fig10 = "pahchem's microcanonical T(U) is their harmonic curve within 1 % (1-6 eV); their anharmonic curve is 3-4 % cooler, and Fig. 11 follows the harmonic one"
-ratio_69_33 = "not reproduced: 0.90 (6H, 4 eV) and 0.16 (Me, 6 eV) against 1.08 and 0.19. Their 6.9 um band carries 15-20 % more energy than ours over identical windows and, for 6H, is wider (FWHM ~33 vs 24 cm^-1), while the cascade checks above hold; likely their intensity split over the CH2/CH3 deformation modes (strict xfail)"
+ratio_69_33 = "not reproduced: 0.90 (6H, 4 eV) and 0.16 (Me, 6 eV) against 1.08 and 0.19. Their 6.9 um band carries 15-20 % more energy than ours over identical windows and, for 6H, is wider (FWHM ~33 vs 24 cm^-1), while the cascade checks above hold; likely their intensity split over the CH2/CH3 deformation modes (ratios 14-16 % low; gate at rel 0.20, U63)"
