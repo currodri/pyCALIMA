@@ -905,6 +905,21 @@ def test_network_steady_state_is_normalised_and_reached_in_time():
     assert np.allclose(late, f, atol=1e-6)
 
 
+def test_reducible_network_takes_the_closed_class_gth():
+    """Clean-up topic 9, E1: without H addition (n_H = 0) every hydrogenated state is transient and the chain reducible;
+    ``steady_state`` then gives ``steady_state_closed``'s banded GTH (until then the sparse LU): normalised, exactly 0 on
+    the transient states, each closed state in balance to 1e-14 of its outflow."""
+    net = _toy_network(g0=1e2, ne=0.1, nH=0.0)
+    f = net.steady_state()
+    assert np.array_equal(f, net.steady_state_closed())
+    assert f.sum() == pytest.approx(1.0, abs=1e-14) and np.all(f[:, 1:] == 0.0) and np.all(f[:, 0] > 0.0)
+    R = net.transition_matrix()
+    p = f.ravel()
+    inflow, outflow = p @ R, p * R.sum(axis=1)
+    on = p > 0
+    assert np.max(np.abs(inflow[on] - outflow[on]) / outflow[on]) <= 1e-14
+
+
 def test_network_balances_hydrogen_at_steady_state():
     """Net H-atom flux into the PAH population is zero at steady state."""
     net = _toy_network(g0=1e2, nH=1e3)

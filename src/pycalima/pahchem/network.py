@@ -264,13 +264,20 @@ class PAHNetwork:
         gives every population to high relative accuracy, however small
         (e.g. a fully dehydrogenated fraction of 1e-60). A general linear
         solve resolves populations only down to ~1e-16 of the largest one;
-        below that it returns rounding noise. Falls back to the sparse solve
-        if the chain is reducible, and raises if the stationary state is not
-        unique (more than one closed class, e.g. n_e = G0 = 0).
+        below that it returns rounding noise. Where the chain is reducible,
+        ``steady_state_closed`` (the banded GTH on the one closed class; the
+        transient states 0); until clean-up topic 9 (E1) the sparse solve,
+        which differed from it by up to 6.5e-4 on states above 1e-12 of the
+        peak. Raises if the stationary state is not unique (more than one
+        closed class, e.g. n_e = G0 = 0).
+
+        GTH is relative-accurate for the rates it is given (O'Cinneide 1993):
+        its own error, ~1e-15 per state here, is far below the rates'
+        uncertainty (~1e-2 and more), so tighter tolerances are cosmetic.
         """
         f = gth_stationary(self.transition_matrix())
         if f is None:
-            return self._steady_state_sparse()
+            return self.steady_state_closed()
         return f.reshape(self.shape)
 
     def steady_state_closed(self) -> np.ndarray:

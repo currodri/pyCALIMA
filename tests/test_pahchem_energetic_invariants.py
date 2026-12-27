@@ -454,6 +454,25 @@ def test_default_routing_is_grid_top_and_the_passages_of_d74443d():
 
 
 @pytest.mark.slow
+def test_anderson_takes_few_map_evaluations_in_the_dark_cell(monkeypatch):
+    """Clean-up topic 9, E2: the charge and proton fixed point of C24H12 in the dark cell at zeta 1e-16 (n_e 1e-3,
+    15 K, no photons) takes at most 25 evaluations of the map (18 for C24H12 + C54H18 in the topic 9 scan), every row
+    summing to 1."""
+    calls, run = [0], P._anderson
+
+    def counted(g, *a, **k):
+        def g_(x):
+            calls[0] += 1
+            return g(x)
+        return run(g_, *a, **k)
+
+    monkeypatch.setattr(P, "_anderson", counted)
+    f = _pop1(Params()).charge_matrix(Environment("dark", 0.0, 1e4, 1e-3, 15.0, 40000, zeta_cr=1e-16))
+    assert 0 < calls[0] <= 25, calls[0]
+    assert np.allclose(f.sum(axis=1), 1.0, rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.slow
 def test_proton_fixed_point_converges_where_the_extrapolation_overshot(monkeypatch):
     """``_anderson``'s safeguard (ANDERSON_LN_MAX): C54H18 in the dark cell (G0 1e-3 Draine, zeta 1e-16) with a
     negligible CR-UV part, under "fragmentation_chain" (pinned: under the default "grid_top" the guard does not fire

@@ -9110,7 +9110,13 @@ def _anderson(g, x0, tol, it_max, what, m=5):
     none (x = 0). The least squares is weighted by the fractions, so the states that hold molecules lead it; each mixed row
     is normalised to 1, and one that moves a state more than e^ANDERSON_LN_MAX from g's row is replaced by g's (the row's
     history restarts). Converged when g moves no entry by more than ``tol`` = (absolute, relative) of the entry; raises
-    past ``it_max`` iterations."""
+    past ``it_max`` iterations.
+
+    Type-II Anderson mixing (Walker & Ni 2011) with m = 5 and no damping (beta = 1). The ln-10 (ANDERSON_LN_MAX) guard
+    with its history restart is pahchem's own safeguard, not a published one; the nearest published ones are Zhang+20's
+    restarts and Toth & Kelley 2015's bound on sum |alpha| (clean-up topic 9, E2). Measured (topic 9 scan, check 4):
+    1-2 map evaluations in PDR, diffuse and shielded cells, 18 (plain iteration 44) in a dark cell at zeta 1e-16,
+    agreeing with plain iteration to 5e-9, the guard never firing there."""
     atol, rtol = tol
     x = x0
     hist = [[] for _ in range(x0.shape[0])]                  # per row: [(ln x, ln g(x))] on the states that hold molecules
