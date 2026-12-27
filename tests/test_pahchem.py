@@ -827,6 +827,23 @@ from pycalima.pahchem import chemistry
 from pycalima.pahchem.network import PAHNetwork
 
 
+def test_ds87_copy_is_bitwise_the_original():
+    """Clean-up topic 9, A3: ``chemistry.J_function_DS87`` (pahchem's copy, so a capture coefficient no longer imports
+    models.PAH_photophysics, seaborn and pandas) is bitwise ``pah_charge_utils.J_function_DS87`` on a (Z, q, a, T)
+    grid spanning tau 1e-4-1e4 and nu -6...+6, both signs of the projectile."""
+    from pycalima.models.PAH_photophysics.pah_charge_utils import J_function_DS87 as original
+    from pycalima.pahchem.chemistry import J_function_DS87 as copy
+
+    n = 0
+    for z in range(-3, 7):
+        for q in (-1, 1, 2):
+            for a in (3e-8, 1e-7, 1e-6):
+                for t in np.geomspace(1.0, 1e8, 33):
+                    assert copy(z, q, a, float(t)) == original(z, q, a, float(t)), (z, q, a, t)
+                    n += 1
+    assert n == 10 * 3 * 3 * 33
+
+
 @pytest.mark.parametrize("T", [50.0, 100.0, 500.0])
 def test_eley_rideal_reproduces_andrews16_eq10(T):
     """sigma_er = 0.06 A^2 (Mennella+12) gives 8.7e-13 sqrt(T/100) cm^3 s^-1."""

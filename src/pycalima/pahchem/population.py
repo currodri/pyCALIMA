@@ -2285,11 +2285,10 @@ def capture_energy(mol, z, temperature_k):
     """Mean kinetic energy a captured electron takes from the gas [eV]: kT Lambda~/J~ of Draine & Sutin 1987
     (eqs. 3.4-3.6) at the capture radius (``chemistry.disc_radius_cm``)."""
     from pycalima.models.dust_charge.shared_physics import DS87_lambda_scalar
-    from pycalima.models.PAH_photophysics.pah_charge_utils import J_function_DS87
 
     a = chemistry.disc_radius_cm(mol.nc)
     return (chemistry.KB_EV * temperature_k * DS87_lambda_scalar(z, -1, a, temperature_k)
-            / J_function_DS87(z, -1, a, temperature_k))
+            / chemistry.J_function_DS87(z, -1, a, temperature_k))
 
 
 #: kinetic energies at infinity [eV] on which an arriving electron's stopping probability is tabulated (``capture_stopping``)

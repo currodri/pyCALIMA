@@ -76,13 +76,38 @@ def disc_radius_cm(nc):
     return 0.9e-8 * np.sqrt(nc)
 
 
+#: the constants of ``models.PAH_photophysics.pah_charge_utils``, which ``J_function_DS87`` copies (E_STATC there has
+#: one digit fewer than ``E_STATC`` here): the copy is bitwise the original's
+_DS87_KB_CGS, _DS87_E_STATC, _DS87_TINY = 1.380649e-16, 4.8032047e-10, 1e-300
+
+
+def J_function_DS87(Z, q, a, T):
+    """J~ of Draine & Sutin (1987), eqs. 3.3-3.6, for a grain of charge ``Z`` and radius ``a`` [cm] and a projectile of
+    charge number ``q`` (dimensionless, -1 for electrons) at ``T`` [K]: tau = a k T / (q^2 e^2), nu = Z / q. A copy of
+    ``models.PAH_photophysics.pah_charge_utils.J_function_DS87``, bitwise (tests): importing that package pulled in
+    seaborn and pandas, 2.4 s per process and spawned pool worker (clean-up topic 9, A3)."""
+    nu = Z / q if q != 0 else 0.0
+    denom_q2 = (q * q) * (_DS87_E_STATC * _DS87_E_STATC)
+    tau = (a * _DS87_KB_CGS * T) / max(denom_q2, _DS87_TINY)
+    if nu == 0:
+        return 1.0 + np.sqrt(np.pi / (2.0 * max(tau, _DS87_TINY)))
+    if nu < 0:
+        tn = max(tau, _DS87_TINY)
+        inner = max(tn - 2.0 * nu, _DS87_TINY)
+        return (1.0 - nu / tn) * (1.0 + np.sqrt(2.0 / inner))
+    nup = max(nu, _DS87_TINY)
+    tp = max(tau, _DS87_TINY)
+    theta_nu = nup / (1.0 + 1.0 / np.sqrt(nup))                 # DS87 eq. 3.6
+    root_term = 1.0 / np.sqrt(4.0 * tp + 3.0 * nup)
+    value = (1.0 + root_term)**2 * np.exp(-theta_nu / tp)
+    return value if np.isfinite(value) else 0.0
+
+
 def electron_capture(nc, charge, temperature_k, sticking=1.0, disc_factor=0.82, radius_cm=None):
     """Electron capture coefficient by a PAH of charge Z [cm^3 s^-1]: disc_factor x sticking x pi a^2 v_e J~(Z) (DS87),
     a = ``disc_radius_cm``. 0.82 is Verstraete+90's strongly attractive limit (App. A, eqs. A.11-A.12); for Z = 0 the
     geometric disc limit is 0.5. pahchem keeps 0.82 on every charge, the one convention every sticking and attachment
     fraction is defined against (module docstring)."""
-    from pycalima.models.PAH_photophysics.pah_charge_utils import J_function_DS87
-
     a = disc_radius_cm(nc) if radius_cm is None else radius_cm
     J = J_function_DS87(int(charge), -1, a, float(temperature_k))
     return disc_factor * sticking * np.pi * a**2 * thermal_speed(temperature_k, ME_G) * J
@@ -177,8 +202,6 @@ def _reduced_mass_g(ion, nc, nh):
 
 def mutual_neutralisation(nc, nh, charge, ion, temperature_k, efficiency=MN_EFFICIENCY, disc_factor=0.82):
     """X+ + PAH^Z (Z <= -1) -> X + PAH^(Z+1) [cm^3 s^-1]: efficiency x 0.82 pi a^2 v J~(Z, +1) (DS87, attractive)."""
-    from pycalima.models.PAH_photophysics.pah_charge_utils import J_function_DS87
-
     if charge > -1:
         raise ValueError("mutual neutralisation needs a negative PAH")
     a = disc_radius_cm(nc)
@@ -259,8 +282,6 @@ def ion_cation_transfer(nc, nh, charge, ion, temperature_k, disc_factor=0.82, de
     infinity E must cover the deficit; the arrivals over the barrier theta (``ds87_barrier_ev``) are a flux
     (E - theta) e^(-E/kT), of which those with E >= deficit are (1 + y) e^-y, y = max(deficit - theta, 0) / kT, and eps is
     their mean (the threshold law, the user's choice of 2026-11-06; endothermic transfers were dropped before)."""
-    from pycalima.models.PAH_photophysics.pah_charge_utils import J_function_DS87
-
     if charge < 1:
         raise ValueError("ion_cation_transfer needs a positive PAH")
     a = disc_radius_cm(nc)
