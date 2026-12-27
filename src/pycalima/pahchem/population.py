@@ -4655,6 +4655,10 @@ def _warn_no_rf():
 
 #: field shapes whose "tdep" window matrices ``Population._window_matrix`` keeps (clean-up topic 9, A6)
 TDEP_WINDOW_SHAPES = 3
+#: the Draine shapes with old-star light (("draine", optical_isrf / G0): one per G0) whose per-shape arrays a Population
+#: keeps in ``_arrays`` and its molecules' ``_cache``; the least recently used one's are dropped past it (rebuilt,
+#: bitwise, if it comes back; clean-up topic 9, D4: a G0 scan of such cells grew without bound)
+DRAINE_SHAPES_KEPT = 4
 
 
 class Population:
@@ -4728,6 +4732,7 @@ class Population:
         self.deep_emission = bool(deep_emission)
         self.local = tuple(local)
         self._tdep_windows = OrderedDict()          # _window_matrix's memo of the "tdep" matrices, per shape
+        self._draine_shapes = OrderedDict()          # the old-star Draine shapes in use, oldest first (DRAINE_SHAPES_KEPT)
         self.bands = tuple(self.windows)
         self.de_cm, self.e_max_cm = float(de_cm), e_max_ev * dos.CM_PER_EV
         self.cache_dir = None if cache_dir is None else Path(cache_dir)
@@ -4800,7 +4805,24 @@ class Population:
     def _shape(self, env):
         """The field shape of the cell (``field_shape``), a ``_PassageShape`` where it has passages."""
         sh = field_shape(env)
+        if sh[0] == "draine" and len(sh) == 2:                 # one per G0: keep the last DRAINE_SHAPES_KEPT (D4)
+            self._draine_shapes[sh] = None
+            self._draine_shapes.move_to_end(sh)
+            while len(self._draine_shapes) > DRAINE_SHAPES_KEPT:
+                self._forget_shape(self._draine_shapes.popitem(last=False)[0])
         return _PassageShape(sh) if self._passages_on(env) else sh
+
+    def _forget_shape(self, shape):
+        """Drop the entries of ``_arrays`` and of the molecules' ``_cache`` whose key holds ``shape`` (plain or as a
+        ``_PassageShape``) as an element (``DRAINE_SHAPES_KEPT``)."""
+        target = tuple(shape)
+
+        def held(k):
+            return isinstance(k, tuple) and any(isinstance(e, tuple) and len(e) == 2 and isinstance(e[0], str)
+                                                and e[0] == "draine" and tuple(e) == target for e in k)
+        for d in (self._arrays, *(m._cache for m in self.library)):
+            for k in [k for k in d if held(k)]:
+                del d[k]
 
     def _live(self, shape):
         """live[s, slot]: the states that can hold molecules under ``shape``. Above +1 only photoionisation raises the

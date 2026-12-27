@@ -2925,3 +2925,29 @@ def test_response_loss_grids_above_45_ev_take_the_coarser_bin(monkeypatch):
     assert _same([[x[1:] for x in row] for row in rec2], [[x[1:] for x in row] for row in rec4])
     p2, p4 = (np.array([[x[1:] for x in row] for row in r]) for r in (heat2, heat4))
     assert np.all(np.abs(p4 - p2) <= 1e-2 * p2 + 2e-3)
+
+
+def test_draine_old_star_shapes_are_kept_lru_and_rebuild_bitwise(monkeypatch):
+    """Clean-up topic 9, D4: a population keeps the per-shape arrays of the last DRAINE_SHAPES_KEPT old-star Draine
+    shapes (one per G0); an evicted shape leaves no key in ``_arrays`` or a molecule's ``_cache``, and a cell whose
+    shape comes back gives bitwise what a fresh population gives."""
+    monkeypatch.setattr(population, "DRAINE_SHAPES_KEPT", 1)
+    mol = next(m for m in _library() if m.nc <= 24)
+    cells = [Environment("d", g0, 1e3, 1.0, 100.0, None) for g0 in (10.0, 30.0)]
+    shapes = [population.field_shape(e) for e in cells]
+    assert shapes[0] != shapes[1] and all(sh[0] == "draine" and len(sh) == 2 for sh in shapes)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
+    first = pop.band_fluxes(cells[0]), pop.charge_matrix(cells[0])
+    pop.band_fluxes(cells[1])
+    assert list(pop._draine_shapes) == [shapes[1]]
+    for d in (pop._arrays, *(m._cache for m in pop.library)):
+        assert not any(isinstance(k, tuple) and any(isinstance(e, tuple) and tuple(e) == shapes[0] for e in k) for k in d)
+    pop._charges.clear(); pop._chains.clear(); pop._charges_deh.clear()
+    again = pop.band_fluxes(cells[0]), pop.charge_matrix(cells[0])
+    fresh = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
+    want = fresh.band_fluxes(cells[0]), fresh.charge_matrix(cells[0])
+    def flat(x):
+        return [np.asarray(v) for v in (x.values() if isinstance(x, dict) else x)]
+    for a, b, c in zip(first, again, want):
+        assert all(np.array_equal(u, v) and np.array_equal(u, w) for u, v, w in zip(flat(a), flat(b), flat(c)))
+
