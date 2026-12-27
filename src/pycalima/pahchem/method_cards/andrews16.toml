@@ -59,7 +59,7 @@ superh_h2_loss = "not photolytic; Eley-Rideal abstraction instead"
 c_loss = "not modelled"
 
 [cascade]
-# The definition that previous reproductions got wrong (pahchem-spec.md, M0 audit).
+# The definition that previous reproductions got wrong (docs/physics/pah-photophysics/validation.md; was pahchem-spec.md, M0 audit).
 temperature_pdf = "G_n(T): Bakes+2001 Poisson cooling, iterated over n photons (eqs. 4-6)"
 channel_average = "k_i = int k_i(T) G_n(T) dT  (eq. 7), no dissociation sink"
 branching = "P_i = k_i / k_tot, k_tot = k_H + k_H2 + k_IR  (eq. 8)"

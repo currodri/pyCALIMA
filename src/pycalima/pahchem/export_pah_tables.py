@@ -235,7 +235,7 @@ def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=N
         nc = int(418 * (a0_um * 1e4 / 10.0) ** 3)              # Draine+21 eq. 8
         parent = parent_for(nc)
         if parent is None:
-            print(f"[{b['id']}] N_C = {nc}: no PAHdb parent; skipped (cluster bins: see pahchem-spec.md)")
+            print(f"[{b['id']}] N_C = {nc}: no PAHdb parent; skipped (cluster bins: see docs/physics/pah-photophysics/open-questions.md)")
             continue
         key, fparent, fanion = PARENT_FILES[parent]
         if not (states / fparent).exists():

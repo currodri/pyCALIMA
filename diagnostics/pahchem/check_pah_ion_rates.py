@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ion and electron collision rates on PAHs: Draine & Sutin (1987) against Wolfire+08, the lab and Langevin.
 
-The derived numbers behind docs/physics/pahchem-gas-coupling.md (2026-10-21). DS87 is pyCALIMA's
+The derived numbers behind docs/physics/pah-photophysics/charge-balance.md (then pahchem-gas-coupling.md, 2026-10-21). DS87 is pyCALIMA's
 ``J_function_DS87``, and pahchem's geometry is ``chemistry.electron_capture`` (0.82 pi a^2, a = 0.9 sqrt(N_C) A,
 sticking 1).
 

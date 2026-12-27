@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Briefing figures beyond the spectral fits: the benchmark scorecard, gate G2 and the CR secondary electrons.
 
-- ``bench_00_scorecard.png``: every benchmark of pahchem-spec.md and pahchem-gas-coupling.md by milestone and
+- ``bench_00_scorecard.png``: every benchmark of docs/physics/pah-photophysics/validation.md (was pahchem-spec.md and pahchem-gas-coupling.md) by milestone and
   verdict (``briefing_benchmarks.csv``: the spec's verdicts on 2026-10-19, the gas coupling's on 2026-10-25).
 - ``gc_00_scorecard.png``: the gas-coupling rows (milestone GC) one by one, with their metric and cause.
 - ``cr_01_eii_vs_beb.png``: gate G2, the electron-impact ionisation cross section of ``impact``
@@ -107,7 +107,7 @@ def fig_gc_table(rows, out):
     tot = {st: sum(r["status"] == st for r in rows) for st, _, _ in STATUS}
     fig.subplots_adjust(left=0.01, right=0.99, top=1.0 - 0.9 / (0.62 * len(rows) + 1.2), bottom=0.01)
     fig.suptitle(f"PAH-gas coupling benchmarks: {tot['PASS']} pass, {tot['PARTIAL']} partial, {tot['OPEN']} open "
-                 "(docs/physics/pahchem-gas-coupling.md section 4)", x=0.01, ha="left", fontsize=15)
+                 "(docs/physics/pah-photophysics/charge-balance.md)", x=0.01, ha="left", fontsize=15)
     path = out / "gc_00_scorecard.png"
     fig.savefig(path, bbox_inches="tight")
     plt.close(fig)

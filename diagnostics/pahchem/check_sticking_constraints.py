@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The two electron sticking factors against what constrains them: the figures of pahchem-gas-coupling.md section 2.2b.
+"""The two electron sticking factors against what constrains them: the figures of docs/physics/pah-photophysics/charge-balance.md (was pahchem-gas-coupling.md section 2.2b).
 
 - ``pahchem_sticking_lab.png``:
   (a) the electron-PAH cation recombination data at 300 K (``pah_electron_recombination.csv``) over BT94 with sticking 1,
@@ -69,7 +69,7 @@ BLUE, ORANGE, AQUA, YELLOW = "#2a78d6", "#eb6834", "#1baf7a", "#eda100"
 
 #: anthracene attachment [cm^3 s^-1] at T [K]: Moustefaoui+98 (CRESU, normalised to FALP at 300 K), as in check_carelli13_attachment.py
 ANTHRACENE_LAB = {48: 1.7e-9, 75: 8.4e-10, 170: 2.6e-9, 300: 1.0e-9}
-#: C60 attachment [cm^3 s^-1] at T [K], uncertain by a factor 3 (Viggiano+10; pahchem-gas-coupling-literature.md)
+#: C60 attachment [cm^3 s^-1] at T [K], uncertain by a factor 3 (Viggiano+10; docs/physics/pah-photophysics/charge-balance.md)
 C60_LAB = {400: 1.2e-6, 625: 8e-7}
 C60_FACTOR = 3.0
 #: C60's cage radius, Viggiano+10 Table I [cm]

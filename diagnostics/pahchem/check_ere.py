@@ -12,7 +12,7 @@ and each state's multiphoton steady state its RF photon rates by level
 
 ``--hydrogenated-only`` gives RF only to states with N_H >= N_H0. Dehydrogenated
 cations otherwise take the parent cation's levels, which is the model's weakest
-assumption (pahchem-spec.md, M7b ERE test).
+assumption (docs/physics/pah-photophysics/open-questions.md; was pahchem-spec.md, M7b ERE test).
 """
 import argparse
 from pathlib import Path

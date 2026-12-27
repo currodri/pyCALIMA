@@ -11,7 +11,7 @@ References, per carbon:
 - Malloci+07 for the same molecule and charge, where Malloci has it (C54H18 is their circumcoronene);
 - pahchem's default (``photo.sigma_uv``): the Malloci average of nine compact PAHs at 5-30 eV, Li & Draine outside.
   Both are Malloci's T = 20 propagations with their own window, which lowers sigma at 1-5 eV
-  (docs/physics/pahchem-spec.md);
+  (docs/physics/pah-photophysics/octopus-library.md);
 - Maragkoudakis+20's interstellar-field cross section (``photo.sigma_amespahdb``, the AmesPAHdb suite's Draine & Li
   2007 Drude form times the Mattioda+05 cutoff), shown to 13.6 eV, the range it is used in. Above ~10 eV it exceeds
   the f-sum rule (5.2 per C to 30 eV against 4.3 valence electrons), so only its shape below 13.6 eV is meaningful.
@@ -24,7 +24,7 @@ Figures (``--out``):
   Gaussian window gives the same numbers to 0.01 eV;
 - ``library_euv.png``: 13.6-150 eV, for ionising fields, against pahchem's default (Li & Draine above 30 eV, which
   is graphite there) and the sum of atomic cross sections (``sigma_atomic``). The raw spectrum keeps the box's
-  10-15 % ripples above 30 eV (docs/physics/pahchem-uv-absorption.md §4b); X-rays (the C 1s edge) are outside the
+  10-15 % ripples above 30 eV (docs/physics/pah-photophysics/octopus-library.md); X-rays (the C 1s edge) are outside the
   pseudopotential calculation.
 The tables go to stdout.
 
