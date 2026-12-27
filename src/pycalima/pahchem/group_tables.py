@@ -16,7 +16,7 @@ blackbody photon spectrum n_E ~ E^2 / (exp(E/kT_s) - 1) for each T_s of ``TS_GRI
 with sigma, Y and <E_k> of ``population`` (``population.state_sigma``: ``photo.sigma_uv`` under
 ``Params.uv_cross_section``, an anion's at least WD01's photodetachment cross section; ``population._yield``,
 ``population.electron_energy``) on a grid from the lowest group edge: photons below 5 eV detach anions too (the
-population's grid starts at 1 eV). The same three are given for the UV background (``K_bg`` etc.,
+population's grid starts at 0.5 eV). The same three are given for the UV background (``K_bg`` etc.,
 rates per PAH in the Mathis ISRF at G0 = 1 Habing, 1-13.6 eV, as WDB06rt). Collisions are tabulated in T:
 
     alpha(z, T)  electron capture by z = 0, +1, +2 [cm^3 s^-1] (``population.capture_coefficient``)
@@ -63,6 +63,7 @@ import numpy as np
 from pycalima.models.dust_charge import rt_group_charging as rg
 from pycalima.pahchem import chemistry, photo
 from pycalima.pahchem import population as pop
+from pycalima.pahchem._keys import stale_stamp, table_stamp
 from pycalima.pahchem.baseline import Params
 
 FORMAT_VERSION = 1
@@ -231,7 +232,7 @@ def build_bin_table(library, weights, params=Params(),
             f"attachment_nc_half={params.attachment_nc_half} attachment_nc_power={params.attachment_nc_power} attachment_f_low={params.attachment_f_low} uv_cross_section={photo.uv_model_key(params.uv_cross_section, params.nir_ions)} "
             f"threshold_calibration={params.threshold_calibration} "
             f"{ladder_stamp(mols)} "
-            f"partition={params.photoelectron_partition} yield_euv={params.yield_euv}")
+            f"partition={params.photoelectron_partition} yield_euv={params.yield_euv} {table_stamp(params)}")
     return combine(kernels, w[w > 0], group_L0, group_L1, n_E, Ts, lT, label, meta)
 
 
@@ -280,14 +281,16 @@ def write_bin_table(t, path):
     return path
 
 
-def stale_stamps(meta):
+def stale_stamps(meta, params=None):
     """What in a table's parameter line differs from the current code: the cold lab sticking fit
-    (``lab_sticking_fit_cold``, changed by clean-up topic 4 C1) and the ladders' step fits (``ladders=``, per rule).
-    A list of messages, empty when both agree or are absent (tables written before the stamps)."""
+    (``lab_sticking_fit_cold``, changed by clean-up topic 4 C1), the ladders' step fits (``ladders=``, per rule) and,
+    since clean-up topic 9 (B2), the physics salt of ``_keys.table_stamp`` (every machinery version and data file the
+    tables read), and its Params hash against ``params`` when given. A list of messages, empty when all agree or are
+    absent (tables written before the stamps)."""
     import ast
     import re
 
-    out = []
+    out = stale_stamp(meta, params)
     m = re.search(r"lab_sticking_fit_cold=\(([^)]*)\)", meta)
     if m:
         now = tuple(f"{x:.6g}" for x in chemistry.lab_sticking_fit("cold"))
@@ -306,13 +309,13 @@ def stale_stamps(meta):
     return out
 
 
-def read_bin_table(path):
-    """A table written by ``write_bin_table``. Warns when its stamped fits differ from the current code
-    (``stale_stamps``): the table is then stale, re-export it."""
+def read_bin_table(path, params=None):
+    """A table written by ``write_bin_table``. Warns when its stamps differ from the current code (or its Params from
+    ``params``, when given; ``stale_stamps``): the table is then stale, re-export it."""
     with open(path) as fh:
         lines = fh.read().splitlines()
     meta = lines[1][2:] if len(lines) > 1 and lines[1].startswith("#") else ""
-    for msg in stale_stamps(meta):
+    for msg in stale_stamps(meta, params):
         warnings.warn(f"{path}: {msg}; re-export the table", stacklevel=2)
     it = iter(ln for ln in lines if ln.strip() and not ln.startswith("#"))
     version, nz, ng, _, _, ni, n_mol = (int(x) for x in next(it).split())

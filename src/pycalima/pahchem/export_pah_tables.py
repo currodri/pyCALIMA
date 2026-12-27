@@ -218,6 +218,7 @@ def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=N
     """
     from concurrent.futures import ProcessPoolExecutor
 
+    from pycalima.pahchem._keys import table_stamp
     from pycalima.pahchem.baseline import Params
     from pycalima.pahchem.molecule import PAHSpecies
     from pycalima.pahchem.population import default_workers
@@ -266,7 +267,8 @@ def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=N
                      f"UIDs {', '.join(f'{z:+d}: {u}' for z, u in sorted(uids.items()))}, other charges the nearest)",
             val_desc="Values: log10(k [s^-1]), carbon atoms lost per second / 2; floor -100 = no carbon loss")
         header += [f"# Physics: pahchem.baseline (method_cards/pahchem_baseline.toml), carbon loss "
-                   f"'{(params or Params()).carbon_loss}'; Draine 1978 field shape; n(H) = nH"]
+                   f"'{(params or Params()).carbon_loss}'; Draine 1978 field shape; n(H) = nH",
+                   f"# Stamp: {table_stamp(params or Params())}"]
         path = out_dir / f"pahchem_dissociation_{b['id']}.dat"
         write_nd_table(path, axes, log_k, header)
         atomic_write(out_dir / f"pahchem_state_{b['id']}.npz", lambda tmp: np.savez(tmp, **axes, **aux))

@@ -222,7 +222,8 @@ def build_pah_photolysis_interpolator(
 
 
 def read_pah_nd_table(table_file: str | Path) -> Tuple[list, np.ndarray]:
-    """Read a ``pahchem-nd v1`` table (``pahchem.export_pah_tables``).
+    """Read a ``pahchem-nd v1`` table (``pahchem.export_pah_tables``). Warns when its "# Stamp:" line
+    (``pahchem._keys.table_stamp``) names physics other than the current code's.
 
     File format
     -----------
@@ -239,7 +240,16 @@ def read_pah_nd_table(table_file: str | Path) -> Tuple[list, np.ndarray]:
     """
     path = Path(table_file)
     with path.open("r", encoding="utf-8") as fh:
-        lines = [ln.strip() for ln in fh if ln.strip() and not ln.strip().startswith("#")]
+        raw = [ln.strip() for ln in fh if ln.strip()]
+    stamp = [ln for ln in raw if ln.startswith("# Stamp:")]
+    if stamp:                      # pahchem's physics stamp (clean-up topic 9, B2): warn when the code has moved on
+        import warnings
+
+        from pycalima.pahchem._keys import stale_stamp
+
+        for msg in stale_stamp(stamp[0]):
+            warnings.warn(f"{path}: {msg}; re-export the table", stacklevel=2)
+    lines = [ln for ln in raw if not ln.startswith("#")]
     ndim = int(lines[0])
     shape = tuple(int(v) for v in lines[1].split())
     if len(shape) != ndim:

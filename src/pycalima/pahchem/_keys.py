@@ -210,3 +210,43 @@ def physics_salt():
         _feed(h, v)
     return b"salt" + h.hexdigest()[:16].encode()
 
+
+def code_version():
+    """The git commit of the source tree (12 digits; "+dirty" never added), else the installed pycalima version."""
+    import subprocess
+
+    import pycalima
+
+    try:
+        return subprocess.run(["git", "rev-parse", "--short=12", "HEAD"], cwd=Path(pycalima.__file__).parent,
+                              capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return pycalima.__version__
+
+
+def params_hash(params):
+    """sha1 (16 hex digits) of every field of ``params`` (its repr): a changed default changes it."""
+    return hashlib.sha1(repr(params).encode()).hexdigest()[:16]
+
+
+def table_stamp(params):
+    """"stamp=physics:<salt>,params:<hash>,code:<commit>": what a written table (``group_tables``, the RAMSES
+    ``export_pah_tables``) was built with (clean-up topic 9, B2, C14). ``stale_stamp`` reads it back."""
+    return (f"stamp=physics:{physics_salt().decode()[4:]},params:{params_hash(params)},code:{code_version()}")
+
+
+def stale_stamp(text, params=None):
+    """Messages for a ``table_stamp`` in ``text`` that differs from the current code: its physics salt, and its
+    Params hash against ``params`` when given. Empty when they agree or the text carries no stamp (older tables)."""
+    import re
+
+    m = re.search(r"stamp=physics:([0-9a-f]+),params:([0-9a-f]+),code:(\S+)", text)
+    if not m:
+        return []
+    out = []
+    now = physics_salt().decode()[4:]
+    if m.group(1) != now:
+        out.append(f"its physics salt {m.group(1)} (code {m.group(3)}) differs from the current {now}")
+    if params is not None and m.group(2) != params_hash(params):
+        out.append(f"its Params hash {m.group(2)} differs from that of the given Params, {params_hash(params)}")
+    return out

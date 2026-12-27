@@ -1492,6 +1492,36 @@ def test_table_writers_are_atomic(tmp_path, monkeypatch):
     assert pkl.read_bytes() == good
 
 
+def test_table_stamps_follow_the_physics_and_the_params(tmp_path, monkeypatch):
+    """Clean-up topic 9, B2 (C14): ``_keys.table_stamp`` changes with a Params default and with the physics salt; a
+    pahchem-nd table or a group table whose stamp no longer matches the code warns when read, and one that matches
+    does not; the table values are untouched by the stamp."""
+    import warnings
+    from dataclasses import fields, replace
+
+    from pycalima.pahchem import _keys, group_tables
+    from pycalima.pahchem import export_pah_tables as X
+    from pycalima.pahchem.baseline import Params
+    from pycalima.solvers import table_io
+
+    p = Params()
+    s0 = _keys.table_stamp(p)
+    f = next(f for f in fields(p) if isinstance(getattr(p, f.name), float))
+    assert _keys.table_stamp(replace(p, **{f.name: getattr(p, f.name) * 1.5})) != s0
+    axes = {k: np.array([0.0, 1.0]) for k in ("log_g0", "log_nh", "log_t", "log_xe")}
+    vals = np.arange(16.0).reshape(2, 2, 2, 2)
+    X.write_nd_table(tmp_path / "t.dat", axes, vals, [f"# Stamp: {s0}"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        got = table_io.read_pah_nd_table(tmp_path / "t.dat")[1]
+        assert group_tables.stale_stamps(f"x=1 {s0}", p) == []
+    assert np.array_equal(got, vals)
+    monkeypatch.setattr(_keys, "LOSS_MACHINERY_VERSION", 99)
+    with pytest.warns(UserWarning, match="physics salt"):
+        table_io.read_pah_nd_table(tmp_path / "t.dat")
+    assert len(group_tables.stale_stamps(f"x=1 {s0}", replace(p, **{f.name: 0.0}))) == 2
+
+
 def test_conditions_card_has_sources_and_brackets():
     """environments/orion_bar.toml: every quantity has a source, an A-E confidence and
     `stated`; the least-ionising corner has the lower G0 sqrt(T)/n_e."""
