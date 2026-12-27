@@ -50,6 +50,7 @@ Bins without a parent (N_C outside 16-150, e.g. cluster bins) are skipped.
 from __future__ import annotations
 
 import argparse
+import os
 import time
 from pathlib import Path
 
@@ -163,20 +164,36 @@ def _v400_records():
     return ames_suite.xml_index(path, _paths.get_model_data_dir() / "pahchem_pahdb_index")
 
 
+def atomic_write(path, write):
+    """``write(tmp)`` to a temporary file next to ``path``, then renamed onto it: a kill or an error half-way leaves the
+    old file (or none), never half a table (clean-up topic 9, A2). The temporary name keeps ``path``'s suffix, so
+    ``np.savez`` adds none."""
+    path = Path(path)
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp{path.suffix}")
+    try:
+        write(tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def write_nd_table(path, axes, values, header_lines):
     names = ("log_g0", "log_nh", "log_t", "log_xe")
-    with open(path, "w", encoding="utf-8") as fh:
-        for line in header_lines:
-            fh.write(line + "\n")
-        fh.write("# Format: pahchem-nd v1; axes log10 G0 [Habing], log10 nH [cm^-3], "
-                 "log10 T [K], log10 x_e; values C order (last axis fastest)\n")
-        fh.write(f"{len(names)}\n")
-        fh.write(" ".join(str(len(axes[n])) for n in names) + "\n")
-        for n in names:
-            for v in axes[n]:
+
+    def write(tmp):
+        with open(tmp, "w", encoding="utf-8") as fh:
+            for line in header_lines:
+                fh.write(line + "\n")
+            fh.write("# Format: pahchem-nd v1; axes log10 G0 [Habing], log10 nH [cm^-3], "
+                     "log10 T [K], log10 x_e; values C order (last axis fastest)\n")
+            fh.write(f"{len(names)}\n")
+            fh.write(" ".join(str(len(axes[n])) for n in names) + "\n")
+            for n in names:
+                for v in axes[n]:
+                    fh.write(f"{v:.6f}\n")
+            for v in np.asarray(values).ravel(order="C"):
                 fh.write(f"{v:.6f}\n")
-        for v in np.asarray(values).ravel(order="C"):
-            fh.write(f"{v:.6f}\n")
+    atomic_write(path, write)
 
 
 def _bin_table(task):
@@ -252,7 +269,7 @@ def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=N
                    f"'{(params or Params()).carbon_loss}'; Draine 1978 field shape; n(H) = nH"]
         path = out_dir / f"pahchem_dissociation_{b['id']}.dat"
         write_nd_table(path, axes, log_k, header)
-        np.savez(out_dir / f"pahchem_state_{b['id']}.npz", **axes, **aux)
+        atomic_write(out_dir / f"pahchem_state_{b['id']}.npz", lambda tmp: np.savez(tmp, **axes, **aux))
         written.append(path)
         print(f"  wrote {path}")
     return {"output_dir": str(out_dir), "file_count": len(written), "tables_generated": len(written)}

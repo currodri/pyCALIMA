@@ -1433,6 +1433,48 @@ def test_export_header_records_the_pahdb_bare_uids(pah_states, tmp_path):
         assert want in f.read_text(), want
 
 
+def test_table_writers_are_atomic(tmp_path, monkeypatch):
+    """Clean-up topic 9, A2: a write that fails half-way (here: an unformattable value after ten good ones; a pickle
+    that raises after writing some bytes) leaves the old file as it was and no temporary file; a good write replaces
+    it. ``export_pah_tables.write_nd_table`` / ``atomic_write`` (also ``hydrogen_tables.write_bin``) and the PAHdb
+    index pickle of ``ames_suite.xml_index``."""
+    import pickle
+
+    from pycalima.pahchem import ames_suite
+    from pycalima.pahchem import export_pah_tables as X
+
+    axes = {k: np.array([0.0]) for k in ("log_g0", "log_nh", "log_t", "log_xe")}
+    path = tmp_path / "t.dat"
+    X.write_nd_table(path, axes, np.array([1.0]), ["# old"])
+    old = path.read_bytes()
+    with pytest.raises(ValueError):
+        X.write_nd_table(path, axes, np.array([1.0] * 10 + ["x"], dtype=object), ["# new"])
+    assert path.read_bytes() == old and sorted(tmp_path.iterdir()) == [path]
+    X.write_nd_table(path, axes, np.array([2.0]), ["# new"])
+    assert path.read_bytes() != old and sorted(tmp_path.iterdir()) == [path]
+
+    xml = tmp_path / "x.xml"
+    xml.write_text("<pahdatabase/>")
+    monkeypatch.setattr(ames_suite, "read_xml", lambda p: [{"uid": 1}])
+    cache = tmp_path / "idx"
+    assert ames_suite.xml_index(xml, cache) == [{"uid": 1}]
+    (pkl,) = cache.iterdir()
+    good = pkl.read_bytes()
+
+    def half(obj, fh, protocol=None):
+        fh.write(b"\x80\x05trunc")
+        raise OSError("killed")
+    pkl.unlink()
+    monkeypatch.setattr(pickle, "dump", half)
+    with pytest.raises(OSError):
+        ames_suite.xml_index(xml, cache)
+    assert list(cache.iterdir()) == []                   # no truncated pickle for the next reader to crash on
+    monkeypatch.undo()
+    monkeypatch.setattr(ames_suite, "read_xml", lambda p: [{"uid": 1}])
+    ames_suite.xml_index(xml, cache)
+    assert pkl.read_bytes() == good
+
+
 def test_conditions_card_has_sources_and_brackets():
     """environments/orion_bar.toml: every quantity has a source, an A-E confidence and
     `stated`; the least-ionising corner has the lower G0 sqrt(T)/n_e."""
