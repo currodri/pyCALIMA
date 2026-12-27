@@ -185,6 +185,10 @@ from types import SimpleNamespace
 import numpy as np
 
 from pycalima.pahchem import chemistry, dos, emission, energy_me, fields, impact, photo, rates, threshold_shifts
+from pycalima.pahchem._keys import (  # noqa: F401  versions, key hashing and the physics salt (clean-up topic 9, B1)
+    BARE_RF_VERSION, BARE_VERSION, BASIS_VERSION, CR_VERSION, DEEP_C2H2_VERSION, DEEP_EMIT_VERSION, ESCAPE_VERSION,
+    HOT_VERSION, KEY_BITS, KEY_FLOOR_BITS, LOSS_MACHINERY_VERSION, OLD_STARS_VERSION, RESPONSE_VERSION, SEQ_VERSION,
+    SUM_FIELD_VERSION, SUPERH_VERSION, TSHARES_VERSION, _feed, _file_digest, _key_floats, physics_salt)
 from pycalima.pahchem.andrews16 import CORONENE_GEOMETRIC_A2
 from pycalima.pahchem.baseline import E_PH as E_PH_FUV
 from pycalima.pahchem.baseline import (  # noqa: F401
@@ -797,10 +801,6 @@ ESCAPE_DE, ESCAPE_DZ_MAX = 0.5, 12
 #: the probability an outcome may leave the grids (E* above the top heat node, more charges than followed) before it is
 #: an error: none is dropped silently
 ESCAPE_BEYOND_TOL = 1e-4
-#: bump when ``escape_table`` or the electron collisions of ``impact`` change, so stored tables are rebuilt (2,
-#: 2026-11-30: the portable keys of ``_feed``; the tables are unchanged; 3, clean-up topic 7 G-1: a close ionisation
-#: keeps the distant hole)
-ESCAPE_VERSION = 3
 
 
 def _nbytes(v, seen=None):
@@ -892,14 +892,6 @@ def _cr_constants():
 
 
 @functools.lru_cache(maxsize=None)
-def _file_digest(name):
-    """sha1 of the bundled data file ``pahchem/<name>``'s bytes (a table read into a cache key by its content)."""
-    from pycalima import _paths
-
-    with open(_paths.get_external_data_path("pahchem", name), "rb") as f:
-        return hashlib.sha1(f.read()).hexdigest()
-
-
 def _ion_constants():
     """The module constants of ``impact`` that ``hot_ion_passages`` reads (the disc's jellium, the friction table by its
     content, the knock-on thresholds, the atoms and Ziegler's exponent), for ``_hot_key`` (clean-up topic 7, C2)."""
@@ -1006,7 +998,7 @@ def escape_table(mol, z, params):
 def _escape_key(mol, z, params):
     """Key of ``escape_table`` (memory and disk): everything it depends on, as ``_cr_key``, so that populations differing
     in parameters it does not read (fission, C2H2 loss, cosmic rays, ...) share it."""
-    h = hashlib.sha1(f"escape{ESCAPE_VERSION}".encode())
+    h = hashlib.sha1(f"escape{ESCAPE_VERSION}".encode() + physics_salt())
     w = impact.w_grid()
     for v in (mol.nc, mol.nh, z, tuple(sorted(mol.ionisation_ev.items())), photoelectron_reference(mol, params),
               ESCAPE_T_GRID, ESCAPE_DE, ESCAPE_DZ_MAX, HEAT_NODES_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION,
@@ -1239,16 +1231,6 @@ def kshell_rates(mol, z, params, field1):
 #: k_node, beyond and heat to 1e-12 and ~30 % slower; for the thermal ions since review finding 4, whose deposits in the
 #: top cell went wholly beyond, +2-6 % of their beyond at 1e7 K)
 CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV = 15, 1.0, 320.0
-#: bump when ``cr_passages`` changes, so stored passages are rebuilt (4: an anion's collisions leave its photodetachment
-#: hole, pahchem audit m7; 5, 2026-11-30: the portable keys of ``_feed``, the passages unchanged; 6, clean-up topic 7
-#: C1-C2: Params.photoelectron_partition and the module constants read, ``_collision_constants``, in the key; 7, G-1:
-#: a close ionisation keeps the distant hole; 8, M2: the nuclei at 0.51 of the protons' ionisation; 9, H2: the products
-#: destroyed by Params.passage_multifragmentation go to beyond; 10, D3 fix: the beyond passages' carbon; 11, review 7-H:
-#: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes; 12, topic 7-R phase 2: the "hybrid"
-#: routing and Params.passage_charge_separation, in ``_routing_key``; 13, review P2 R1: a fold counts as destroyed; 14,
-#: U50: the hybrid's "H first" smoothed multifragmentation switch; 15, U51: the charge-separation barrier takes Holm+11's
-#: barrier law as a floor)
-CR_VERSION = 15
 
 
 #: charges an emission-limited molecule's passages are followed past max(CR_DZ_MAX, top - z), so that D3's Cp_atoms
@@ -1761,15 +1743,6 @@ def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
     return (*_passage_nodes({ion: ps}, mol.nc, lambda e, n: passage_destruction(mol, z, params, e, n)), ko)
 
 
-#: bump when ``hot_passages``, ``hot_ion_passages`` or the collisions of ``impact`` they take change, so stored passages
-#: are rebuilt (2, 2026-11-30: the portable keys of ``_feed``; the passages are unchanged; 3, clean-up topic 7 C1-C2:
-#: Params.photoelectron_partition and the module constants read in the key, ``_collision_constants``, ``_ion_constants``;
-#: 4, G-1: a close ionisation keeps the distant hole; 5, I1: DS87 focusing; 6, H2: Params.passage_multifragmentation; 7, the
-#: beyond passages' carbon; 8, the ions' deposits in [CR_E_MAX_EV, + de) keep their top-node share, review finding 4; 9,
-#: review 7-H: the gas's books of the beyond passages and D3's Cp_atoms clause, PassageNodes; 10, topic 7-R phase 2: the
-#: "hybrid" routing, ``_routing_key``; 11, review P2 R1: a fold counts as destroyed; 12, U50: the hybrid's "H first"
-#: smoothed multifragmentation switch; 13, U51: the charge-separation barrier takes Holm+11's barrier law as a floor)
-HOT_VERSION = 13
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
 _HOT_MEMO = _ByteLRU(MEMO_BYTES)
 
@@ -1778,7 +1751,7 @@ def _hot_key(mol, z, params, temperature_k, ion):
     """Key of the passages through charge z at ``temperature_k`` (memory and disk): of the thermal electrons
     (``hot_passages``) when ``ion`` is None, else of that ion (``hot_ion_passages``); everything they depend on, as
     ``_cr_key``."""
-    h = hashlib.sha1(f"hot{HOT_VERSION}".encode())
+    h = hashlib.sha1(f"hot{HOT_VERSION}".encode() + physics_salt())
     for v in (mol.nc, mol.nh, z, float(temperature_k), ion, CR_DZ_MAX, CR_DE_EV, CR_E_MAX_EV, HEAT_NODES_EV):
         _feed(h, v)
     d, top_dz = _passage_dz(mol, z, params)
@@ -1813,7 +1786,7 @@ def _build_hot(job):
 
 def _cr_key(mol, z, params, protons):
     """Disk key of ``cr_passages`` of shape ``protons``: everything it depends on."""
-    h = hashlib.sha1(f"cr{CR_VERSION}".encode())
+    h = hashlib.sha1(f"cr{CR_VERSION}".encode() + physics_salt())
     from pycalima.pahchem import cosmic_rays
     w = impact.w_grid()
     for v in (mol.nc, mol.nh, z, tuple(sorted(mol.ionisation_ev.items())), protons, cosmic_rays.STANDARD_COLUMN,
@@ -2882,7 +2855,7 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params, shift=0.0):
                 sigma_scale=params.sigma_scale, recomb_ev=recomb, ladder=tuple(ladder),
                 h_odd=tuple(params.h_odd), h2=tuple(params.h2), threshold_ev=float(state_threshold(mol, z)), extras=tuple(extras),
                 ionising_heat=bool(params.ionising_photons_heat),
-                # the UV cross section, always (the key leaves Li & Draine's out: ``_key_inputs``)
+                # the UV cross section, always (Li & Draine's too since clean-up topic 9, B1: C3)
                 uv_cross_section=photo.uv_model_key(params.uv_cross_section, params.nir_ions),
                 # the anion's absorption raised to its photodetachment (``absorption_sigma``; enters the key only then)
                 **({"detach_ea": _detach_ea(mol, z, params)} if _detach_ea(mol, z, params) is not None else {}),
@@ -2898,39 +2871,6 @@ def _basis_inputs(mol, z, shape, de_cm, e_max_cm, params, shift=0.0):
                    if params.loss_products == "sequential" else {}))
 
 
-#: bump when build_state_basis changes, so stored bases are rebuilt (with the grids, part of every key).
-#: The result caches of the diagnostics key on it too: 6 is the photon grid from 1 eV; 7 the Kurucz fields
-#: normalised over the whole 6-13.6 eV band (``fields.RadiationField.g0``, +0.15 %); 8 the emission of the
-#: dehydrogenated states N_H0-1 ... N_H0-3; 9 (2026-11-02) the loss ceiling of 45 eV at every size (tilted counts,
-#: ``dos.count_tilt``), each state's deposit grid and ceilings up to its hardest non-ionising deposit, and yields
-#: unity only above the threshold; 10 (2026-11-04) the loss channels of ``loss_extras`` (C2H2 loss, proton emission);
-#: 11 (2026-11-29) band-cut fields counted once at their edges (``fields.RadiationField.flux_on``) and Kurucz fields to
-#: their e_max cut; 12 (2026-11-30) the portable keys of ``_feed``, which changed every key (the bases are unchanged);
-#: 13 (2026-12-13) recurrent-fluorescence levels in every cascade (``rf_levels``) and ``StateBasis.rf_power`` (no
-#: change without levels, and the default has none); 14 (2026-12-13, clean-up topic 2 E2) the photon grid from 0.5 eV
-#: (E_PH_MIN_EV; E_PH feeds the basis, bare and super-H keys too, so all of them change; fields that start at or above
-#: 1 eV keep their rates); 15 (clean-up topic 8, B1) E_DEP's node 1e-6 eV below E_PH_MIN_EV (fields from 0.5 eV:
-#: coronene- absorbed x0.60; fields from >= 1 eV unchanged); 16 (clean-up topic 8, E1) under loss_products "sequential" the
-#: bases book their single-event sinks (H, H2, C2H2, H+) and the products' re-emission (sink_bound, sink_dropped,
-#: product_emitted); "cold" bases are unchanged; 17 (topic 8 review M1) they also store each member's whole single-event
-#: sink (``StateBasis.sink_total``).
-BASIS_VERSION = 17
-#: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key, the classes,
-#: the temperature edges and ``bin_temperatures``' defaults: ``Population._shares_file``). 2: clean-up topic 8 (B1, B6)
-TSHARES_VERSION = 2
-#: bump when the summed fields (``_unit_field`` "sum") change, so that their stored bases, shares and bare and super-H
-#: tables are rebuilt and no other shape's (``_shape_salt``; ``cr_uv.FIELD_VERSION`` does the same for "cr_uv"). 2
-#: (2026-11-29): each part counts its own edges (``fields.RadiationField.parts``); from PR #41 two abutting parts held
-#: the mean of the two sides at their shared node, -2.8 ... +1.6 % of a pair of groups' photons at 15.2 eV
-SUM_FIELD_VERSION = 2
-
-
-#: bump when the old-star light (``fields.old_stars_flux``) changes, so that the bases and tables of the Draine shapes
-#: that carry it, ("draine", r[, e_min]) with r > 0, are rebuilt and no other shape's (``_shape_salt``). 1 (clean-up
-#: topic 2, 2026-12-13): MMP83's own dilution factors (``fields.MMP83_OLD_STARS``, W(4000 K) 1.00e-13, was 1.65e-13)
-OLD_STARS_VERSION = 1
-
-
 def _has_old_stars(shape):
     return shape[0] == "draine" and len(shape) > 1 and float(shape[1]) > 0.0
 
@@ -2943,60 +2883,10 @@ def _shape_salt(shape):
     return f"old{OLD_STARS_VERSION}".encode() if _has_old_stars(shape) else b""
 
 
-#: the resolution of the floats the cache keys hash (``_feed``): each to 2^-KEY_BITS of itself (~2e-10, ~10 significant
-#: digits), and an array's to 2^-KEY_FLOOR_BITS of its largest magnitude (~1e-12), so that the near-zero values a
-#: difference leaves (an anion's internal energy E - EA - <E_k> ~ 1e-9 eV, known to the ulps of E) do not decide it. Far
-#: below any change of a grid or an input that matters, far above the last bits libm leaves different between machines
-KEY_BITS, KEY_FLOOR_BITS = 32, 40
-
-
-def _key_floats(v):
-    """``v`` (floats) rounded to KEY_BITS bits of each value and KEY_FLOOR_BITS of the largest, as little-endian float64:
-    exact on every IEEE machine (frexp, rint and ldexp by powers of two do not round); subnormals and -0.0 as 0.0."""
-    x = np.asarray(v, dtype=float)
-    x = np.where(np.abs(x) < np.finfo(float).tiny, 0.0, x)
-    top = int(np.frexp(np.max(np.abs(x), initial=0.0))[1])
-    step = np.maximum(np.frexp(x)[1] - KEY_BITS, top - KEY_FLOOR_BITS)
-    return np.ascontiguousarray(np.ldexp(np.rint(np.ldexp(x, -step)), step) + 0.0, dtype="<f8")
-
-
-def _feed(h, v):
-    """Feed ``v`` to the hash ``h`` of a cache key, the same on every machine: floats (Python's, NumPy's, in arrays and
-    in tuples) rounded by ``_key_floats``; other arrays by their values and shape; tuples and lists element by element;
-    the rest by repr (NumPy scalars as Python's). Every disk key of pahchem goes through it.
-
-    Until 2026-11-30 arrays went in by their bytes and floats by repr, to the last bit, and the grids that np.geomspace
-    builds differ there between machines (5 of E_PH's 675 nodes and 65 of ``impact.w_grid``'s 1200 by 1 ulp between the
-    laptop and megatron), so a cache built on one machine was never found on the other."""
-    if isinstance(v, (float, np.floating)) or (isinstance(v, np.ndarray) and v.dtype.kind == "f"):
-        h.update(b"f" + repr(np.shape(v)).encode() + _key_floats(v).tobytes())
-    elif isinstance(v, np.ndarray) and v.dtype.kind in "biu":
-        h.update(b"a" + repr(v.shape).encode() + np.ascontiguousarray(v, dtype="<i8").tobytes())
-    elif isinstance(v, (tuple, list)):
-        h.update(b"(")
-        for u in v:
-            _feed(h, u)
-            h.update(b",")
-        h.update(b")")
-    else:
-        h.update(repr(v.item() if isinstance(v, np.generic) else v).encode())
-
-
-def _key_inputs(inp):
-    """``inp`` as the cache keys hash it: without ``uv_cross_section`` when it is "li_draine", so that the bases and
-    tables stored before 2026-10-26 (Li & Draine, when the inputs did not carry the cross section) keep their keys.
-    Until clean-up topic 2 (2026-12-13) ``_basis_inputs`` left it out of the inputs instead and the builders defaulted
-    to "li_draine"; now the inputs always carry it and the builders require it."""
-    if inp.get("uv_cross_section") == "li_draine":
-        return {k: v for k, v in inp.items() if k != "uv_cross_section"}
-    return inp
-
-
 def _basis_key(inp):
     """Cache key of a basis: its inputs and every grid of build_state_basis (``_feed``)."""
-    inp = _key_inputs(inp)
     h = hashlib.sha1()
-    h.update(f"v{BASIS_VERSION}".encode() + _shape_salt(inp["shape"]))
+    h.update(f"v{BASIS_VERSION}".encode() + physics_salt() + _shape_salt(inp["shape"]))
     for v in (E_PH, g0_nodes(inp["shape"]), E_DEP, LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES):
         _feed(h, v)
@@ -3276,18 +3166,12 @@ BARE_IR_LAW_CATION, BARE_IR_LAW_CATION_NC = (0.0505, 0.921), (24, 96)
 #: events x0.0054 (median; x8.6e-6 to 1), carbon x1 (up to x202); at G0 <= 1e4 its share of the events was <= 8e-13
 #: (all 213; without E2, an 8-molecule sample lived x1e6-1e9 longer at G0 1e2-1e5)
 BARE_FOLD, BARE_FOLD_MIN_NC = (1.0e15, 4.0), 66
-#: bump when ``bare_loss_table`` changes, so stored tables are rebuilt. 2 (2026-11-29): band-cut fields counted once at
-#: their edges (``fields.RadiationField.flux_on``), as the bases (BASIS_VERSION 11); 3 (2026-11-30): the portable keys of
-#: ``_feed`` (the tables are unchanged)
-BARE_VERSION = 3
 #: (Delta E [eV], k_F [s^-1]) of the bare skeleton's one effective recurrent-fluorescence level with ``Params.bare_rf``
 #: (the user's D9 of 2026-12-16, opt-in): Léger+88 eq. 3, k_RF(E) = k_F rho(E - Delta E) / rho(E), through
 #: ``cooling.recurrent_fluorescence_rates`` (f = k_F / (RF_A_PER_F nu^2) = 0.057 at 2 eV). An ad hoc stand-in, pending
 #: computed levels of bare flakes (follow-up study S-RF); it agrees with Berné+15 eq. 1 within ~10 % at the crossing
 #: (lit/scripts/rf_bare.out)
 BARE_RF_LEVEL = (2.0, 1.0e7)
-#: salts the bare tables' and yields' keys when ``Params.bare_rf`` is on (only then: the default keys are unchanged)
-BARE_RF_VERSION = 1
 #: ``destruction_rates``' event keys other than the bare skeleton's channels, in the order "events" sums them
 DESTRUCTION_LEAVES = ("C2H2", "explosions", "Cp", "cr_beyond", "hot_beyond", "knockout")
 
@@ -3388,8 +3272,7 @@ def _bare_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 
 def _bare_key(inp):
-    inp = _key_inputs(inp)
-    h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + _shape_salt(inp["shape"])
+    h = hashlib.sha1(f"bare{BARE_VERSION}".encode() + physics_salt() + _shape_salt(inp["shape"])
                      + (f"rf{BARE_RF_VERSION}".encode() if inp.get("rf_levels") else b""))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
@@ -3422,9 +3305,6 @@ def bare_event_yields(freqs, einstein_a, channels, e_max_ev, rf_levels=()):
 
 
 # -- C2H2 loss of the deep dehydrogenated states (clean-up topic 6, B1/B2) -------------------------------------------------
-#: bump when ``deep_c2h2_table`` changes, so stored tables are rebuilt (own cache, ``cache_dir``/deep_c2h2; the bases'
-#: BASIS_VERSION is not involved)
-DEEP_C2H2_VERSION = 1
 
 
 def deep_c2h2_members(mol, z, params):
@@ -3476,10 +3356,8 @@ def deep_c2h2_table(nc, z, yield_, shape, sigma_scale, threshold_ev, members, h_
 
 
 def _deep_key(inp):
-    inp = _key_inputs(inp)
-    # BASIS_VERSION too: the deep tables run on the bases' machinery (_loss_tables, _extra_rates, _loss_ceiling), so a
-    # change that bumps it must rebuild them (review R6; the deep cache then rebuilds lazily)
-    h = hashlib.sha1(f"deep-c2h2{DEEP_C2H2_VERSION}-basis{BASIS_VERSION}".encode() + _shape_salt(inp["shape"]))
+    # BASIS_VERSION (in ``physics_salt`` since topic 9, B1) too: the deep tables run on the bases' machinery (review R6)
+    h = hashlib.sha1(f"deep-c2h2{DEEP_C2H2_VERSION}".encode() + physics_salt() + _shape_salt(inp["shape"]))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
         _feed(h, v)
@@ -3494,12 +3372,6 @@ def _build_deep(inp):
 
 
 # -- super-hydrogenated states (Params.hydrogen_chain = "joint", 2026-11-08) ---------------------------------------------
-#: bump when ``superh_loss_table`` or its stored format changes, so stored tables are rebuilt. 2: the {"H", "C2H2"}
-#: outcome tables (stored as h, c) replaced the one-H k; older code sharing a cache_dir keeps reading its own v1 files.
-#: 3 (2026-11-29): band-cut fields counted once at their edges (``fields.RadiationField.flux_on``), as the bases; 4
-#: (2026-11-30): the portable keys of ``_feed`` (the tables are unchanged); 5 (2026-12-13): the RF levels of the state in
-#: its cascades (``rf_levels``; unchanged without them)
-SUPERH_VERSION = 5
 
 #: Boschman+15 (arXiv 1504.08276) Table A.1: coronene's H-addition barriers [eV] above N_H0, on the neutral's step
 #: N_H0 + j -> N_H0 + j + 1 (from its closed-shell states, j even); the cation's are the same one H later (j odd), and
@@ -3687,8 +3559,7 @@ def _superh_inputs(mol, z, shape, de_cm, e_max_cm, params):
 
 
 def _superh_key(inp):
-    inp = _key_inputs(inp)
-    h = hashlib.sha1(f"superh{SUPERH_VERSION}".encode() + _shape_salt(inp["shape"]))
+    h = hashlib.sha1(f"superh{SUPERH_VERSION}".encode() + physics_salt() + _shape_salt(inp["shape"]))
     for v in (E_PH, E_DEP, g0_nodes(inp["shape"]), LOSS_E_MAX_EV, LOSS_DE_CM, LOSS_OVERFLOW_TOL, LOSS_STEP_EV,
               LOSS_E_CAP_EV, photo.PARTITION_NODES, photo.PHOTOELECTRON_PARTITION):
         _feed(h, v)
@@ -3769,10 +3640,6 @@ def emission_temperature_shares(freqs, einstein_a, nc, z, yield_, shape, de_cm, 
         return np.zeros((bc.N_CLASSES, bc.T_MID.size))
     X = emission.emission_by_energy(cm, start)
     return bc.class_temperature_shares(freqs, X, bc.bin_temperatures(freqs, cm.energy_cm))
-
-
-#: bump when ``deep_state_emission`` changes, so that its stored cascades are rebuilt (keyed with the basis key)
-DEEP_EMIT_VERSION = 1
 
 
 #: per-bond intensity of an aliphatic over an aromatic C-H stretch, z <= 0 and z >= 1: Yang+20 Table 9, the means of
@@ -4340,10 +4207,6 @@ SEQ_N_MAX = 4
 SEQ_H_MAX = SEQ_N_MAX // 2
 SEQ_OVER = (SEQ_N_MAX + 1) * (SEQ_H_MAX + 1)
 SEQ_SLOTS = SEQ_OVER + 1
-#: bump when ``build_seq_tables`` or ``SeqCascade`` change, so stored sequential tables are rebuilt (cache_dir/seq). 2
-#: (clean-up topic 8, B3/E1): ``SeqTables.sink_power`` holds the C2H2 loss and proton emission too; 3 (topic 8 review,
-#: suite failure 1): their part stored apart, ``SeqTables.sink_extras``
-SEQ_VERSION = 3
 #: above this share of the event rate in SEQ_OVER the chain warns (PLAN_v1 F1)
 SEQ_OVER_WARN = 1e-3
 
@@ -4620,12 +4483,6 @@ def deposit_response_seq(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, 
     return R
 
 
-#: bump when deposit_response changes, so stored responses are rebuilt (4: the channels of ``loss_extras``; 6,
-#: 2026-11-30: the portable keys of ``_feed``; the shifted states' "ion" sets also hold the deposits of their exact
-#: shifted yield, ``_shifted_yield``; 7, 2026-12-13: the RF levels of the state in its cascades, ``rf_levels``,
-#: unchanged without them; 8, clean-up topic 8 B2/B7: the single-event loss channels as sinks of the emission cascade and
-#: the ``DepositResponse.budget``)
-RESPONSE_VERSION = 8
 #: kinetic energies [eV] above IP at which a capture's deposit is held ("rec"): the captured electron brings its own
 #: (``capture_energy``, ~kT-2kT), split between the two nodes about it keeping its mean (pahchem audit M2; until
 #: 2026-11-05 a capture deposited the IP alone, while the recombination cooling took the kinetic energy from the gas)
@@ -4686,7 +4543,7 @@ def _response_rows(inp):
 
 
 def _response_key(inp):
-    h = hashlib.sha1(f"r{RESPONSE_VERSION}".encode())
+    h = hashlib.sha1(f"r{RESPONSE_VERSION}".encode() + physics_salt())
     for v in (LOSS_E_MAX_EV, LOSS_DE_CM, *inp):
         _feed(h, v)
     return h.hexdigest()[:20]
@@ -4699,7 +4556,7 @@ def _build_response(inp):
 def _response_seq_key(inp):
     """Cache key of ``deposit_response_seq`` for ``_response_inputs``' ``inp`` (which ends in the (n_solo, loss_ker) tail
     under "sequential"): ``_response_key``'s inputs with RESPONSE_VERSION, SEQ_VERSION and SEQ_N_MAX."""
-    h = hashlib.sha1(f"q{RESPONSE_VERSION}.{SEQ_VERSION}".encode())
+    h = hashlib.sha1(f"q{RESPONSE_VERSION}.{SEQ_VERSION}".encode() + physics_salt())
     for v in (LOSS_E_MAX_EV, LOSS_DE_CM, SEQ_N_MAX, *inp):
         _feed(h, v)
     return h.hexdigest()[:20]

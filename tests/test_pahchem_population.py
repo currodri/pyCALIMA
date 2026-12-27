@@ -1510,6 +1510,42 @@ def test_cache_keys_hold_under_one_ulp_changes_of_their_grids_and_inputs(monkeyp
     assert population._escape_key(moved, 2, p) != ref[-3]
 
 
+def test_every_key_takes_the_physics_salt(monkeypatch):
+    """G-keys (clean-up topic 9, B1): each input of ``_keys.physics_salt`` changed alone (a machinery version, the data
+    files' digest, the calibrated shifts, the ladder step fit, the old-star light) changes every disk key: the bases,
+    bare and super-H tables, deep C2H2 and deep-emission tables, sequential tables, deposit and sequential responses,
+    escape tables and the cosmic-ray and hot-gas passages."""
+    from pycalima.pahchem import _keys, fields
+
+    mol, = _v400_parents(("C24H12 (18)",))
+    pop = population.Population([mol], WINDOWS)
+    m, p, shape = pop.library[0], pop.p, ("kurucz", 40000)
+    a = (pop.de_cm, pop.e_max_cm, p)
+
+    def keys():
+        b = population._basis_inputs(m, 1, shape, *a)
+        r = population._response_inputs(m, 1, *a, "rec")
+        return [population._basis_key(b), population._bare_key(population._bare_inputs(m, 1, shape, *a)),
+                population._superh_key(population._superh_inputs(m, 1, shape, *a)), population._deep_key(b),
+                population._deep_emit_key(b), population._seq_key(dict(b, n_solo=0, loss_ker="klots")),
+                population._response_key(r), population._response_seq_key(r), population._escape_key(m, 2, p),
+                population._cr_key(m, 1, p, "L"), population._hot_key(m, 1, p, 1e6, None),
+                population._hot_key(m, 1, p, 1e6, "H+")]
+
+    ref = keys()
+    assert len(set(ref)) == len(ref)
+    changes = [(_keys, "BASIS_VERSION", _keys.BASIS_VERSION + 1), (_keys, "RESPONSE_VERSION", 99),
+               (_keys, "SEQ_VERSION", 99), (_keys, "LOSS_MACHINERY_VERSION", 2), (_keys, "data_digest", lambda: "x"),
+               (population, "CALIBRATED_SHIFTS", {**population.CALIBRATED_SHIFTS, 1: 0.34}),
+               (population, "LADDER_STEP_FIT", (0.5785, 16.0542)), (fields, "MMP83_BREAK_EV", 5.05)]
+    for mod, name, value in changes:
+        with monkeypatch.context() as mp:
+            mp.setattr(mod, name, value)
+            moved = keys()
+        assert all(x != y for x, y in zip(moved, ref, strict=True)), name
+    assert keys() == ref
+
+
 def test_populations_without_a_cache_share_their_bases():
     """Bases are kept per process by their inputs (``_BASIS_MEMO``): a population differing only in what a basis does not
     read (capture_scale) takes the first one's."""
@@ -2821,7 +2857,7 @@ def test_byte_lru_evicts_and_rebuilds_identically():
     """Clean-up topic 9, A6: ``_ByteLRU`` keeps the most recently used values within its byte bound (the newest always),
     and a value evicted and rebuilt is identical."""
     m = population._ByteLRU(3 * 800)
-    make = lambda i: (np.full(100, float(i)), {"k": np.arange(0)})              # noqa: E731: 800 bytes each
+    make = lambda i: (np.full(100, float(i)), {"k": np.arange(0)})              # noqa: E731  (800 bytes each)
     for i in range(3):
         m[i] = make(i)
     assert list(m) == [0, 1, 2] and m.nbytes == 2400
