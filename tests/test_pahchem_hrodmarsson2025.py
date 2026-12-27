@@ -62,7 +62,7 @@ def _tiy_shapes():
 
 @pytest.mark.parametrize("hv", [pytest.param(e, marks=pytest.mark.xfail(strict=True, reason=(
     "the default sigma_uv x Jochims+96 rises more steeply than the measured total ion yield: 0.43-0.84 of it at "
-    "9-15 eV, normalised at 17 eV (clean-up topic 10, proposed UNRESOLVED)"))) if e in TIY_SHAPE_MISS else e
+    "9-15 eV, normalised at 17 eV (clean-up topic 10, UNRESOLVED U67)"))) if e in TIY_SHAPE_MISS else e
     for e in sorted(TIY_SHAPE_TOL)])
 def test_default_ionisation_has_the_measured_energy_shape(hv):
     """The energy shape of pahchem's default ionisation cross section of a neutral C13-C20 PAH (sigma_uv x Y_ion) against

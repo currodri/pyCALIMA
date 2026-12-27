@@ -8,7 +8,7 @@ by tuning a default.
 
 - G1: cation electron recombination at 300 K of the default capture (``lab_cold``) against the measurements, 2 sigma.
 - G2: <Z> of C24H12 and C54H18 at psi = G0 sqrt(T)/n_e = 1e2, 1e3, 1e4 (Draine, 100 K) against WD01 per grain, |d<Z>| <= 0.5.
-- G3: the 50 % total-dehydrogenation G0 of C54H18 at Montillaud+13's Fig. 10 cell, recorded only.
+- G3: the 50 % total-dehydrogenation G0 of C54H18 at Montillaud+13's Fig. 10 cell, recorded only (UNRESOLVED U66, with G4).
 - G4: k_H(G0 = 1e2-1e4) of neutral C24H12 and C54H18 from the default bases (Kurucz 15 kK) against Andrews+16's network
   rate r_abs P_H (their model through pahchem's emulation; Table B's eq. 7 recorded alongside), 1 dex.
 
@@ -35,7 +35,7 @@ from pycalima.pahchem.baseline import Environment, Params
 
 _LAB = labdata.electron_recombination()
 
-#: G1 cations outside their band at 2026-12-27 (UNRESOLVED proposals, not tuned)
+#: G1 cations outside their band at 2026-12-27 (UNRESOLVED U64, not tuned)
 G1_MISSES = {
     "benzene": "model/measured 0.16 (-2.8 sigma), an extrapolation: lab_cold is fitted at N_C 10-16 and benzene has N_C = 6",
     "acenaphthene": "model/measured 2.85 (+4.6 sigma) on a photo-ion (FlAPI) rate lab_cold is fitted to: its own fit residual "
@@ -45,7 +45,7 @@ G1_MISSES = {
 
 
 def _g1_params():
-    return [pytest.param(sp, id=sp, marks=[pytest.mark.xfail(strict=True, reason=f"G1 (UNRESOLVED): {G1_MISSES[sp]}")]
+    return [pytest.param(sp, id=sp, marks=[pytest.mark.xfail(strict=True, reason=f"G1 (UNRESOLVED U64): {G1_MISSES[sp]}")]
                          if sp in G1_MISSES else []) for sp in dict.fromkeys(_LAB.species)]
 
 
@@ -88,7 +88,7 @@ def default_population():
                         cache_dir=_paths.get_model_data_dir() / "pahchem_population_basis")
 
 
-#: G2 cells outside |d<Z>| <= 0.5 at 2026-12-27 (UNRESOLVED proposal, not tuned)
+#: G2 cells outside |d<Z>| <= 0.5 at 2026-12-27 (UNRESOLVED U65, not tuned)
 G2_MISSES = {("C54H18 (37)", 1e4): "<Z> 0.20 against WD01's 0.82 (d<Z> = -0.62)"}
 
 
@@ -104,7 +104,7 @@ def _wd01_mean_charge(nc, n_e, temperature_k):
 
 def _g2_params():
     return [pytest.param(n, psi, id=f"{n.split()[0]}-psi{psi:g}",
-                         marks=[pytest.mark.slow] + ([pytest.mark.xfail(strict=True, reason=f"G2 (UNRESOLVED): "
+                         marks=[pytest.mark.slow] + ([pytest.mark.xfail(strict=True, reason=f"G2 (UNRESOLVED U65): "
                                                                                              f"{G2_MISSES[(n, psi)]}")]
                                                      if (n, psi) in G2_MISSES else []))
             for psi in (1e2, 1e3, 1e4) for n in NAMES]
@@ -150,7 +150,7 @@ def test_g3_default_c54_dehydrogenation_at_montillaud_fig10(default_population):
     assert np.all((fz >= 0) & (fz <= 1 + 1e-9)) and np.all(np.diff(fz) >= -1e-9)    # a fraction, rising with G0
 
 
-#: G4 cells outside 1 dex at 2026-12-27 (UNRESOLVED proposal, with U28: the default H loss is ~1 dex slower than Andrews',
+#: G4 cells outside 1 dex at 2026-12-27 (UNRESOLVED U66, with U28: the default H loss is ~1 dex slower than Andrews',
 #: as G3 is +3.12 dex past Montillaud's contour), log10(ours / Andrews' network rate)
 G4_MISSES = {("C24H12 (18)", 1e2): -1.09, ("C24H12 (18)", 1e3): -1.12, ("C24H12 (18)", 1e4): -1.19,
              ("C54H18 (37)", 1e3): -1.13, ("C54H18 (37)", 1e4): -1.32}
@@ -161,7 +161,7 @@ G4_PARENTS = {"C24H12 (18)": ("C24H12", 12, 0, "table_B1_coronene.csv"),
 def _g4_params():
     return [pytest.param(n, g, id=f"{n.split()[0]}-G0{g:g}",
                          marks=[pytest.mark.slow] + ([pytest.mark.xfail(strict=True, reason=(
-                             f"G4 (UNRESOLVED, with U28): {G4_MISSES[(n, g)]:+.2f} dex against Andrews' network rate"))]
+                             f"G4 (UNRESOLVED U66, with U28): {G4_MISSES[(n, g)]:+.2f} dex against Andrews' network rate"))]
                              if (n, g) in G4_MISSES else []))
             for n in G4_PARENTS for g in (1e2, 1e3, 1e4)]
 

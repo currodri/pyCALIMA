@@ -17,7 +17,7 @@ name = "Demyk2026"
 bib_key = "Demyk2026"
 citation = "Demyk, K., Joblin, C., de Bentzmann, L., Toublanc, D. & Mulas, G. 2026, A&A 715, A412 (doi:10.1051/0004-6361/202662036; arXiv:2607.16018)"
 read_from = "arXiv v2 HTML (Sect. 2.4, Table 4, Table 5, Appendices A, B, F, G); CosmicPAH-IRDB datasets 4, 9, 12, 17, 22 (2026-10-20); title, authors, temperature range and rotation checked against the A&A proof (arXiv v3) at clean-up topic 10"
-status = "reproduced (3 um profiles, photon temperatures); 6.9/3.3 um within 20 %, 15-20 % low (UNRESOLVED U62)"
+status = "reproduced (3 um profiles, photon temperatures); 6.9/3.3 um within 20 %, 15-20 % low (UNRESOLVED U63)"
 
 [species]
 molecules = { value = "pyrene, 2H- (4,5-dihydro-), 4H- (4,5,9,10-tetrahydro-), 6H- (1,2,3,6,7,8-hexahydro-) and 1-methylpyrene; emission modelled for 6H- and Me-pyrene", source = "Sects. 2, 4.3", confidence = "A" }
