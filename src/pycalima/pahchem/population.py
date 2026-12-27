@@ -2604,7 +2604,7 @@ def field_shape(env):
         if env.g0 == 0.0:
             # a dark cell (cosmic rays only, ``_interp_g0``): rates are G0 x the basis, so the old-star light of a
             # G0 = 0 cell cannot be represented and is dropped (clean-up topic 2, decision D5; an old-star-only field
-            # is topic 9's)
+            # stays open: deferred by the user in clean-up topic 9, F3, UNRESOLVED C2)
             _warn_dark_old_stars()
             return ("draine",)
         r = optical / env.g0

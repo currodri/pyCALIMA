@@ -245,7 +245,9 @@ class Params:
     # (impact.passage_spectrum of impact.maxwellian_flux, focused by Draine & Sutin 1987's image potential,
     # impact.ds87_cross_section, clean-up topic 7 I1), as cosmic rays do: charge steps, heat, the passages beyond; with
     # Environment.ions, the thermal ions too. Opt-in (hot, shocked gas; 2026-11-04): every charge is live in the cells
-    # with T > 0 and particles (clean-up topic 7, F-2; before, in every cell)
+    # with T > 0 and particles (clean-up topic 7, F-2; before, in every cell). Kept opt-in by the user (clean-up topic 9,
+    # D10, 2026-12-27): in 100-3000 K gas it moves C24 loss events by <= 1.3 % and <Z> by <= 3e-6 at x3.6-10 the cost,
+    # and where it matters (3e4-1e5 K) see UNRESOLVED U52
     hot_gas: bool = False
     # population with hot_gas: the energy an elastic collision of a thermal ion must give a C or H atom to knock it out
     # (impact.thermal_ion_passages' t0_ev): "stockett15" (the default, impact.KNOCKOUT_T0_EV: C 23.3 eV, Stockett+15's
