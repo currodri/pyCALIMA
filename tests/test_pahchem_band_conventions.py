@@ -182,9 +182,9 @@ def test_legacy_bracket_is_the_lorentzian_of_the_members():
 
 
 def test_tdep_window_memo_is_bitwise_the_unmemoised_path(monkeypatch):
-    """Clean-up topic 8, G2: ``Population._window_matrix`` memoises the "tdep" matrices (one shape at a time); the band
+    """Clean-up topic 8, G2: ``Population._window_matrix`` memoises the "tdep" matrices (per shape, the last TDEP_WINDOW_SHAPES); the band
     fluxes of two cells of a shape and of a cell of another shape are bitwise those built with the memo bypassed, the
-    matrices are built once per state and mode set, and a new shape replaces the memo."""
+    matrices are built once per state and mode set, and a new shape joins the memo (clean-up topic 9, A6)."""
     mol = _molecule()
     cells = [Environment("a", 1e4, 5e4, 10.0, 500.0, 40000), Environment("b", 3e3, 1e4, 3.0, 300.0, 40000),
              Environment("c", 1e4, 5e4, 10.0, 500.0, 25000)]
@@ -192,9 +192,10 @@ def test_tdep_window_memo_is_bitwise_the_unmemoised_path(monkeypatch):
     calls = []
     build = bc.tdep_window_matrix
     monkeypatch.setattr(bc, "tdep_window_matrix",
-                        lambda *a: calls.append((memo._tdep_windows["shape"], a[3], a[1].tobytes())) or build(*a))
+                        lambda *a: calls.append((next(reversed(memo._tdep_windows)), a[3], a[1].tobytes())) or build(*a))
     got = [memo.band_fluxes(e)[0] for e in cells]
-    assert len(calls) == len(set(calls)) and memo._tdep_windows["shape"] == population.field_shape(cells[2])
+    assert len(calls) == len(set(calls)) and next(reversed(memo._tdep_windows)) == population.field_shape(cells[2])
+    assert len(memo._tdep_windows) == 2                    # topic 9, A6: the earlier shape is kept too
 
     plain = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
 

@@ -863,9 +863,11 @@ class _ByteLRU(OrderedDict):
 
 
 #: ``escape_table`` and ``deposit_response`` results of this process, keyed by what they depend on, so that every
-#: Population shares them (populations differing only in other parameters, the tests, the checks' on/off pairs)
-_ESCAPE_TABLES, _RESPONSE_MEMO = {}, {}
-_RESPONSE_SEQ_MEMO = {}                 # ``_response_seq_key`` -> ``deposit_response_seq``
+#: Population shares them (populations differing only in other parameters, the tests, the checks' on/off pairs);
+#: each bounded to MEMO_BYTES, least recently used out (clean-up topic 9, A6)
+MEMO_BYTES = 256 * 2**20
+_ESCAPE_TABLES, _RESPONSE_MEMO = _ByteLRU(MEMO_BYTES), _ByteLRU(MEMO_BYTES)
+_RESPONSE_SEQ_MEMO = _ByteLRU(MEMO_BYTES)  # ``_response_seq_key`` -> ``deposit_response_seq``
 
 
 def _collision_constants():
@@ -1769,7 +1771,7 @@ def hot_ion_passages(mol, z, temperature_k, ion, params=Params()):
 #: smoothed multifragmentation switch; 13, U51: the charge-separation barrier takes Holm+11's barrier law as a floor)
 HOT_VERSION = 13
 #: the hot passages of this process by ``_hot_key`` (populations differing in parameters they do not read share them)
-_HOT_MEMO = {}
+_HOT_MEMO = _ByteLRU(MEMO_BYTES)
 
 
 def _hot_key(mol, z, params, temperature_k, ion):
@@ -4188,7 +4190,7 @@ def deposit_response(ladder, de_cm, h_even, h_odd, h2, extras, energies_ev, weig
 #: ``_single_event_yields`` of this process, keyed by its inputs: they depend on the ladder member alone, not on the field,
 #: so every state sharing its modes (stand-ins) and every response set and field shape reuse them (0.2-0.4 MB each,
 #: pahchem audit m1)
-_YIELD_MEMO = {}
+_YIELD_MEMO = _ByteLRU(MEMO_BYTES)
 
 
 def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(), parent_odd=False, rf_levels=()):
@@ -4214,7 +4216,7 @@ def _single_event_yields(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(
 
 
 #: the channel rates behind ``_single_event_yields``, by the same keys (clean-up topic 8: the emission cascades' sinks)
-_RATE_MEMO = {}
+_RATE_MEMO = _ByteLRU(MEMO_BYTES)
 
 
 def _single_event_rates(f_, a_, n_, h2_ok, h_even, h_odd, h2, e_max_ev, extra=(), parent_odd=False, rf_levels=()):
@@ -4773,6 +4775,10 @@ def _warn_no_rf():
         _NO_RF_WARNED.append(True)
 
 
+#: field shapes whose "tdep" window matrices ``Population._window_matrix`` keeps (clean-up topic 9, A6)
+TDEP_WINDOW_SHAPES = 3
+
+
 class Population:
     """Band fluxes, charge and intact fractions of a library at an environment (module docstring).
 
@@ -4843,7 +4849,7 @@ class Population:
         # Opt-in: the bare C24 skeleton that then dominates coronene in diffuse gas gives 6.2/11.2 of 9-32 (A3(ii))
         self.deep_emission = bool(deep_emission)
         self.local = tuple(local)
-        self._tdep_windows = {}                     # _window_matrix's memo of the "tdep" matrices (one shape)
+        self._tdep_windows = OrderedDict()          # _window_matrix's memo of the "tdep" matrices, per shape
         self.bands = tuple(self.windows)
         self.de_cm, self.e_max_cm = float(de_cm), e_max_ev * dos.CM_PER_EV
         self.cache_dir = None if cache_dir is None else Path(cache_dir)
@@ -5311,12 +5317,13 @@ class Population:
         """M[i, band] of the population's band convention for modes ``freqs`` of ``mol`` at charge z (a "tdep" one with
         the temperature shares at threshold ``shift``: the joint chain's shifted members, M2).
 
-        The "tdep" matrices are memoised for the latest field shape (clean-up topic 8, G2): every deposit's members and
+        The "tdep" matrices are memoised for the TDEP_WINDOW_SHAPES latest field shapes (clean-up topic 8, G2; one
+        shape until topic 9, A6, so that alternating shapes rebuilt everything): every deposit's members and
         every environment of a shape ask for the same few mode sets, and each matrix is a sum of window matrices over the
         temperature bins. The key holds all the matrix depends on: the molecule, the state's basis key (``_ckey``: shape,
         z, the parameters, the thresholds), which sets its ``temperature_shares``, the modes' bytes, the convention, the
-        windows and ``local``. One shape at a time bounds the memory (v400 at the fits' 10 bands: ~0.4 GiB if every state
-        is live); the arrays are read-only (callers only contract them)."""
+        windows and ``local``. A few shapes at a time bound the memory (v400 at the fits' 10 bands: ~0.4 GiB per shape
+        if every state is live); the arrays are read-only (callers only contract them)."""
         from pycalima.pahchem import band_conventions as bc
 
         conv = self.band_convention
@@ -5327,10 +5334,14 @@ class Population:
             return bc.window_matrix(freqs, self.windows, self.local, sh, fw, et)
         mol = self._own(mol)
         f = np.ascontiguousarray(freqs, dtype=float)
-        memo = self._tdep_windows
-        if memo.get("shape") != tuple(shape):
-            memo.clear()
-            memo["shape"] = tuple(shape)
+        sk = tuple(shape)
+        if sk in self._tdep_windows:
+            self._tdep_windows.move_to_end(sk)
+        else:
+            self._tdep_windows[sk] = {}
+            while len(self._tdep_windows) > TDEP_WINDOW_SHAPES:
+                self._tdep_windows.popitem(last=False)
+        memo = self._tdep_windows[sk]
         ck = (mol.name, mol.nc, mol.nh) + self._ckey(shape, z, mol) + (
             f.size, hashlib.sha1(f.tobytes()).hexdigest(), conv, tuple(self.windows.items()), tuple(self.local),
             float(shift))
