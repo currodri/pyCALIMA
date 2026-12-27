@@ -336,6 +336,30 @@ def test_dehydrogenated_charge_fractions_balance_with_associative_detachment(cel
 
 
 @pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse"])
+def test_per_k_dehydrogenated_thresholds(cell):
+    """``Params.fdeh_thresholds = "per_k"`` (clean-up topic 9, H1, U33): with no threshold shifts its three solves are
+    the intact one and the chain is "intact"'s to 1e-14; with the ladder's shifts f_1 ... f_3 are normalised charge
+    fractions, f_1 is ``_charge_deh``'s, and f_2, f_3 differ from it (the chain's N_H0-2 and N_H0-3 take them)."""
+    env = CELLS[cell]
+    flat, flat_k = _pop(Params(threshold_shifts="none")), _pop(Params(threshold_shifts="none", fdeh_thresholds="per_k"))
+    assert flat._charge_deh_k(env) is None
+    fk = flat_k._charge_deh_k(env)
+    for a in fk:
+        np.testing.assert_allclose(a, flat._charge_deh(env), rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(flat_k.charge_matrix(env), flat.charge_matrix(env), rtol=1e-14, atol=1e-14)
+    for a, b in zip(flat_k._chain_distributions(env), flat._chain_distributions(env)):
+        np.testing.assert_allclose(a, b, rtol=1e-14, atol=1e-14)
+    pk = _pop(Params(fdeh_thresholds="per_k"))
+    fk = pk._charge_deh_k(env)
+    assert fk[0] is pk._charge_deh(env)
+    for a in fk:
+        assert np.allclose(a.sum(axis=1), 1.0, atol=1e-12) and np.all(a >= 0.0)
+    assert not np.allclose(fk[1], fk[0], rtol=1e-6, atol=0.0)
+    with pytest.raises(ValueError, match="fdeh_thresholds"):
+        P.Population(_raw(), WINDOWS, params=Params(fdeh_thresholds="pk"), cache_dir=_cache_dir()).charge_matrix(env)
+
+
+@pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse"])
 def test_chain_addition_of_anions_is_associative_detachment(chains, cell):
     """The chain's H addition below N_H0 is the dehydrogenated charge fractions' average of the cations' and neutrals'
     rates and, for the anion, ASSOCIATIVE_DETACHMENT n(H) alone (the "as_neutral" addition does not reach it); the

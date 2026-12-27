@@ -418,6 +418,13 @@ class Params:
     # thresholds at every N_H, its dehydrogenated charge solve included: at superh_levels 0 the joint chain differs from
     # it by this threshold effect alone (up to 0.16 in f(N_H0); clean-up topic 5b, D-1, the user's D5; U33)
     threshold_shifts: str = "dft_ladder"
+    # population only, the charge-averaged chain: the thresholds of its dehydrogenated charge solve (U33; clean-up topic 9,
+    # H1, the user's D6). "intact" (the default): the intact thresholds at every N_H < N_H0, one solve. "per_k" (opt-in):
+    # the ladder's own thresholds (threshold_shifts' valence IPs, EA and the neutral's attachment) for N_H0-1 ... N_H0-3
+    # in the chain, one solve each; every other dehydrogenated consumer (addition, the bare skeleton, past-top and
+    # protons, deep and fold destruction, the deposit flows, f_mix, emission_weights) at N_H0-1. The C 1s and multiple
+    # electron jumps keep the intact thresholds. An opt-in approximation of the joint chain, which treats it exactly
+    fdeh_thresholds: str = "intact"
     # the rise of a threshold per missing H [eV], 0.1 after Andrews+16 eq. 1, from Malloci+08 (B3LYP Delta-SCF IP1 of
     # coronene's even states, 0.103 eV per H), with threshold_shifts "andrews16"
     ip_shift_per_h: float = 0.1
