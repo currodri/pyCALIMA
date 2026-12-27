@@ -26,7 +26,12 @@ MODULES = {
     "maragkoudakis2020": ["maragkoudakis2020"],
     "maragkoudakis2026": ["maragkoudakis2026"],
     "demyk2026": ["demyk2026"],
+    "borja2026": ["borja2026"],
 }
+#: cards not in MODULES, and why: montillaud13, micelotta2011 and allain96 load their cards in the module (the card is the
+#: code's input). lepage01 is out: its module does not read the card, and the card also transcribes the papers' context
+#: and targets (LP03 Table 1, Fig. 4, LP09 Table 2, the O/N abundances, the C+ insertion and O addition rates) that no
+#: code reads, 39 values at topic 10 (review R8); each needs ``used = false`` or a gate first, a card pass of its own.
 
 #: entries not written out as literals, checked by name in test_derived_inputs_match_their_card
 BY_NAME = {
