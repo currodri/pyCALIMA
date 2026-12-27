@@ -1451,7 +1451,8 @@ def test_export_header_records_the_pahdb_bare_uids(pah_states, tmp_path):
     from pycalima.pahchem import export_pah_tables as X
 
     axes = {"log_g0": np.array([3.0]), "log_nh": np.array([2.0]), "log_t": np.array([2.0]), "log_xe": np.array([-3.0])}
-    out = X.main(output_dir=tmp_path, axes=axes, states_dir=pah_states, workers=1, records=v400_records.records())
+    with pytest.warns(UserWarning, match="stale"):          # v1 is stale until the v2 re-export (topic 9, G1)
+        out = X.main(output_dir=tmp_path, axes=axes, states_dir=pah_states, workers=1, records=v400_records.records())
     files = sorted(tmp_path.glob("pahchem_dissociation_*.dat"))
     assert out["file_count"] == len(files) > 0
     for f in files:
@@ -1535,6 +1536,55 @@ def test_table_stamps_follow_the_physics_and_the_params(tmp_path, monkeypatch):
     with pytest.warns(UserWarning, match="physics salt"):
         table_io.read_pah_nd_table(tmp_path / "t.dat")
     assert len(group_tables.stale_stamps(f"x=1 {s0}", replace(p, **{f.name: 0.0}))) == 2
+
+
+@pytest.mark.slow
+def test_v2_export_round_trips_and_is_the_population_at_its_nodes(tmp_path):
+    """Clean-up topic 9, G1 (the user's D1): ``export_v2``'s two-bin test export (C24H12 and C54H18 bins, 2 x 1 x 1 x 1 x 2
+    nodes, zeta 0 and 1e-16): ``read_pah_nd_table_v2`` gives back the axes and every column exactly (%.17g) without a
+    stale-stamp warning; a cell is ``v2_cell`` of a fresh Population at that node to 1e-12, its carbon column
+    ``destruction_rates``' "carbon" / 2; the shares lie in [0, 1], cation + anion <= 1, the fold rate >= 0;
+    ``read_pah_nd_table`` refuses a v2 file."""
+    import warnings
+
+    import v400_records
+
+    from pycalima.pahchem import export_pah_tables as X
+    from pycalima.pahchem import population as P
+    from pycalima.solvers import table_io
+
+    lib = [m for m in P.library_v400(v400_records.records(), min_nc=24, max_nc=54)   # one molecule per bin: a test
+           if m.name in ("C24H12 (18)", "C54H18 (37)")]
+    axes = {"log_g0": np.array([0.0, 3.0]), "log_nh": np.array([2.0]), "log_t": np.array([2.0]),
+            "log_xe": np.array([-3.0]), "log_zeta": np.array([X.ZETA_OFF, -16.0])}
+    paths = X.export_v2([("b24", 24, 25), ("b54", 54, 55)], tmp_path, axes=axes, library=lib,
+                        cache_dir=v400_records.cache_dir(), progress=lambda m: None)
+    assert len(paths) == 2
+    for path in paths:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            got_axes, cols = table_io.read_pah_nd_table_v2(path)
+        assert [a.tolist() for a in got_axes] == [axes[k].tolist() for k in X.V2_AXES]
+        assert tuple(cols) == X.V2_COLUMNS
+        for c in ("f_cation", "f_anion", "f_dehydrogenated", "f_bare"):
+            assert np.all((cols[c] >= 0.0) & (cols[c] <= 1.0)), c
+        assert np.all(cols["f_cation"] + cols["f_anion"] <= 1.0 + 1e-12)
+        assert np.all(cols["log_k_fold"] >= X.FLOOR) and np.all(cols["h2_per_pah_per_s"] >= 0.0)
+        with pytest.raises(ValueError, match="v2"):
+            table_io.read_pah_nd_table(path)
+    from pycalima.pahchem.group_tables import nc_range_weights
+
+    mols = [m for m, x in zip(lib, nc_range_weights(lib, 54, 55)) if x > 0.0]
+    pop = P.Population(mols, {"all": (1.0, 1e4)}, cache_dir=v400_records.cache_dir())
+    cols = table_io.read_pah_nd_table_v2(paths[1])[1]
+    node = (1, 0, 0, 0, 1)
+    env = X.v2_environment(*(axes[k][i] for k, i in zip(X.V2_AXES, node)))
+    want = X.v2_cell(pop, np.ones(len(mols)), env)
+    for c in X.V2_COLUMNS:
+        assert cols[c][node] == pytest.approx(want[c], rel=1e-12, abs=0.0), c
+    assert 10.0 ** cols["log_k_carbon"][node] == pytest.approx(0.5 * np.mean(pop.destruction_rates(env)["carbon"]),
+                                                               rel=1e-12)
+    assert env.zeta_cr == 1e-16 and X.v2_environment(0.0, 2.0, 2.0, -3.0, X.ZETA_OFF).zeta_cr == 0.0
 
 
 def test_conditions_card_has_sources_and_brackets():

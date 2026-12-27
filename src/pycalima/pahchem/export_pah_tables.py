@@ -45,6 +45,24 @@ File format (``read_pah_nd_table`` in ``solvers.table_io``):
     table values              prod(n_i) lines, C order (x_e fastest)
 
 Bins without a parent (N_C outside 16-150, e.g. cluster bins) are skipped.
+
+**This v1 export is stale** (clean-up topic 9, G1, the user's D1): BaselineModel's physics (no cosmic rays, no
+sequential products, Draine 5-13.6 eV), kept with a warning until the full re-export at the RAMSES milestone. Its
+successor is ``export_v2`` (format "pahchem-nd v2", on ``population.Population``):
+
+- **Bins.** A set of PAHdb v4.00 molecules with weights (``group_tables.nc_range_weights``: equal weights for the
+  complete molecules with nc_min <= N_C < nc_max), the population's charge-averaged chain (its defaults).
+- **Field.** One shape per table: Draine 1978 scaled by G0, no old-star light (``optical_isrf = 0``), to 13.6 eV.
+- **Axes** (``V2_AXES``): log10 G0 [Habing], log10 n_H [cm^-3], log10 T [K], log10 x_e = n_e / n_H, log10 zeta_cr
+  [s^-1 per H]; the zeta node ``ZETA_OFF`` (-99) is zeta_cr = 0 (a reader takes it below the lowest finite node).
+  n(H) = n_H, no ions.
+- **Columns** (``V2_COLUMNS``), each the bin's weighted mean per molecule: log10 of the carbon atoms lost per second / 2
+  (v1's unit; ``destruction_rates`` "carbon"), log10 of the fold (cage-forming, no carbon lost; U45) events per second
+  (floor ``FLOOR``; no fold channel below ``population.BARE_FOLD_MIN_NC``), the cation, anion, dehydrogenated (N_H < N_H0) and bare (N_H = 0) shares, every hydrogenation
+  state's charge included (``_charge_occupancy``, ``hydrogenation_summary``), and the H2 released per PAH per second.
+- **File.** As v1, with a "# Columns:" line, the values one cell per line (its columns space-separated, %.17g: the
+  doubles round-trip) and B2's "# Stamp:" line; written atomically (``atomic_write``); read by
+  ``solvers.table_io.read_pah_nd_table_v2``.
 """
 
 from __future__ import annotations
@@ -208,8 +226,120 @@ def _bin_table(task):
     return compute_bin_table(model, bare, axes, progress=lambda message: None)
 
 
+#: pahchem-nd v2 (``export_v2``): the axes, their default nodes and the columns
+V2_AXES = ("log_g0", "log_nh", "log_t", "log_xe", "log_zeta")
+ZETA_OFF = -99.0
+DEFAULT_AXES_V2 = {**{k: np.round(np.arange(lo, hi + 0.5 * st, st), 10) for k, (lo, hi, st) in DEFAULT_AXES.items()},
+                   "log_zeta": np.concatenate([[ZETA_OFF], np.round(np.arange(-18.0, -15.0 + 0.25, 0.5), 10)])}
+V2_COLUMNS = ("log_k_carbon", "log_k_fold", "f_cation", "f_anion", "f_dehydrogenated", "f_bare", "h2_per_pah_per_s")
+
+
+def v2_environment(log_g0, log_nh, log_t, log_xe, log_zeta):
+    """The population Environment of one v2 node (``export_v2``)."""
+    from pycalima.pahchem.baseline import Environment
+
+    n_h = 10.0 ** log_nh
+    return Environment("table", 10.0 ** log_g0, n_h, n_h * 10.0 ** log_xe, 10.0 ** log_t, None, optical_isrf=0.0,
+                       zeta_cr=0.0 if log_zeta <= ZETA_OFF else 10.0 ** log_zeta)
+
+
+def v2_cell(pop, weights, env):
+    """{column: value} of ``V2_COLUMNS`` for the bin (``pop``'s library, ``weights``) at ``env``."""
+    w = np.asarray(weights, float) / float(np.sum(weights))
+    d = pop.destruction_rates(env)
+    O = pop._charge_occupancy(env)
+    zs = np.array(pop.zs)
+    h = pop.hydrogenation_summary(env)
+
+    def lg(x):
+        return float(np.log10(x)) if x > 10.0 ** FLOOR else FLOOR
+    return {"log_k_carbon": lg(0.5 * float(w @ d["carbon"])), "log_k_fold": lg(float(w @ d.get("fold", np.zeros(len(w))))),
+            "f_cation": float(w @ O[:, zs > 0].sum(axis=1)), "f_anion": float(w @ O[:, zs < 0].sum(axis=1)),
+            "f_dehydrogenated": float(w @ h["dehydrogenated"]), "f_bare": float(w @ h["bare"]),
+            "h2_per_pah_per_s": float(w @ h["h2"])}
+
+
+def compute_bin_table_v2(pop, weights, axes, progress=print):
+    """{column: array} on ``axes`` (``V2_AXES`` order) for one bin: ``v2_cell`` at every node."""
+    shape = tuple(len(axes[k]) for k in V2_AXES)
+    out = {c: np.zeros(shape) for c in V2_COLUMNS}
+    for i, lg in enumerate(axes["log_g0"]):
+        t0 = time.time()
+        for idx in np.ndindex(shape[1:]):
+            env = v2_environment(lg, *(axes[k][j] for k, j in zip(V2_AXES[1:], idx)))
+            for c, v in v2_cell(pop, weights, env).items():
+                out[c][(i, *idx)] = v
+        progress(f"  log G0 = {lg:+.2f}: {time.time() - t0:.0f} s")
+    return out
+
+
+def write_nd_table_v2(path, axes, columns, header_lines):
+    """A pahchem-nd v2 file (``export_v2``), atomically."""
+    names = [c for c in V2_COLUMNS if c in columns]
+
+    def write(tmp):
+        with open(tmp, "w", encoding="utf-8") as fh:
+            for line in header_lines:
+                fh.write(line + "\n")
+            fh.write("# Format: pahchem-nd v2; axes log10 G0 [Habing], log10 nH [cm^-3], log10 T [K], log10 x_e, "
+                     f"log10 zeta_cr [s^-1] ({ZETA_OFF:g}: zeta_cr = 0); values C order (last axis fastest), one cell per "
+                     "line\n")
+            fh.write("# Columns: " + " ".join(names) + "\n")
+            fh.write(f"{len(V2_AXES)}\n")
+            fh.write(" ".join(str(len(axes[n])) for n in V2_AXES) + "\n")
+            for n in V2_AXES:
+                for v in axes[n]:
+                    fh.write(f"{v:.17g}\n")
+            flat = np.stack([np.asarray(columns[c], float).ravel(order="C") for c in names], axis=1)
+            for row in flat:
+                fh.write(" ".join(f"{v:.17g}" for v in row) + "\n")
+    atomic_write(path, write)
+
+
+def export_v2(bins, output_dir, axes=None, params=None, library=None, cache_dir=None, progress=print):
+    """Write one pahchem-nd v2 table per bin (the module docstring): ``bins`` [(label, nc_min, nc_max)], N_C in
+    [nc_min, nc_max) (``group_tables.nc_range_weights``); ``library`` the population's raw library (``library_v400()``
+    by default); ``cache_dir`` the population's table cache. Returns the paths written."""
+    from pycalima.pahchem import population
+    from pycalima.pahchem._keys import table_stamp
+    from pycalima.pahchem.baseline import Params
+    from pycalima.pahchem.group_tables import nc_range_weights
+
+    params = params or Params()
+    axes = DEFAULT_AXES_V2 if axes is None else axes
+    lib = population.library_v400() if library is None else library
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for label, lo, hi in bins:
+        w = nc_range_weights(lib, lo, hi)
+        mols = [m for m, x in zip(lib, w) if x > 0.0]
+        if not mols:
+            progress(f"[{label}] no complete molecule with {lo} <= N_C < {hi}; skipped")
+            continue
+        pop = population.Population(mols, {"all": (1.0, 1e4)}, params=params, cache_dir=cache_dir)
+        progress(f"[{label}] {len(mols)} molecules, N_C {lo}-{hi}")
+        cols = compute_bin_table_v2(pop, np.ones(len(mols)), axes, progress=progress)
+        header = ["# pahchem PAH destruction, charge and hydrogenation per molecule (pahchem-nd v2)",
+                  "# Script: pahchem/export_pah_tables.py (export_v2)",
+                  f"# Bin: {label}; {len(mols)} PAHdb v4.00 molecules with {lo} <= N_C < {hi}, equal weights: "
+                  + ", ".join(m.name for m in mols),
+                  "# Physics: pahchem.population (charge-averaged chain, its defaults); Draine 1978 x G0, no old stars, "
+                  "to 13.6 eV; n(H) = nH; no ions",
+                  "# Units: log_k_carbon log10(C atoms lost s^-1 / 2), log_k_fold log10(fold events s^-1) (floor -100); "
+                  "f_* shares; h2_per_pah_per_s [s^-1]",
+                  f"# Stamp: {table_stamp(params)}"]
+        path = out_dir / f"pahchem_v2_{label}.dat"
+        write_nd_table_v2(path, axes, cols, header)
+        written.append(path)
+        progress(f"  wrote {path}")
+    return written
+
+
 def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=None, workers=None, records=None):
     """Write the tables of every free-PAH bin; bins run in parallel.
+
+    STALE (v1, BaselineModel): warns; ``export_v2`` is its successor (clean-up topic 9, G1).
 
     ``workers``: processes for the bins (default: one per bin, up to
     ``population.default_workers``: $CALIMA_WORKERS, else min(8, cores);
@@ -223,6 +353,10 @@ def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=N
     from pycalima.pahchem.molecule import PAHSpecies
     from pycalima.pahchem.population import default_workers
 
+    import warnings
+    warnings.warn("export_pah_tables (pahchem-nd v1) runs BaselineModel's physics (no cosmic rays, no sequential "
+                  "products, Draine 5-13.6 eV): stale until the full re-export on Population (export_v2, pahchem-nd v2) "
+                  "at the RAMSES milestone (clean-up topic 9, G1)", stacklevel=2)
     if config_path:
         set_config_path(config_path)
     axes = axes_from_config() if axes is None else axes
@@ -266,7 +400,9 @@ def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=N
             bin_info=f"PAH Bin: {b['id']} (N_C = {nc}; molecule {species.formula}; bare skeleton PAHdb v4.00 "
                      f"UIDs {', '.join(f'{z:+d}: {u}' for z, u in sorted(uids.items()))}, other charges the nearest)",
             val_desc="Values: log10(k [s^-1]), carbon atoms lost per second / 2; floor -100 = no carbon loss")
-        header += [f"# Physics: pahchem.baseline (method_cards/pahchem_baseline.toml), carbon loss "
+        header += ["# WARNING: stale physics (BaselineModel; clean-up topic 9, G1): the successor is export_v2, "
+                   "pahchem-nd v2 on Population",
+                   f"# Physics: pahchem.baseline (method_cards/pahchem_baseline.toml), carbon loss "
                    f"'{(params or Params()).carbon_loss}'; Draine 1978 field shape; n(H) = nH",
                    f"# Stamp: {table_stamp(params or Params())}"]
         path = out_dir / f"pahchem_dissociation_{b['id']}.dat"
