@@ -181,7 +181,7 @@ def test_population_honours_ir_scale_and_closes_the_energy():
     assert keys[1.0] != keys[2.0]
     b = pops[2.0].basis(mol, 1, shape)
     assert b.emitted.sum() == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
-    assert b.k_h[0] < pops[1.0].basis(mol, 1, shape).k_h[0]                       # faster IR cooling: less H loss
+    assert b.ladder_h[0][0] < pops[1.0].basis(mol, 1, shape).ladder_h[0][0]       # faster IR cooling: less H loss
 
 
 # -- A5: Population rejects the BaselineModel-only grid fields ----------------------------------------------------------
@@ -256,8 +256,9 @@ def _malloci_coronene_cation():
 
 def test_population_rf_closes_the_energy_and_lowers_h_loss():
     """Malloci's coronene+ levels injected into C24H12+'s basis: emitted IR + RF power = absorbed + recombination,
-    k_H(RF) <= k_H(no RF) at every G0 node (0.47 at G0 = 1, as the code review's c05 found: a check, not a pin), and the
-    ladder's states close too."""
+    the ladder's H loss with RF <= without at every G0 node and well below it at G0 = 1 (the retired StateBasis.k_h gave
+    0.47 there, as the code review's c05 found; ladder_h[0], which competes with H2/C2H2 loss, gives 0.57: a check, not a
+    pin), and the ladder's states close too."""
     levels = _malloci_coronene_cation()
     _, plain = _coronene_cation_inputs()
     _, with_rf = _coronene_cation_inputs(levels)
@@ -267,9 +268,9 @@ def test_population_rf_closes_the_energy_and_lowers_h_loss():
         assert b.emitted.sum() + b.rf_power == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
         for e, r in zip(b.ladder_emitted, b.ladder_rf_power):
             assert e.sum() + r == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
-    assert np.all(b1.k_h <= b0.k_h) and np.all(b1.ladder_h <= b0.ladder_h * (1 + 1e-12))
-    assert b1.k_h[list(population.K_H_G0_GRID).index(1.0)] / b0.k_h[list(population.K_H_G0_GRID).index(1.0)] == \
-        pytest.approx(0.47, abs=0.05)
+    assert np.all(b1.ladder_h <= b0.ladder_h * (1 + 1e-12))
+    i1 = list(population.K_H_G0_GRID).index(1.0)                 # the state's own H loss (StateBasis.k_h until topic 9 C1)
+    assert b1.ladder_h[0][i1] / b0.ladder_h[0][i1] < 0.8
     assert population._basis_key(with_rf) != population._basis_key(plain)
 
 
@@ -284,7 +285,7 @@ def test_states_without_levels_are_unchanged_by_the_rf_flag():
     assert population._basis_key(on) == population._basis_key(off)
     a, b = population.build_state_basis(**on), population.build_state_basis(**off)
     np.testing.assert_array_equal(a.emitted, b.emitted)
-    np.testing.assert_array_equal(a.k_h, b.k_h)
+    np.testing.assert_array_equal(a.ladder_h, b.ladder_h)
     population._NO_RF_WARNED.clear()
     import warnings
 

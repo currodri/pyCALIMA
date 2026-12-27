@@ -2615,7 +2615,7 @@ def field_shape(env):
     return ("kurucz", int(env.teff_k)) if e_max == fields.LYMAN_EV else ("kurucz", int(env.teff_k), e_max)
 
 
-#: G0 at which ``StateBasis.k_h`` is tabulated (the multiphoton steady state at each); a Draine shape with old-star
+#: G0 at which the bases' loss tables (``StateBasis.ladder_h`` ...) are tabulated (the multiphoton steady state at each); a Draine shape with old-star
 #: light has its own nodes (``g0_nodes``)
 K_H_G0_GRID = np.geomspace(1.0, 1e6, 13)
 #: the old-star light (``Environment.optical_isrf``, solar-circle units) at the top node of a Draine shape's tables: the
@@ -2701,12 +2701,13 @@ def g0_nodes(shape):
 
 @dataclass(frozen=True)
 class StateBasis:
-    """One charge state under one field shape; rates at G0 = 1, except k_h on ``K_H_G0_GRID``."""
+    """One charge state under one field shape; rates at G0 = 1, except the ladder's loss tables on ``g0_nodes``. The
+    first-H-loss table k_h (and ``k_h_at``) is gone since clean-up topic 9 (C1, BASIS_VERSION 18): nothing read it after
+    topic 5a G1; ladder_h[0] is the state's own H loss."""
 
     freqs_cm: np.ndarray
     emitted: np.ndarray          # IR power per mode at G0 = 1 [cm^-1 s^-1]
     k_up: float                  # photo-ionisation or detachment rate at G0 = 1 [s^-1]
-    k_h: np.ndarray              # first-H-loss photo-rate at each K_H_G0_GRID [s^-1]
     absorbed: float              # photon heating power at G0 = 1 [cm^-1 s^-1]
     recombination: float = 0.0   # recombination heating power at G0 = 1 [cm^-1 s^-1] (included in emitted)
     ladder_h: np.ndarray | None = None    # (4, K_H_G0_GRID): H-loss rates of N_H0 ... N_H0-3 [s^-1]
@@ -2736,15 +2737,6 @@ class StateBasis:
     # shifted (``_threshold_shift``); None elsewhere (every member takes ``absorbed`` and ``recombination``)
     member_absorbed: tuple | None = None
     member_recombination: tuple | None = None
-
-    def k_h_at(self, g0, nodes=K_H_G0_GRID):
-        """k_H [s^-1] at ``g0`` (array), log-log interpolated on ``nodes`` (``g0_nodes`` of the basis's shape); rates below
-        1e-300 s^-1 count as zero."""
-        g = np.asarray(g0, dtype=float)
-        if (g < nodes[0]).any() or (g > nodes[-1]).any():
-            raise ValueError(f"G0 outside the k_H table {nodes[0]:g}-{nodes[-1]:g}")
-        lk = np.log(np.maximum(self.k_h, 1e-300))
-        return np.exp(np.interp(np.log(g), np.log(nodes), lk))
 
 
 #: the CH-stretch scale, its window and ``ir_scale`` live in ``baseline.scaled_einstein_a`` (every cascade applies them)
@@ -3764,7 +3756,7 @@ def _basis_input_power(freqs, einstein_a, nc, z, yield_, shape, de_cm, e_max_cm,
 def _composite_basis(b, shifted):
     """The joint chain's composite of the intact basis ``b`` and ``shifted`` [StateBasis or None per member k] (clean-up
     topic 8, M2): member k >= 1's IR, RF, loss tables, sinks and products, photon heating and recombination power from
-    shifted[k] (the basis at member k's own threshold, full ladder), the rest (k_up, k_h, member 0) from ``b``. Each
+    shifted[k] (the basis at member k's own threshold, full ladder), the rest (k_up, member 0) from ``b``. Each
     shifted basis has the same members, so member k of it is member k here."""
     from dataclasses import replace as _replace
 
@@ -3843,8 +3835,7 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
                                                              sigma_scale, recomb_ev, threshold_ev, ionising_heat,
                                                              electron_ev, uv_cross_section, detach_ea, rf_levels)
     if cm is None:                                     # every absorption ionises or detaches: nothing to emit
-        return StateBasis(np.asarray(freqs, dtype=float), np.zeros(len(freqs)), k_up,
-                          np.zeros(K_H_G0_GRID.size), 0.0)
+        return StateBasis(np.asarray(freqs, dtype=float), np.zeros(len(freqs)), k_up, 0.0)
     sink_book = None
     if sinks is None:
         emitted, rf_power = _ir_and_rf(cm, start)
@@ -3872,15 +3863,13 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
         l_emitted, l_rf = own[1:], rfs[1:]
         sink_book = dict(sink_bound=bound, sink_dropped=dropped, product_emitted=tuple(prods), sink_total=total)
     if not np.any(h > 0.0):           # no photon deposits (X-rays only: every absorption ionises): no photon-driven loss
-        return StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, np.zeros(K_H_G0_GRID.size), 0.0,
+        return StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, 0.0,
                           float(recomb_power), np.zeros((4, K_H_G0_GRID.size)), np.zeros((4, K_H_G0_GRID.size)),
                           tuple(l_freqs), tuple(l_emitted), rf_power=rf_power, ladder_rf_power=tuple(l_rf),
                           **(sink_book or {}))
-    # the state's loss grid serves its k_h and the first ladder step (the same modes); its ceiling rises until the
-    # multiphoton cascade converges (LOSS_OVERFLOW_TOL), and the ladder starts from it
-    cl, E, counts, beta, pick, k, states, e_loss = _basis_ceiling(freqs, einstein_a, nh, h_even, e_dep, h, shape,
-                                                                   rf_levels)
-    k_h = np.array([s.rates["H"] for s in states])
+    # the state's loss grid serves the first ladder step (the same modes); its ceiling rises until the multiphoton
+    # cascade converges (LOSS_OVERFLOW_TOL), and the ladder starts from it
+    cl, E, counts, beta, pick, k, e_loss = _basis_ceiling(freqs, einstein_a, nh, h_even, e_dep, h, shape, rf_levels)
     lh, lh2 = np.zeros((4, K_H_G0_GRID.size)), np.zeros((4, K_H_G0_GRID.size))
     lx = {"C2H2": np.zeros((4, K_H_G0_GRID.size)), "Hp": np.zeros((4, K_H_G0_GRID.size))}
     for i, (f_, a_, n_, ok_) in enumerate(ladder):
@@ -3891,10 +3880,9 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
                                          rf_levels=rf_levels)
         for c, v in kx.items():
             lx[c][i] = v
-    out = StateBasis(np.asarray(freqs, dtype=float), emitted, k_up, k_h,
+    out = StateBasis(np.asarray(freqs, dtype=float), emitted, k_up,
                      float(np.trapezoid(h * e_dep * dos.CM_PER_EV, e_dep)), float(recomb_power), lh, lh2,
                      tuple(l_freqs), tuple(l_emitted), lx["C2H2"], lx["Hp"], rf_power, tuple(l_rf), **(sink_book or {}))
-    # k_h is not checked: nothing reads it since clean-up topic 5a G1 (review R4; the field stays for the cache format)
     if not (np.isfinite(out.emitted).all()
             and all(np.isfinite(e).all() for e in out.ladder_emitted)
             and np.isfinite([out.k_up, out.absorbed]).all()):
@@ -3903,20 +3891,20 @@ def build_state_basis(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_
 
 
 def _basis_ceiling(freqs, einstein_a, nh, h_even, e_dep, h, shape, rf_levels=()):
-    """(CascadeModel, E, counts, beta, pick, k_H(E), [SteadyState per node], ceiling [eV]) of the state's own loss grid
-    in ``build_state_basis``: its ceiling rises until the multiphoton cascade converges (LOSS_OVERFLOW_TOL), and the
-    ladder's tables start from it."""
+    """(CascadeModel, E, counts, beta, pick, k_H(E), ceiling [eV]) of the state's own loss grid in ``build_state_basis``:
+    its ceiling rises until the multiphoton cascade at the top G0 node converges (LOSS_OVERFLOW_TOL), and the ladder's
+    tables start from it. Until clean-up topic 9 (C1) every node was solved, for the retired ``StateBasis.k_h``."""
     e_loss = _loss_ceiling(e_dep, h)
     while True:
         cl, E, counts, beta = _loss_grid(freqs, einstein_a, e_loss, rf_levels)
         pick = np.rint(cl.energy_cm / (E[1] - E[0])).astype(int)
-        # k_h (StateBasis.k_h; its one reader, the single first-step ratio, went in clean-up topic 5a G1) takes the even-H
-        # values with degeneracy N_H for any N_H; ladder[0] the odd-H ones for odd N_H, so it shares this rate only for even N_H
+        # the even-H values with degeneracy N_H for any N_H (ladder[0] takes the odd-H ones for odd N_H, so it shares
+        # this rate only for even N_H); the convergence test reads the top node alone
         k = rates.rrkm(E, counts, rates.transition_state_for_entropy(freqs, 3050.0, h_even[1], n_scaled=5),
                        h_even[0] * dos.CM_PER_EV, degeneracy=nh, beta=beta)[pick]
-        states = [cl.steady_state(e_dep, g * h, {"H": k}) for g in g0_nodes(shape)]
-        if _loss_converged(states[-1], e_loss):
-            return cl, E, counts, beta, pick, k, states, e_loss
+        top = cl.steady_state(e_dep, g0_nodes(shape)[-1] * h, {"H": k})
+        if _loss_converged(top, e_loss):
+            return cl, E, counts, beta, pick, k, e_loss
         e_loss = min(e_loss + LOSS_STEP_EV, LOSS_E_CAP_EV)
 
 
@@ -4453,7 +4441,7 @@ def build_seq_tables(freqs, einstein_a, nc, nh, z, yield_, shape, de_cm, e_max_c
     h = deposit_spectrum(field1, sigma, yield_, threshold_ev, ionising_heat, electron_ev, e_dep)
     if not np.any(h > 0.0):                  # no photon deposits: no photon-driven loss (as ``build_state_basis``)
         return out
-    cl, E, counts, beta, pick, k, _, e_loss = _basis_ceiling(freqs, einstein_a, nh, h_even, e_dep, h, shape, rf_levels)
+    cl, E, counts, beta, pick, k, e_loss = _basis_ceiling(freqs, einstein_a, nh, h_even, e_dep, h, shape, rf_levels)
     seqs = {}
     for i, (f_, a_, n_, ok_) in enumerate(ladder):
         grid = _ladder_grid(i, f_, a_, n_, freqs, einstein_a, nh, (cl, E, counts, beta), pick, k, h_even, h_odd,
@@ -4887,7 +4875,7 @@ class Population:
             return None
         d = np.load(f)
         n_l = sum(1 for k in range(1, 4) if f"ladder_freqs_{k}" in d)
-        return StateBasis(d["freqs_cm"], d["emitted"], float(d["k_up"]), d["k_h"], float(d["absorbed"]),
+        return StateBasis(d["freqs_cm"], d["emitted"], float(d["k_up"]), float(d["absorbed"]),
                           float(d["recombination"]) if "recombination" in d else 0.0,
                           d["ladder_h"] if "ladder_h" in d else None, d["ladder_h2"] if "ladder_h2" in d else None,
                           tuple(d[f"ladder_freqs_{k}"] for k in range(1, n_l + 1)),
@@ -4928,7 +4916,7 @@ class Population:
             # written under a temporary name and renamed, so a concurrent reader never sees half a file
             tmp = self.cache_dir / f"{key}.{os.getpid()}.tmp.npz"
             np.savez(tmp, freqs_cm=b.freqs_cm, emitted=b.emitted, k_up=b.k_up,
-                     k_h=b.k_h, absorbed=b.absorbed, recombination=b.recombination,
+                     absorbed=b.absorbed, recombination=b.recombination,
                      ladder_h=b.ladder_h if b.ladder_h is not None else np.zeros((4, K_H_G0_GRID.size)),
                      ladder_h2=b.ladder_h2 if b.ladder_h2 is not None else np.zeros((4, K_H_G0_GRID.size)),
                      ladder_c2h2=b.ladder_c2h2 if b.ladder_c2h2 is not None else np.zeros((4, K_H_G0_GRID.size)),
@@ -5269,7 +5257,8 @@ class Population:
                                 self.temperature_shares(mol, z, shape, threshold_shift))
 
     def _stack(self, shape):
-        """(k_up at G0 = 1, log k_H on K_H_G0_GRID); 0 where absent. The band power is ``_stack_bands``: split off in
+        """k_up[s, slot] at G0 = 1; 0 where absent (the log k_H table beside it went with ``StateBasis.k_h``, clean-up topic
+        9 C1). The band power is ``_stack_bands``: split off in
         clean-up topic 8, G2, so that the charge solves, which need k_up alone, do not build the "tdep" convention's
         temperature shares of every state."""
         key = ("stack", shape)
@@ -5277,14 +5266,10 @@ class Population:
             self.prepare(shape)
             n, m = len(self.library), len(self.zs)
             k_up = np.zeros((n, m))
-            lkh = np.full((n, m, K_H_G0_GRID.size), np.log(1e-300))
             for s, mol in enumerate(self.library):
                 for z in self._live_charges(mol, shape):
-                    b = self.basis(mol, z, shape)
-                    i = z - self.zmin
-                    k_up[s, i] = b.k_up
-                    lkh[s, i] = np.log(np.maximum(b.k_h, 1e-300))
-            self._arrays[key] = (k_up, lkh)
+                    k_up[s, z - self.zmin] = self.basis(mol, z, shape).k_up
+            self._arrays[key] = k_up
         return self._arrays[key]
 
     def _stack_bands(self, shape):
@@ -5761,7 +5746,7 @@ class Population:
         shape = self._shape(env)
         cap = self._capture_rates(env.temperature_k) * env.n_e
         ke = np.minimum(self._capture_energy(env.temperature_k), REC_KE_NODES_EV[-1])
-        k_up = self._stack(shape)[0]
+        k_up = self._stack(shape)
         ks = self._kshell_stack(shape)
         ion = self._ion_stack(shape)
         cr = self._passages(env)
@@ -6462,7 +6447,7 @@ class Population:
         out["heat_in"] = heat
         # the ionisation energy the photo-ups store less what the captures release in the molecule: 0 when they balance
         # state by state; the charge transfers and mutual neutralisations make up the difference in steady state
-        k_up = self._stack(shape)[0]
+        k_up = self._stack(shape)
         cap = (self._capture_rates(env.temperature_k) * env.n_e if self.p.recombination_heating
                else np.zeros((n, len(self.zs))))
         stored = np.zeros(n)
@@ -6545,7 +6530,7 @@ class Population:
         on the joint distribution F, times each N_H's threshold IP + d, which its captures release (their deposits at
         it, ``_rec_groups``; clean-up topic 8, M2: until then the intact IP, the shift x photo-up rate returned as the
         second array). The second array is zeros (kept for ``energy_budget``'s "joint_threshold_mismatch")."""
-        k_up = self._stack(shape)[0]
+        k_up = self._stack(shape)
         ks = self._kshell_stack(shape)
         vps = np.maximum(env.g0 * (self._k_up(shape) - (ks["over"] if ks is not None else 0.0) - self._double_stack(shape)),
                          0.0)
@@ -7484,7 +7469,7 @@ class Population:
             p = self.intact_fractions(env)[:, None]
             f = p * f_int + (1.0 - p) * f_deh
             ad_deh = (1.0 - p[:, 0]) * f_deh[:, 0] * ASSOCIATIVE_DETACHMENT * env.n_h
-        k_up = self._stack(self._shape(env))[0]
+        k_up = self._stack(self._shape(env))
         photo_up = env.g0 * k_up
         photo_up[:, -1] = 0.0
         tops = np.array([max(m.charges) - self.zmin for m in self.library])

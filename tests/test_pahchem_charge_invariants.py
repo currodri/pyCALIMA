@@ -177,7 +177,7 @@ def test_recombination_deposits_ip_plus_the_kinetic_energy_and_cools_by_the_kine
     f = pop.charge_matrix(env)
     cap = pop._capture_rates(env.temperature_k) * env.n_e
     ke = pop._capture_energy(env.temperature_k)
-    k_up = pop._stack(shape)[0]
+    k_up = pop._stack(shape)
     lam = pop.recombination_cooling(env)[1] / chemistry.EV_ERG
     flows = pop._deposit_flows(env, f)
     checked = set()

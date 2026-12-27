@@ -404,7 +404,7 @@ def test_ionisation_heating_closes_each_ionisation_in_its_product(double):
     pop = pops[True]
     own = pop.library[0]
     G, _ = pop._pe_stack(shape)
-    k_up, k2 = pop._stack(shape)[0], pop._double_stack(shape)
+    k_up, k2 = pop._stack(shape), pop._double_stack(shape)
     live = pop._live_charges(own, shape)
     for z in live[:-1]:                                              # the top state's ionisations leave the chain
         i = z - pop.zmin
@@ -550,7 +550,7 @@ def test_a_large_pah_in_shielded_gas_with_old_stars_gets_its_basis():
     shape = population.field_shape(Environment("dense", 1e-2, 1e5, 1e-1, 100.0, None))
     b = population.build_state_basis(**population._basis_inputs(mol, 0, shape, 100.0, 21.5 * population.dos.CM_PER_EV,
                                                                  Params()))
-    assert np.isfinite(b.k_h).all() and np.isfinite(b.ladder_h).all()
+    assert np.isfinite(b.ladder_h).all()
 
 
 def test_c2h2_loss_and_proton_emission_open_where_their_physics_allows():
@@ -990,7 +990,7 @@ def test_gas_rates_conserve_charge_in_steady_state():
     bare = Environment("cnm", 1.7, 30.0, 0.04, 100.0, None)
     x = np.array([3e-7])
     r0 = pop.gas_rates(bare, x)
-    made = float(x @ (r0["f"] * bare.g0 * pop._stack(population.field_shape(bare))[0]).sum(axis=1))
+    made = float(x @ (r0["f"] * bare.g0 * pop._stack(population.field_shape(bare))).sum(axis=1))
     assert abs(r0["electron_source"] - r0["proton_source"]) < 1e-9 * made and r0["alpha_mn"] == {}
     env = replace(bare, ions=(("C+", 0.04), ("H+", 1e-3)))
     r = pop.gas_rates(env, x)
@@ -1017,7 +1017,7 @@ def test_double_ionisation_raises_the_charge_and_conserves_electrons():
     r = two.gas_rates(euv, x)
     k2 = euv.g0 * two._double_stack(population.field_shape(euv))
     assert k2.max() > 0.0
-    made = float(x @ (r["f"] * (euv.g0 * two._stack(population.field_shape(euv))[0] + k2)).sum(axis=1))
+    made = float(x @ (r["f"] * (euv.g0 * two._stack(population.field_shape(euv)) + k2)).sum(axis=1))
     assert abs(r["electron_source"] - r["proton_source"]) < 1e-9 * made                 # protons carry charge off too
 
 
@@ -1041,7 +1041,7 @@ def test_kshell_auger_raises_the_charge_in_x_rays_and_conserves_electrons():
     assert auger.chain_overflow(hot)[0] > single.chain_overflow(hot)[0]
     x = np.array([3e-7])
     r = auger.gas_rates(xray, x)
-    k_up = xray.g0 * auger._stack(population.field_shape(xray))[0]
+    k_up = xray.g0 * auger._stack(population.field_shape(xray))
     assert abs(r["electron_source"]) < 1e-9 * float(x @ (r["f"] * k_up).sum(axis=1))
     assert r["gamma_pe"] > single.gas_rates(xray, x)["gamma_pe"]          # the ~250 eV Auger electrons heat
 
@@ -1379,17 +1379,21 @@ def test_vectorised_charges_equal_the_scalar_chain():
     assert not any(k[0] == "basis" for m in pop.library for k in m._cache if isinstance(k, tuple))
     one = population.Population(lib[:2], WINDOWS, params=pop.p)
     shape = population.field_shape(Environment("a", 2e4, 1e5, 100.0, 700.0, 40000))
-    assert np.array_equal(one._k_up(shape), one._stack(shape)[0])
+    assert np.array_equal(one._k_up(shape), one._stack(shape))
 
 
-def test_k_h_table_interpolates_the_multiphoton_steady_state():
+def test_h_loss_table_interpolates_the_multiphoton_steady_state():
+    """The state's own H-loss table (``StateBasis.ladder_h[0]``) per unit G0 does not fall with G0, and ``_interp_g0`` of
+    the H-only multiphoton steady state on the G0 nodes is the direct steady state at a midpoint within 5 % (until
+    clean-up topic 9, C1, this was the basis's own ``k_h`` table, now retired)."""
     from pycalima.pahchem import energy_me, photo, rates
 
     mol = next(m for m in _library() if m.nc <= 24)
     pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     shape = ("kurucz", 40000)
     b = pop.basis(mol, 1, shape)
-    assert np.all(np.diff(b.k_h / population.K_H_G0_GRID) >= -1e-12 * b.k_h[1:] / population.K_H_G0_GRID[1:])
+    kh = b.ladder_h[0]
+    assert np.all(np.diff(kh / population.K_H_G0_GRID) >= -1e-12 * kh[1:] / population.K_H_G0_GRID[1:])
     g0 = np.sqrt(population.K_H_G0_GRID[8] * population.K_H_G0_GRID[9])
     sp = mol.species[1]
     sigma = photo.sigma_uv(mol.nc, 1, population.E_PH)
@@ -1401,8 +1405,10 @@ def test_k_h_table_interpolates_the_multiphoton_steady_state():
     ts = rates.transition_state_for_entropy(sp.freqs_cm, 3050.0, pop.p.h_even[1], n_scaled=5)
     k = rates.rrkm(E, counts, ts, pop.p.h_even[0] * dos.CM_PER_EV, degeneracy=mol.nh)
     k = k[np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)]
+    table = np.array([cm.steady_state(population.E_DEP, g * h, {"H": k}).rates["H"]
+                      for g in population.g0_nodes(shape)])
     direct = cm.steady_state(population.E_DEP, g0 * h, {"H": k}).rates["H"]
-    assert b.k_h_at(g0) == pytest.approx(direct, rel=0.05)
+    assert float(pop._interp_g0(table, g0, shape)) == pytest.approx(direct, rel=0.05)
 
 
 def test_basis_disk_cache_round_trips(tmp_path):

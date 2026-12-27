@@ -55,8 +55,9 @@ HOT_VERSION = 13
 #: coronene- absorbed x0.60; fields from >= 1 eV unchanged); 16 (clean-up topic 8, E1) under loss_products "sequential" the
 #: bases book their single-event sinks (H, H2, C2H2, H+) and the products' re-emission (sink_bound, sink_dropped,
 #: product_emitted); "cold" bases are unchanged; 17 (topic 8 review M1) they also store each member's whole single-event
-#: sink (``StateBasis.sink_total``).
-BASIS_VERSION = 17
+#: sink (``StateBasis.sink_total``); 18 (clean-up topic 9, C1) ``StateBasis.k_h`` is no longer stored (nor its 13-node
+#: solve built: only the top node's, for the ceiling's convergence); every other field bitwise.
+BASIS_VERSION = 18
 
 #: bump when emission_temperature_shares changes, so stored shares are rebuilt (keyed with the basis key, the classes,
 #: the temperature edges and ``bin_temperatures``' defaults: ``Population._shares_file``). 2: clean-up topic 8 (B1, B6)
