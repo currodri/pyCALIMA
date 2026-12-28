@@ -33,13 +33,15 @@ re-implemented here.
   - "heating" [erg s^-1]: the photoelectric heating of the gas;
   - "pah_heating" [erg s^-1]: the PAH's own heating, the IR power it emits (``_pah_heating``):
 
-    - the bases' photon and recombination heating of each state (``Population.state_powers``), on the member
-      pahchem's emission takes for its N_H: N_H0 ... N_H0 - 3 their own, the super-hydrogenated states the parent's,
-      the deeper states none (``Population.emission_weights``);
+    - the bases' photon and recombination heating of each state (``Population.joint_state_powers``): the intact and
+      dehydrogenated ladder N_H0 ... N_H0 - 3, super-hydrogenated states at their shifted thresholds (``_superh_modes``,
+      UNRESOLVED C20), and deeply dehydrogenated/bare states N_H < N_H0 - 3 when ``deep_emission=True`` (``_deep_states``
+      IR column, UNRESOLVED U54; note that deep photon bases carry ``k_up * recomb_ev``, matching ``pahchem.energy_budget``);
     - the deposits' IR power (``Population.joint_deposit_powers``, PR #40): the product-state ionisation heat, the
       captures, the C 1s Auger excitation, less the captures the bases emit. pahchem puts each on the charge that emits
       it (PR #38); the weight sums them over the emitting charges, in the source state's share, so that sum W F is
-      the molecule's total. The split by emitting charge is not kept;
+      the molecule's total. The split by emitting charge is not kept; deep states have zero entries in
+      ``joint_deposit_powers``;
   - "cooling" [erg s^-1]: the recombination cooling;
   - "absorbed" [erg s^-1]: the absorbed power;
   - "carbon_erode" [C atoms s^-1]: the sequential losses: the bare skeleton's C, C2 and C3 channels, C2H2 (2 C each),
@@ -78,25 +80,34 @@ Everything else is pahchem's default: fission routing (R1), the C 1s live-state 
 cold limit, the super-H chain to N_H0 + 4. No ad hoc factor enters (R5). The kernels store their Params
 (``AnchorKernels.params``).
 
-**Groups not built** (``valid`` False, ``why``): those below the kernels' lowest photon energy
-(KERNEL_E_MIN_EV, 1 eV), the 0.1-1 eV group of the standard eight. The groups reaching the C K edge (from
-282 eV, ``population.K_GRID``) are built since PR #40 (2026-11-29): before it pahchem's joint chain raised in every
-such field, its deposit check a round-off false positive (found 2026-11-28, P2).
+**Groups not built** (``valid`` False, ``why``): those with upper edge at or below the kernels' lowest photon energy
+(``KERNEL_E_MIN_EV``, 0.5 eV). For any group straddling ``KERNEL_E_MIN_EV`` (such as the standard 0.1-1 eV group),
+``f_unit`` and ``e_mean`` are normalised to the full ``[L0, L1]`` power law while pahchem rates are integrated over
+``[KERNEL_E_MIN_EV, L1]``, so ``kappa * F_group`` never double-counts sub-0.5 eV photons. The groups reaching the C K
+edge (from 282 eV, ``population.K_GRID``) are built since PR #40 (2026-11-29).
 
 The builder caches pahchem's bases on disk (``Population``'s ``cache_dir``). ``prepare`` builds them per (molecule,
 shape) in parallel, and ``build_molecules`` then assembles and saves each molecule's kernels.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import warnings
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
-#: 2 (2026-11-29): "pah_heating"; 3 (2026-12-17): split multiphoton kappa_mp(G0) (P4) & exact 2-basis L/H cosmic rays (P6)
-FORMAT_VERSION = 3
+#: 2 (2026-11-29): "pah_heating"; 3 (2026-12-17): split multiphoton kappa_mp(G0) (P4) & exact 2-basis L/H cosmic rays (P6);
+#: 4 (2026-12-28): shifted super-H & deep-state pah_heating (C20/U54), 0.5 eV full-group normalisation (B1), physics_stamp (C14)
+FORMAT_VERSION = 4
+#: manual bump when kernel-side or unversioned joint-chain physics changes (part of ``physics_stamp``)
+KERNEL_PHYSICS_VERSION = 1
+#: default ``Population(..., deep_emission=...)`` for v4 GSD kernels (U54: photon-driven IR upper bound for deep/bare states)
+DEFAULT_DEEP_EMISSION = True
 #: default G0 nodes for multiphoton kappa_mp(G0) tables (matches pahchem's 13-point half-decade K_H_G0_GRID)
 G0_MP_NODES = np.geomspace(1.0, 1e6, 13)
 #: relative threshold above G0_LIN to classify a photon jump/observable column as multiphoton
@@ -138,20 +149,17 @@ def agn_groups():
     return np.asarray(AGN_GROUP_L0, float), np.asarray(AGN_GROUP_L1, float)
 
 
-#: the lowest photon energy the kernels are built from [eV]: pahchem's photon grid started here
-#: (``population.E_PH_MIN_EV``) until pahchem clean-up topic 2 (E2, 2026-12-13), which moved it to 0.5 eV. Held at
-#: 1 eV so that the kernels (GSD paused) are unchanged; lowering it to E_PH_MIN_EV would build the 0.1-1 eV group from
-#: there, a GSD decision
-KERNEL_E_MIN_EV = 1.0
+#: the lowest photon energy pahchem integrates over [eV] (literal matching ``population.E_PH_MIN_EV`` = 0.5 eV to keep
+#: the ``pahchem`` import lazy). Groups with L0 < KERNEL_E_MIN_EV < L1 normalise ``f_unit`` and ``e_mean`` to the full
+#: [L0, L1] power law so runtime ``F_g * kappa_g`` is exact per full-group photon (B1).
+KERNEL_E_MIN_EV = 0.5
 
 
 def group_validity(L0, L1):
     """(valid[g], why[g]): the groups the kernels are built for, and why the others are not (module docstring)."""
-    from pycalima.pahchem import population as P
-
     L0, L1 = np.asarray(L0, float), np.asarray(L1, float)
-    if L0.shape != L1.shape or np.any(L1 <= L0):
-        raise ValueError("each group needs L0 < L1")
+    if L0.shape != L1.shape or np.any(L0 <= 0.0) or np.any(L1 <= L0):
+        raise ValueError("each group needs 0 < L0 < L1")
     valid = L1 > KERNEL_E_MIN_EV
     why = tuple("" if v else f"below the kernels' lowest photon energy ({KERNEL_E_MIN_EV:g} eV)" for v in valid)
     return valid, why
@@ -190,14 +198,31 @@ def photon_environment(g0, alpha, lo, hi, n_e=N_REG, n_h=N_REG, T=T_PHOTON_K, io
                        optical_isrf=0.0, field_powerlaw=float(alpha), field_e_min_ev=float(lo), field_e_max_ev=float(hi))
 
 
-def band_photons(env):
-    """(photon flux [cm^-2 s^-1], mean photon energy [eV]) of ``env``'s field at G0 = 1 (pahchem's ``env_field``) on
-    its band."""
+def _powerlaw_integral(p, a, b):
+    """Exact integral of E^(p - 1) dE from a to b (a, b > 0)."""
+    if abs(p) < 1e-12:
+        return float(np.log(b / a))
+    return float((b**p - a**p) / p)
+
+
+def band_photons(env, full_lo=None):
+    """(photon flux [cm^-2 s^-1], mean photon energy [eV]) of ``env``'s field at G0 = 1 (pahchem's ``env_field``).
+    When ``full_lo`` < ``env.field_e_min_ev`` (a group straddling ``KERNEL_E_MIN_EV``), extends the same power-law
+    amplitude F_nu ~ nu^-alpha down to ``full_lo`` so ``f_unit`` and ``e_mean`` cover the full RT group [full_lo, hi]."""
     from pycalima.pahchem import population as P
 
     f = P.env_field(replace(env, g0=1.0))
     E, n = f.energy_ev, f.photon_flux
     flux = float(np.trapezoid(n, E))
+    lo = float(env.field_e_min_ev)
+    hi = float(env.field_e_max_ev)
+    if full_lo is not None and float(full_lo) < lo:
+        alpha = float(env.field_powerlaw)
+        fl = float(full_lo)
+        n_full = _powerlaw_integral(-alpha, fl, hi)
+        n_sub = _powerlaw_integral(-alpha, lo, hi)
+        u_full = _powerlaw_integral(1.0 - alpha, fl, hi)
+        return flux * (n_full / n_sub), u_full / n_full
     return flux, float(np.trapezoid(n * E, E)) / flux
 
 
@@ -212,43 +237,114 @@ def kernel_params(params_kw=None):
     return P.Params(**kw)
 
 
-def population(mol, params_kw=None, cache_dir=None):
+def population(mol, params_kw=None, cache_dir=None, deep_emission=DEFAULT_DEEP_EMISSION):
     """pahchem's ``Population`` of the molecule ``mol`` with ``kernel_params``; its bases are cached in ``cache_dir``
     (default model_data/pahchem_population_basis)."""
     from pycalima import _paths
     from pycalima.pahchem import population as P
 
     cache = _paths.get_model_data_dir() / "pahchem_population_basis" if cache_dir is None else Path(cache_dir)
-    return P.Population([mol], {"all": (1.0, 1e4)}, params=kernel_params(params_kw), cache_dir=cache)
+    return P.Population([mol], {"all": (1.0, 1e4)}, params=kernel_params(params_kw), cache_dir=cache,
+                        deep_emission=bool(deep_emission))
 
 
-def _emitting_members(pop, nn):
-    """k[N_H] (N_H = 0 ... nn - 1): the hydrogenation member N_H0 - k of pahchem's bases that the joint chain's state
-    N_H emits as, as ``Population.emission_weights`` and ``joint_deposit_powers`` take it: N_H0 ... N_H0 - 3 their own,
-    the super-hydrogenated states the parent's (k = 0), the deeper states none (-1); every N_H the parent's without
-    ``dehydrogenated_emission``."""
-    from pycalima.pahchem import population as P
+def _molecule_digest(mol):
+    """Compact SHA-1 digest of a molecule's structure, thresholds, and vibrational modes (for ``physics_stamp``)."""
+    from pycalima.pahchem import _keys
 
-    nh0 = pop.library[0].nh
-    k = np.zeros(nn, dtype=int)
-    if pop.dehydrogenated_emission:
-        kmax = min(P.N_EMITTING, nh0)
-        k[:nh0 + 1] = -1
-        k[nh0 - kmax + 1:nh0 + 1] = np.arange(kmax)[::-1]
-    return k
+    h = hashlib.sha1()
+    _keys._feed(h, (int(mol.nc), int(mol.nh), sorted((str(k), int(v)) for k, v in mol.edges.items()),
+                    sorted((int(z), float(e)) for z, e in getattr(mol, "ionisation_ev", {}).items())))
+    for z in sorted(mol.species):
+        sp = mol.species[z]
+        _keys._feed(h, (int(z), np.asarray(sp.freqs_cm, float), np.asarray(sp.einstein_a, float)))
+    return h.hexdigest()[:16]
+
+
+def current_physics_stamp(params=None, *, mol=None, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None,
+                          mp_g0=G0_MP_NODES, include_cr=None, deep_emission=DEFAULT_DEEP_EMISSION):
+    """Deterministic JSON-safe physics & build-input stamp for FORMAT_VERSION = 4 kernels (UNRESOLVED C14)."""
+    from pycalima.pahchem import _keys
+    from pycalima.pahchem import group_tables as GT
+
+    p = kernel_params() if params is None else params
+    if L0 is None or L1 is None:
+        L0, L1 = standard_groups()
+    ions_t = tuple(GT.ION_NAMES if ions is None else ions)
+    inc_cr = bool(p.cosmic_rays) if include_cr is None else bool(include_cr)
+    stamp = {
+        "kernel_physics_version": int(KERNEL_PHYSICS_VERSION),
+        "physics_salt": _keys.physics_salt(uv=p.uv_cross_section).decode(),
+        "params_hash": _keys.params_hash(p),
+        "cr_version": int(_keys.CR_VERSION),
+        "hot_version": int(_keys.HOT_VERSION),
+        "escape_version": int(_keys.ESCAPE_VERSION),
+        "bare_version": int(_keys.BARE_VERSION),
+        "bare_rf_version": int(_keys.BARE_RF_VERSION),
+        "superh_version": int(_keys.SUPERH_VERSION),
+        "deep_c2h2_version": int(_keys.DEEP_C2H2_VERSION),
+        "deep_emit_version": int(_keys.DEEP_EMIT_VERSION),
+        "kernel_e_min_ev": float(KERNEL_E_MIN_EV),
+        "deep_emission": bool(deep_emission),
+        "include_cr": inc_cr,
+        "L0": [float(x) for x in np.asarray(L0, float)],
+        "L1": [float(x) for x in np.asarray(L1, float)],
+        "alphas": [float(x) for x in np.asarray(alphas, float)],
+        "lt": [float(x) for x in np.asarray(lt, float)],
+        "ions": list(ions_t),
+        "mp_g0": None if mp_g0 is None else [float(x) for x in np.asarray(mp_g0, float)],
+    }
+    if mol is not None:
+        stamp["molecule_digest"] = _molecule_digest(mol)
+    return stamp
+
+
+def _warn_if_stale_stamp(path, anc):
+    """Emit a UserWarning if ``anc`` has no v4 ``physics_stamp`` or its stamp differs from the live code/data."""
+    if anc.physics_stamp is None:
+        warnings.warn(f"{path}: kernel file has no FORMAT_VERSION=4 physics_stamp; rebuild recommended",
+                      UserWarning, stacklevel=3)
+        return
+    try:
+        from pycalima.pahchem import population as P
+
+        valid_fields = {f.name for f in P.Params.__dataclass_fields__.values()}
+        raw_kw = anc.meta.get("kernel_params") or {}
+        # Skip non-JSON dataclass objects serialized as strings (e.g. DisruptionLaw) so defaults aren't corrupted
+        p_kw = {}
+        for k, v in raw_kw.items():
+            if k not in valid_fields:
+                continue
+            if k == "disruption" and isinstance(v, (str, dict)):
+                continue
+            p_kw[k] = tuple(v) if isinstance(v, list) else v
+        p = kernel_params(p_kw)
+        ions = tuple(k for k in anc.coll_kinds if k not in ("e", "H"))
+        expected = current_physics_stamp(
+            p, L0=anc.L0, L1=anc.L1, alphas=anc.alphas, lt=anc.lt, ions=ions,
+            mp_g0=anc.mp_g0, include_cr=(anc.cr_L is not None),
+            deep_emission=bool(anc.physics_stamp.get("deep_emission", DEFAULT_DEEP_EMISSION)),
+        )
+    except Exception as exc:
+        warnings.warn(f"{path}: could not verify physics_stamp ({exc})", UserWarning, stacklevel=3)
+        return
+    diffs = [k for k in expected if anc.physics_stamp.get(k) != expected[k]]
+    if diffs:
+        warnings.warn(f"{path}: stale kernel physics_stamp (differs in {', '.join(diffs)}); rebuild recommended",
+                      UserWarning, stacklevel=3)
 
 
 def _pah_heating(pop, env, net):
     """W[Z, N_H] [erg s^-1 per molecule in the state]: the PAH heating (module docstring) on ``net``'s states, the bases'
-    IR power at the state's G0 and the deposits' (``joint_deposit_powers``) summed over the charges that emit them."""
+    IR power at the state's G0 (via ``Population.joint_state_powers``: ladder + shifted super-H + deep/ch_split states;
+    deep photon bases include ``k_up * recomb_ev``, matching ``pahchem.energy_budget``) and the deposits'
+    (``joint_deposit_powers``) summed over the charges that emit them (zero on deep states)."""
     from pycalima.pahchem import chemistry, dos
     from pycalima.pahchem import population as P
 
     lo = int(net.charges[0]) - pop.zmin
-    E = pop.state_powers(P.field_shape(env))[0, lo:lo + len(net.charges)]        # [cm^-1 s^-1] at G0 = 1
-    k = _emitting_members(pop, len(net.nh_values))
-    base = np.where(k >= 0, env.g0 * E[:, np.maximum(k, 0)], 0.0)
-    return (base + pop.joint_deposit_powers(env)[0].sum(axis=0)) * (chemistry.EV_ERG / dos.CM_PER_EV)
+    E = pop.joint_state_powers(P.field_shape(env))[0][lo:lo + len(net.charges), :len(net.nh_values)]
+    return (env.g0 * E + pop.joint_deposit_powers(env)[0].sum(axis=0)) * (chemistry.EV_ERG / dos.CM_PER_EV)
 
 
 def _cr_only_env(env, zeta_cr):
@@ -330,6 +426,8 @@ class AnchorKernels:
     cr_cols: tuple = ()                      # (("jump"|"obs", index), ...) columns with cosmic-ray rates
     cr_L: np.ndarray | None = None           # [C_cr, Z, N] unscaled Padovani+18 L-basis rates
     cr_H: np.ndarray | None = None           # [C_cr, Z, N] unscaled Padovani+18 H-basis rates
+    # -- FORMAT_VERSION = 4 optional field --
+    physics_stamp: dict | None = None        # physics & build-input digest (C14)
 
     @property
     def shape(self):
@@ -337,13 +435,14 @@ class AnchorKernels:
 
     @property
     def has_v3(self) -> bool:
-        """True if this anchor carries FORMAT_VERSION = 3 multiphoton or cosmic-ray tables."""
+        """True if this anchor carries FORMAT_VERSION = 3+ multiphoton or cosmic-ray tables."""
         return self.mp_g0 is not None or self.cr_L is not None
 
     # -- file format -------------------------------------------------------------------------------------------
     def save(self, path):
-        """Write the kernels to ``path`` (npz: the arrays and a JSON header, version 3 when v3 arrays present else 2)."""
-        ver = 3 if self.has_v3 else 2
+        """Write the kernels to ``path`` (npz: the arrays and a JSON header; version 4 when ``physics_stamp`` is
+        present, else 3 when v3 arrays present, else 2)."""
+        ver = 4 if self.physics_stamp is not None else (3 if self.has_v3 else 2)
         head = {"version": ver, "name": self.name, "nc": int(self.nc), "nh0": int(self.nh0),
                 "edges": {k: int(v) for k, v in self.edges.items()}, "charges": [int(z) for z in self.charges],
                 "nh_values": [int(n) for n in self.nh_values], "jumps": [list(map(int, j)) for j in self.jumps],
@@ -352,7 +451,7 @@ class AnchorKernels:
                 "params": self.params, "meta": self.meta}
         arrays = dict(L0=self.L0, L1=self.L1, valid=self.valid, alphas=self.alphas, e_mean=self.e_mean,
                       f_unit=self.f_unit, photon_k=self.photon_k, photon_w=self.photon_w, lt=self.lt, coll=self.coll)
-        if ver == 3:
+        if ver >= 3:
             head["mp_cols"] = [[b, int(i)] for b, i in self.mp_cols]
             head["cr_cols"] = [[b, int(i)] for b, i in self.cr_cols]
             if self.mp_g0 is not None and self.mp_k is not None:
@@ -361,25 +460,40 @@ class AnchorKernels:
             if self.cr_L is not None and self.cr_H is not None:
                 arrays["cr_L"] = np.asarray(self.cr_L, float)
                 arrays["cr_H"] = np.asarray(self.cr_H, float)
-        np.savez_compressed(path, header=json.dumps(head, default=str), **arrays)
+        if ver >= 4:
+            head["physics_stamp"] = self.physics_stamp
+        path = Path(path)
+        tmp = path.with_name(f".{path.stem}.tmp.{os.getpid()}.npz")
+        try:
+            np.savez_compressed(tmp, header=json.dumps(head, default=str), **arrays)
+            os.replace(tmp, path)
+        except Exception:
+            if tmp.exists():
+                tmp.unlink()
+            raise
 
     @classmethod
-    def load(cls, path):
-        """The kernels written by ``save`` (supports both format versions 2 and 3)."""
+    def load(cls, path, *, check_stamp=True):
+        """The kernels written by ``save`` (supports format versions 2, 3, and 4). When ``check_stamp`` is True, emits a
+        ``UserWarning`` if the file has no v4 ``physics_stamp`` or if its stamp differs from the live code/data."""
         with np.load(path) as d:
             head = json.loads(str(d["header"]))
-            if head["version"] not in (2, 3):
-                raise ValueError(f"{path}: kernel format {head['version']}, expected 2 or {FORMAT_VERSION}")
+            if head["version"] not in (2, 3, 4):
+                raise ValueError(f"{path}: kernel format {head['version']}, expected 2, 3, or {FORMAT_VERSION}")
             arr = {k: d[k] for k in d.files if k != "header"}
         mp_cols = tuple((b, int(i)) for b, i in head.get("mp_cols", ()))
         cr_cols = tuple((b, int(i)) for b, i in head.get("cr_cols", ()))
-        return cls(head["name"], head["nc"], head["nh0"], head["edges"], tuple(head["charges"]),
-                   tuple(head["nh_values"]), tuple(tuple(j) for j in head["jumps"]), arr["L0"], arr["L1"],
-                   arr["valid"].astype(bool), tuple(head["why"]), arr["alphas"], arr["e_mean"], arr["f_unit"],
-                   arr["photon_k"], arr["photon_w"], arr["lt"], tuple(head["coll_kinds"]),
-                   tuple((k, b, int(i)) for k, b, i in head["coll_cols"]), arr["coll"], head["params"], head["meta"],
-                   tuple(head["observables"]), arr.get("mp_g0"), mp_cols, arr.get("mp_k"), cr_cols,
-                   arr.get("cr_L"), arr.get("cr_H"))
+        stamp = head.get("physics_stamp")
+        anc = cls(head["name"], head["nc"], head["nh0"], head["edges"], tuple(head["charges"]),
+                  tuple(head["nh_values"]), tuple(tuple(j) for j in head["jumps"]), arr["L0"], arr["L1"],
+                  arr["valid"].astype(bool), tuple(head["why"]), arr["alphas"], arr["e_mean"], arr["f_unit"],
+                  arr["photon_k"], arr["photon_w"], arr["lt"], tuple(head["coll_kinds"]),
+                  tuple((k, b, int(i)) for k, b, i in head["coll_cols"]), arr["coll"], head["params"], head["meta"],
+                  tuple(head["observables"]), arr.get("mp_g0"), mp_cols, arr.get("mp_k"), cr_cols,
+                  arr.get("cr_L"), arr.get("cr_H"), stamp)
+        if check_stamp:
+            _warn_if_stale_stamp(path, anc)
+        return anc
 
     # -- a cell's rates ----------------------------------------------------------------------------------------
     def slope_weights(self, g, egy=None):
@@ -490,10 +604,11 @@ class AnchorKernels:
                     W[idx] = 0.0
             for g in active:
                 a0, a1, t = weights[g]
-                f_unit_g = (1.0 - t) * self.f_unit[g, a0] + t * self.f_unit[g, a1]
-                w_abs_g = (1.0 - t) * self.photon_w[g, a0, obs_abs] + t * self.photon_w[g, a1, obs_abs]
-                p_unit_g = f_unit_g * w_abs_g
-                g0_fallback = F[g] / max(f_unit_g, 1e-300)
+                # Interpolate the product f_unit * w_abs (G0=1 absorbed power) rather than factors separately,
+                # so B1's inverse scaling of f_unit and w_abs in groups straddling KERNEL_E_MIN_EV cancels cleanly.
+                f0, f1 = float(self.f_unit[g, a0]), float(self.f_unit[g, a1])
+                p_unit_g = (1.0 - t) * (f0 * self.photon_w[g, a0, obs_abs]) + t * (f1 * self.photon_w[g, a1, obs_abs])
+                g0_fallback = F[g] * ((1.0 - t) / max(f0, 1e-300) + t / max(f1, 1e-300))
                 g0_g = np.where(p_unit_g > 0.0, P_tot / np.where(p_unit_g > 0.0, p_unit_g, 1.0), g0_fallback)
                 mp_w = self._mp_weights(g0_g)
                 for m, (block, idx) in enumerate(self.mp_cols):
@@ -720,12 +835,12 @@ def _diff(on, reg, scale, ion=False):
 
 
 def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_kw=None, cache_dir=None,
-                 mp_g0=G0_MP_NODES, include_cr=None):
-    """``AnchorKernels`` (FORMAT_VERSION = 3) of the pahchem molecule ``mol`` on groups [L0, L1] (default
+                 mp_g0=G0_MP_NODES, include_cr=None, deep_emission=DEFAULT_DEEP_EMISSION):
+    """``AnchorKernels`` (FORMAT_VERSION = 4) of the pahchem molecule ``mol`` on groups [L0, L1] (default
     ``standard_groups``), with in-group slopes ``alphas``, collision columns on ``lt``, multiphoton ``kappa_mp(G0)``
-    tables on ``mp_g0`` (set ``mp_g0=None`` to skip), and exact 2-basis Padovani+18 L/H cosmic-ray columns
-    (``include_cr=None`` follows ``kernel_params(params_kw).cosmic_rays``)."""
-    from pycalima.pahchem import cosmic_rays
+    tables on ``mp_g0`` (set ``mp_g0=None`` to skip), exact 2-basis Padovani+18 L/H cosmic-ray columns
+    (``include_cr=None`` follows ``kernel_params(params_kw).cosmic_rays``), and ``deep_emission`` (default True)."""
+    from pycalima.pahchem import _keys, cosmic_rays
     from pycalima.pahchem import group_tables as GT
     from pycalima.pahchem import population as P
 
@@ -740,8 +855,8 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
     ions = tuple(GT.ION_NAMES if ions is None else ions)
     valid, why = group_validity(L0, L1)
     if not valid.any():
-        raise ValueError("no group with kernels: every group is below 1 eV or reaches the C K edge")
-    pop = population(mol, params_kw, cache_dir)
+        raise ValueError(f"no group with kernels: every group has L1 <= {KERNEL_E_MIN_EV:g} eV")
+    pop = population(mol, params_kw, cache_dir, deep_emission=deep_emission)
     include_cr = bool(pop.p.cosmic_rays) if include_cr is None else bool(include_cr)
     own = pop.library[0]
     G, A = L0.size, alphas.size
@@ -762,7 +877,7 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
     for g in np.nonzero(valid)[0]:
         lo, hi = max(L0[g], KERNEL_E_MIN_EV), L1[g]
         for a, alpha in enumerate(alphas):
-            f_unit[g, a], e_mean[g, a] = band_photons(photon_environment(1.0, alpha, lo, hi))
+            f_unit[g, a], e_mean[g, a] = band_photons(photon_environment(1.0, alpha, lo, hi), full_lo=L0[g])
             reg = read(photon_environment(G0_TINY, alpha, lo, hi))
             photon[(g, a)] = _diff(read(photon_environment(G0_LIN, alpha, lo, hi)), reg, G0_LIN * f_unit[g, a])
             if mp_nodes is not None:
@@ -771,9 +886,10 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
                     g0_m = float(mp_nodes[ig])
                     photon_mp[(g, a, ig)] = _diff(read(photon_environment(g0_m, alpha, lo, hi)), reg,
                                                   g0_m * f_unit[g, a])
-    # the collision columns, under the first valid group's first slope (every charge is live in any shape, and no
-    # collision rate depends on it)
-    g_b = int(np.nonzero(valid)[0][0])
+    # Collision & CR basis: pin to the first valid FUV/UV group (L1 >= 5 eV, else L0 >= 1 eV, else first valid)
+    valid_idx = np.nonzero(valid)[0]
+    fuv_idx = [int(g) for g in valid_idx if L1[g] >= 5.0] or [int(g) for g in valid_idx if L0[g] >= 1.0]
+    g_b = fuv_idx[0] if fuv_idx else int(valid_idx[0])
     lo_b, hi_b, a_b = max(L0[g_b], KERNEL_E_MIN_EV), L1[g_b], alphas[0]
     kinds = ("e", "H", *ions)
     coll = {}
@@ -858,13 +974,15 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
             if np.any(c != 0.0):
                 cols.append((kind, "obs", o))
                 data.append(c)
+    stamp = current_physics_stamp(pop.p, mol=own, L0=L0, L1=L1, alphas=alphas, lt=lt, ions=ions, mp_g0=mp_nodes,
+                                  include_cr=include_cr, deep_emission=pop._deep_on())
     meta = {"g0_lin": G0_LIN, "g0_tiny": G0_TINY, "n_reg": N_REG, "t_photon_k": T_PHOTON_K,
             "kernel_params": {**KERNEL_PARAMS, **(params_kw or {})}, "source": own.name,
-            "cr_convention": "primary_per_H_RTZ"}
+            "cr_convention": "primary_per_H_RTZ", "code_version": _keys.code_version()}
     return AnchorKernels(own.name, int(own.nc), int(own.nh), dict(own.edges), tuple(states[0]), tuple(states[1]),
                          jumps, L0, L1, valid, why, alphas, e_mean, f_unit, pk, pw, lt, kinds, tuple(cols),
                          np.array(data) if data else np.zeros((0, lt.size, *shape)), _params_dict(pop.p), meta,
-                         OBSERVABLES, mp_nodes, tuple(mp_cols), mp_k, tuple(cr_cols), cr_L, cr_H)
+                         OBSERVABLES, mp_nodes, tuple(mp_cols), mp_k, tuple(cr_cols), cr_L, cr_H, stamp)
 
 
 def _params_dict(p):
@@ -878,25 +996,28 @@ def slug(name):
 
 
 def _prepare_job(job):
-    """Build and cache pahchem's bases of one molecule under one photon basis shape; (name, alpha, lo, hi, seconds)."""
+    """Build and cache pahchem's bases (including deep/shifted emission) of one molecule under one photon basis shape."""
     import time
+    from pycalima.pahchem import population as P
 
-    mol, alpha, lo, hi, params_kw, cache_dir = job
+    mol, alpha, lo, hi, params_kw, cache_dir, deep_emission = job
     t = time.time()
-    population(mol, params_kw, cache_dir).joint_networks(photon_environment(G0_LIN, alpha, lo, hi))
+    pop = population(mol, params_kw, cache_dir, deep_emission=deep_emission)
+    env = photon_environment(G0_LIN, alpha, lo, hi)
+    pop.joint_networks(env)
+    pop.joint_state_powers(P.field_shape(env))
     return mol.name, float(alpha), float(lo), float(hi), time.time() - t
 
 
-def prepare(mols, L0=None, L1=None, alphas=ALPHAS, params_kw=None, cache_dir=None, workers=1):
+def prepare(mols, L0=None, L1=None, alphas=ALPHAS, params_kw=None, cache_dir=None, workers=1,
+            deep_emission=DEFAULT_DEEP_EMISSION):
     """Build pahchem's bases of every (molecule, photon basis shape) on ``workers`` processes, the largest molecules and
     hardest groups first; yields each job's (name, alpha, lo, hi, seconds). ``build_molecules`` then reads them from
     ``cache_dir``."""
-    from pycalima.pahchem import population as P
-
     if L0 is None or L1 is None:
         L0, L1 = standard_groups()
     valid, _ = group_validity(L0, L1)
-    jobs = [(m, a, max(L0[g], KERNEL_E_MIN_EV), L1[g], params_kw, cache_dir) for m in mols
+    jobs = [(m, a, max(L0[g], KERNEL_E_MIN_EV), L1[g], params_kw, cache_dir, deep_emission) for m in mols
             for g in np.nonzero(valid)[0] for a in alphas]
     jobs.sort(key=lambda j: (-j[0].nc, -j[3]))
     if workers > 1:
@@ -910,27 +1031,35 @@ def _build_job(job):
     import time
     import zipfile
 
-    mol, L0, L1, params_kw, cache_dir, out = job
+    mol, L0, L1, params_kw, cache_dir, out, deep_emission, force = job
     path = Path(out) / f"{slug(mol.name)}.npz"
     t = time.time()
-    need = True
-    if path.exists():
+    need = bool(force)
+    if not need and path.exists():
         try:
+            expected = current_physics_stamp(kernel_params(params_kw), mol=mol, L0=L0, L1=L1,
+                                             deep_emission=deep_emission)
             with np.load(path) as d:
-                need = json.loads(str(d["header"])).get("version") != FORMAT_VERSION
-        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+                head = json.loads(str(d["header"]))
+                need = head.get("version") != FORMAT_VERSION or head.get("physics_stamp") != expected
+        except (OSError, EOFError, KeyError, ValueError, zipfile.BadZipFile):
             need = True
+    elif not path.exists():
+        need = True
     if need:
-        build_anchor(mol, L0, L1, params_kw=params_kw, cache_dir=cache_dir).save(path)
+        build_anchor(mol, L0, L1, params_kw=params_kw, cache_dir=cache_dir,
+                     deep_emission=deep_emission).save(path)
     return mol.name, str(path), time.time() - t
 
 
-def build_molecules(mols, out, L0=None, L1=None, params_kw=None, cache_dir=None, workers=1):
-    """``build_anchor`` of each of ``mols`` into ``out``/<slug>.npz (files already at ``FORMAT_VERSION`` are kept;
-    older or truncated files are rebuilt), one molecule per process, the largest first; yields (name, path, seconds)."""
+def build_molecules(mols, out, L0=None, L1=None, params_kw=None, cache_dir=None, workers=1,
+                    deep_emission=DEFAULT_DEEP_EMISSION, force=False):
+    """``build_anchor`` of each of ``mols`` into ``out``/<slug>.npz (files already at ``FORMAT_VERSION`` with a
+    matching ``physics_stamp`` are kept unless ``force=True``; older, stale, or truncated files are rebuilt), one
+    molecule per process, the largest first; yields (name, path, seconds)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    jobs = sorted(((m, L0, L1, params_kw, cache_dir, out) for m in mols), key=lambda j: -j[0].nc)
+    jobs = sorted(((m, L0, L1, params_kw, cache_dir, out, deep_emission, force) for m in mols), key=lambda j: -j[0].nc)
     if workers > 1:
         with ProcessPoolExecutor(workers) as ex:
             yield from ex.map(_build_job, jobs)

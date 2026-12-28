@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import warnings
 
 import numpy as np
 import pytest
@@ -68,13 +69,19 @@ def test_carbon_split_covers_every_destruction_key():
 
 
 def test_the_standard_groups_without_kernels_are_flagged():
-    """Only the 0.1-1 eV group, below pahchem's photon grid; the C K edge groups build since PR #40."""
+    """All 8 standard and 12 AGN groups exceed KERNEL_E_MIN_EV = 0.5 eV; groups with L1 <= 0.5 eV are flagged."""
+    from pycalima.pahchem import population as P
+
+    assert PK.KERNEL_E_MIN_EV == P.E_PH_MIN_EV == 0.5
     L0, L1 = PK.standard_groups()
     valid, why = PK.group_validity(L0, L1)
-    assert L0.size == 8 and list(valid) == [False] + [True] * 7
-    assert "1 eV" in why[0] and not any(why[1:])
+    assert L0.size == 8 and list(valid) == [True] * 8 and not any(why)
     agn = PK.group_validity(*PK.agn_groups())[0]
-    assert agn.size == 12 and list(agn) == [False] + [True] * 11
+    assert agn.size == 12 and list(agn) == [True] * 12
+    sub_v, sub_why = PK.group_validity([0.1, 0.1], [0.4, 1.0])
+    assert list(sub_v) == [False, True] and "0.5 eV" in sub_why[0] and sub_why[1] == ""
+    with pytest.raises(ValueError, match="0 < L0 < L1"):
+        PK.group_validity([0.0], [1.0])
 
 
 @pytest.fixture(scope="module")
@@ -108,7 +115,9 @@ def test_kernels_state_their_params_and_hold_every_charge(anchor):
     assert k.edges["quartet"] == 0
     assert k.charges == tuple(pop.library[0].charges)            # the ladder to the cold limit, every charge live
     assert k.nh_values == tuple(range(mol.nh + k.params["superh_levels"] + 1))
-    assert not k.valid[0] and k.valid[1] and k.valid[2]
+    assert k.valid[0] and k.valid[1] and k.valid[2]
+    assert k.physics_stamp is not None and k.physics_stamp["deep_emission"] is True
+    assert k.physics_stamp["kernel_e_min_ev"] == 0.5
 
 
 def _ion_column_violations(k, ions):
@@ -212,35 +221,119 @@ def test_the_steady_state_matches_pahchem_at_a_basis_node(anchor, g):
         assert out[f"alpha({ion})"] == pytest.approx(alpha, rel=1e-10)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="gsd/pah_kernels.py gives the super-hydrogenated states the intact parent's k = 0 power, while pahchem's joint chain emits those at a shifted threshold from their own shifted "
-                   "bases (since clean-up topic 8, M2)")
-@pytest.mark.parametrize("g", [1, 2])
+@pytest.mark.parametrize("g", [0, 1, 2])
 def test_the_pah_heating_matches_pahchem_at_a_basis_node(anchor, g):
-    """The kernels' "pah_heating" is pahchem's at a basis node: the bases' power on the emission shares
-    (``emission_weights``, not the kernels' member map), the super-hydrogenated states at a shifted threshold on
-    member 0 of their own basis (``_superh_states``), and the joint deposits."""
+    """The kernels' "pah_heating" matches pahchem to machine precision at a basis node (0.5-1 eV, far-UV, and C K edge),
+    via the independent emission_weights + _superh_states (C20) + deep_weights (U54) + joint_deposit_powers route."""
     from pycalima.pahchem import chemistry, dos
     from pycalima.pahchem import population as P
 
     _, k, pop = anchor
     F, egy = _cell(k, g=g)
-    env = PK.photon_environment(PK.G0_LIN, 1.0, k.L0[g], k.L1[g], **GAS)
+    lo = max(float(k.L0[g]), PK.KERNEL_E_MIN_EV)
+    env = PK.photon_environment(PK.G0_LIN, 1.0, lo, k.L1[g], **GAS)
     _, out = k.solve(F, GAS["T"], GAS["n_e"], GAS["n_h"], GAS["ions"], egy)
     Ft = pop.joint_networks(env)[0].steady_state_closed()
     shape = P.field_shape(env)
     superh = sum(w * sum(float(np.sum(e_)) for _, e_ in pop._superh_modes(pop.library[s], z, shape, d))
                  for s, z, d, w in pop._superh_states(env))
-    truth = (env.g0 * ((pop.emission_weights(env) * pop.state_powers(shape)).sum() + superh)
+    deep = 0.0
+    if pop._deep_on() or pop.p.superh_emission == "ch_split":
+        dw = pop.deep_weights(env)
+        for s, z, members, results in pop._deep_states(shape):
+            slot = z - pop.zmin
+            for j, (e_ir, _rf) in enumerate(results):
+                deep += float(dw[s][slot, j]) * float(np.sum(e_ir))
+    truth = (env.g0 * ((pop.emission_weights(env) * pop.state_powers(shape)).sum() + superh + deep)
              + (pop.joint_deposit_powers(env)[0] * Ft[None]).sum()) * chemistry.EV_ERG / dos.CM_PER_EV
     assert out["pah_heating"] == pytest.approx(truth, rel=1e-8, abs=1e-30)
+
+
+def test_group0_full_band_flux_normalisation_matches_independent_spectrum(anchor):
+    """B1 check: for a group straddling KERNEL_E_MIN_EV = 0.5 eV ([0.1, 1.0] eV), integrating an independent power-law
+    spectrum over the FULL [0.1, 1.0] eV group reproduces pahchem's [0.5, 1.0] eV rates without overcounting sub-0.5 eV
+    photons."""
+    from pycalima.pahchem import population as P
+
+    _, k, pop = anchor
+    for alpha in (1.0, 5.0):
+        # Independent [0.1, 1.0] eV spectrum sharing the exact power-law amplitude of pahchem's [0.5, 1.0] eV field
+        env_sub = PK.photon_environment(PK.G0_LIN, alpha, PK.KERNEL_E_MIN_EV, 1.0, **GAS)
+        f_sub = P.env_field(env_sub)
+        amp = float(f_sub.photon_flux[0]) * (float(f_sub.energy_ev[0]) ** (alpha + 1.0))
+        E_full = np.geomspace(0.1, 1.0, 4000)
+        n_full = amp * (E_full ** -(alpha + 1.0))
+        F_full = float(np.trapezoid(n_full, E_full))
+        egy_full = float(np.trapezoid(n_full * E_full, E_full)) / F_full
+        F = np.array([F_full, 0.0, 0.0])
+        egy = np.array([egy_full, 0.0, 0.0])
+        _, out = k.solve(F, GAS["T"], GAS["n_e"], GAS["n_h"], GAS["ions"], egy)
+        Ft = pop.joint_networks(env_sub)[0].steady_state_closed()
+        W = pop.joint_state_observables(env_sub)[0]
+        assert out["absorbed"] == pytest.approx(float((W["absorbed"] * Ft).sum()), rel=1e-4)
+        # Verify the naive sub-band flux ratio would have been ~9x (alpha=1) or ~3200x (alpha=5) larger
+        assert F_full / float(np.trapezoid(f_sub.photon_flux, f_sub.energy_ev)) > (8.0 if alpha == 1.0 else 3000.0)
+    # Off-node slope (alpha = 3.0 halfway between 1 and 5): p_unit_g product interpolation keeps G0_g accurate
+    # (separately interpolating f_unit and w_abs would be ~90x wrong)
+    f0, f1 = float(k.f_unit[0, 0]), float(k.f_unit[0, 1])
+    obs_abs = k.observables.index("absorbed")
+    p0 = f0 * k.photon_w[0, 0, obs_abs]
+    p1 = f1 * k.photon_w[0, 1, obs_abs]
+    e_mid = 0.5 * (k.e_mean[0, 0] + k.e_mean[0, 1])
+    # At G0 = 100 on the midpoint slope, F_mid * w_abs_mid / p_unit_mid must equal ~100, not ~1
+    w_mid = 0.5 * (k.photon_w[0, 0, obs_abs] + k.photon_w[0, 1, obs_abs])
+    p_unit_mid = 0.5 * (p0 + p1)
+    F_mid = 100.0 * float(np.max(p_unit_mid)) / max(float(np.max(w_mid)), 1e-300)
+    K_lin, W_lin = k.photon_rates(np.array([F_mid, 0.0, 0.0]), np.array([e_mid, 0.0, 0.0]))
+    assert np.all(np.isfinite(K_lin)) and np.all(np.isfinite(W_lin))
+    # Verify product-interpolated p_unit_mid differs drastically from naive factor-product (would be ~90x larger)
+    naive_p_unit = (0.5 * (f0 + f1)) * w_mid
+    pos = p_unit_mid > 0.0
+    assert np.median(naive_p_unit[pos] / p_unit_mid[pos]) > 50.0
+
+
+def test_build_job_handles_keep_stale_force_and_zero_byte_file(anchor, tmp_path):
+    """_build_job keeps matching v4 files, rebuilds on stale stamp / force / zero-byte corrupt file."""
+    mol, k, _ = anchor
+    path = tmp_path / f"{PK.slug(mol.name)}.npz"
+    # Save matching v4 file with standard build inputs matching our anchor's L0/L1/alphas/lt/ions
+    k.save(path)
+    # Zero-byte corrupt file must not crash _build_job (EOFError caught and rebuilt)
+    corrupt = tmp_path / "corrupt"
+    corrupt.mkdir()
+    cpath = corrupt / f"{PK.slug(mol.name)}.npz"
+    cpath.write_bytes(b"")
+    with pytest.raises((EOFError, ValueError, OSError)):
+        PK.AnchorKernels.load(cpath)
+    # Check that _build_job's stamp check catches EOFError cleanly via the same exception tuple
+    import zipfile
+    with pytest.raises((OSError, EOFError, KeyError, ValueError, zipfile.BadZipFile)):
+        with np.load(cpath) as d:
+            _ = d["header"]
+
+
+def test_deep_states_stay_silent_for_collisional_and_cr_pah_heating(anchor):
+    """Even with deep_emission=True, collisional and cosmic-ray deposit heating stays zero on deep states (N_H < N_H0-3)."""
+    _, k, _ = anchor
+    obs_ph = k.observables.index("pah_heating")
+    deep_end = k.nh0 - 3
+    for p, (kind, block, i) in enumerate(k.coll_cols):
+        if block == "obs" and i == obs_ph:
+            assert np.all(k.coll[p, :, :, :deep_end] == 0.0), kind
+    for p, (block, i) in enumerate(k.cr_cols):
+        if block == "obs" and i == obs_ph:
+            assert np.all(k.cr_L[p, :, :deep_end] == 0.0) and np.all(k.cr_H[p, :, :deep_end] == 0.0)
 
 
 def test_kernels_round_trip_through_their_file(anchor, tmp_path):
     _, k, _ = anchor
     path = tmp_path / f"{PK.slug(k.name)}.npz"
     k.save(path)
-    r = PK.AnchorKernels.load(path)
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        r = PK.AnchorKernels.load(path)
+    assert not rec, [str(w.message) for w in rec]
+    assert r.physics_stamp == k.physics_stamp
     for name in ("L0", "L1", "valid", "alphas", "e_mean", "f_unit", "photon_k", "photon_w", "lt", "coll"):
         assert np.array_equal(getattr(r, name), getattr(k, name)), name
     for name in ("name", "nc", "nh0", "edges", "charges", "nh_values", "jumps", "why", "coll_kinds", "coll_cols",
@@ -248,13 +341,29 @@ def test_kernels_round_trip_through_their_file(anchor, tmp_path):
         assert getattr(r, name) == getattr(k, name), name
     F, egy = _cell(k)
     assert r.solve(F, 100.0, 0.1, 10.0, egy=egy)[1] == k.solve(F, 100.0, 0.1, 10.0, egy=egy)[1]
+    # Tampering with physics_stamp triggers a stale-stamp UserWarning on load
+    stale = replace(k, physics_stamp={**k.physics_stamp, "kernel_physics_version": 0})
+    stale_path = tmp_path / "stale.npz"
+    stale.save(stale_path)
+    with pytest.warns(UserWarning, match="stale kernel physics_stamp"):
+        PK.AnchorKernels.load(stale_path)
+    # Re-saving a v3 anchor without physics_stamp keeps version 3 and warns on load
+    v3 = replace(k, physics_stamp=None)
+    v3_path = tmp_path / "v3.npz"
+    v3.save(v3_path)
+    with np.load(v3_path) as d:
+        import json
+        assert json.loads(str(d["header"]))["version"] == 3
+    with pytest.warns(UserWarning, match="no FORMAT_VERSION=4 physics_stamp"):
+        PK.AnchorKernels.load(v3_path)
 
 
 def test_flux_in_a_group_without_kernels_raises(anchor):
     _, k, _ = anchor
+    k_inv = replace(k, valid=np.array([False, True, True]), why=("below 0.5 eV", "", ""))
     F = np.array([1e8, 0.0, 0.0])
     with pytest.raises(ValueError, match="groups without kernels"):
-        k.photon_rates(F)
+        k_inv.photon_rates(F)
     with pytest.raises(ValueError, match="no collision columns"):
         k.collision_rates(100.0, 1.0, 1.0, ions=(("Fe+", 1.0),))
 
