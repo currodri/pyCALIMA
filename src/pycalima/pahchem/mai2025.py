@@ -2,7 +2,7 @@
 
 Classical MD on a neural-network force field with a neural-network dipole model (trained on B3LYP/4-31G), at 50,
 300 and 600 K, for the PAHdb neutrals of their sample (up to N_C = 216). Their Zenodo record (doi:10.5281/
-zenodo.15771437) holds the spectra (peak-normalised, no quantum correction) under CC BY-NC-SA 4.0, so it is
+zenodo.15771437, version 2 of the concept record 10.5281/zenodo.14998197 that the paper cites) holds the spectra (peak-normalised, no quantum correction) under CC BY-NC-SA 4.0, so it is
 the fetch dataset ``mai2025-mlmd``, never bundled.
 
 Classical MD puts kT in every mode: a 600 K run has the vibrational energy per mode of a quantum molecule

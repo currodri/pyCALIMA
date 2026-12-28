@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Proton emission by hot ions and C2H2 loss (gas-coupling section 2.2e): thresholds, and their effect off -> on.
+"""Proton emission by hot ions and C2H2 loss (docs/physics/pah-photophysics/destruction.md): thresholds, and their effect off -> on.
 
 ``population.loss_extras`` adds to every cascade (the bases' loss tables, the deposits' single-event yields):
 - proton emission from Z >= +1 (``Params.fission``; to Z - 1, one H less) over max(D, B): D = the H loss's E0 + IE(H) -
@@ -12,7 +12,8 @@ The ladder's top is the disruption law's (``impact.coulomb_limit``, ``Params.dis
 For C24H12-C216H36 (``check_charge_ladder``) and three catacondensed v4.00 molecules:
 1. per charge: E0 of proton emission against the H loss's 4.41 eV, and the top of the ladder;
 2. in the fields of ``check_dissociative_recombination`` (PDRs, EUV, X-rays only), off -> on: <Z>, f(N_H0), <H lost>, the
-   protons and C2H2 losses per molecule, and the fixed point's iterations.
+   protons (every proton the chain emits, ``loss_rates``' "Hp" since clean-up topic 6 C1; before, the emitting states'
+   only) and C2H2 losses per molecule, and the fixed point's iterations.
 Nothing is fitted.
 
 Result (2026-12-09, the disruption law's tops; 2026-11-05's in brackets where they differ):

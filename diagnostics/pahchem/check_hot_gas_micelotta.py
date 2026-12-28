@@ -116,7 +116,7 @@ def main():
         for el in CHI:
             row = []
             for t in (10 ** 4.5, 1e5, 1e6):
-                ko = impact.thermal_ion_passages(nc, el, t, t0_ev=MJT_T0)[1]["C"]
+                ko = impact.thermal_ion_passages(nc, el, t, t0_ev=MJT_T0, focus="classical")[1]["C"]
                 mic = micelotta_j(nc, t, el) / CHI[el]
                 row.append(f"T {t:.0e}: {ko:.2e} / {mic:.2e} (x{ko / mic:.2f}) / repo {repo_nuclear(nc, el, t):.2e}")
             print(f"   N_C {nc} {el:2s}: " + ";  ".join(row))
@@ -144,7 +144,7 @@ def main():
             r["events"].append(d["events"][s])
             r["z"].append(float(f[s] @ zs))
             r["ko"].append(d["knockout"][s])
-            r["ko_mjt"].append(0.5 * sum(CHI[el] * impact.thermal_ion_passages(nc, el, t, t0_ev=MJT_T0)[1]["C"]
+            r["ko_mjt"].append(0.5 * sum(CHI[el] * impact.thermal_ion_passages(nc, el, t, t0_ev=MJT_T0, focus="classical")[1]["C"]
                                          for el in CHI))
     print("\n3. Carbon atoms lost per molecule at n_H = n_e = 1 cm^-3 [s^-1]: Micelotta+10b electrons / electrons + ions / "
           "repo electrons / pahchem (electrons + ions); pahchem <Z>, its knock-outs; lifetimes N_C / rate [yr]")

@@ -6,8 +6,8 @@
 [card]
 name = "Montillaud2013"
 bib_key = "Montillaud2013"
-citation = "Montillaud, Joblin & Toublanc 2013, A&A 552, A15 (arXiv:1301.6507)"
-read_from = "arXiv v1, Sects. 2-5; Appendix A not yet transcribed"
+citation = "Montillaud, Joblin & Toublanc 2013, A&A 552, A15 (doi:10.1051/0004-6361/201220757; arXiv:1301.6507)"
+read_from = "arXiv v1, Sects. 2-6 and Table 4 (the only table pahchem uses; Appendix A not transcribed, not needed)"
 status = "draft"
 
 [species]
@@ -18,9 +18,10 @@ source = "Sect. 3, Table 4"
 
 [environment]
 pdr_code = "Meudon PDR code 1.4.3, isobaric, P = 7e6 K cm^-3 (NW PDR); isochoric nH = 150 (cavity)"
-g0_habing = { value = 2600.0, unit = "Habing", source = "Sect. 2, at 42 arcsec from the star", confidence = "E" }
+g0_habing = { value = 2600.0, unit = "Habing", source = "Sect. 2, at 42 arcsec from the star", confidence = "B", grade_note = "E -> B (topic 10 audit, 2026-12-27): an observed G0 (Joblin+10), not an assumption" }
 star = "Castelli & Kurucz 2004, Teff = 15000 K, log g = 4.0"
 cavity_conditions = "Table 2"
+old_stars = { value = [[7500.0, 1.0e-14], [4000.0, 1.00e-13], [3000.0, 4.0e-13]], unit = "(T [K], dilution W) of the Mathis old-star blackbodies", source = "MMP83; paper cites Mathis+83", confidence = "C", pinned_in = "montillaud13.OLD_STARS" }
 
 [absorption]
 sigma_uv = "Malloci+2007; C96H24 = C54H18 scaled by NC"
@@ -43,9 +44,9 @@ source = "Sect. 3.3.1"
 rate_form = "inverse Laplace transform of Arrhenius: k(E) = A rho(E - E0)/rho(E)"   # eq. 3
 rho = "exact harmonic DOS, Beyer-Swinehart"
 source = "Sect. 3.3.2, Table 4"
-A_diss = { value = 6.8e17, unit = "s^-1", source = "Sect. 3.3.2, from Jochims+1994 appearance potential of C24H12+", confidence = "B" }
-E0_even = { value = 4.8, unit = "eV", source = "Sect. 3.3.2, Joblin+2013 PIRENEA coronene+", confidence = "B" }
-E0_odd = { value = 3.2, unit = "eV", source = "Sect. 3.3.2", confidence = "B" }
+A_diss = { value = 6.8e17, unit = "s^-1", source = "Sect. 3.3.2, from Jochims+1994 appearance potential of C24H12+", confidence = "C", grade_note = "B -> C (topic 10 audit, 2026-12-27): fitted to one molecule (coronene+) and transferred to every size and charge since there is no data (Sect. 3.3.2); D as transferred" }
+E0_even = { value = 4.8, unit = "eV", source = "Sect. 3.3.2, Joblin+2013 PIRENEA coronene+", confidence = "C", grade_note = "B -> C (topic 10 audit, 2026-12-27): fitted to one molecule (coronene+) and transferred to every size and charge since there is no data (Sect. 3.3.2); D as transferred" }
+E0_odd = { value = 3.2, unit = "eV", source = "Sect. 3.3.2", confidence = "C", grade_note = "B -> C (topic 10 audit, 2026-12-27): fitted to one molecule (coronene+) and transferred to every size and charge since there is no data (Sect. 3.3.2); D as transferred" }
 superh = "k(NH0 + 1) = k(NH0 - 1): lower limit"
 modes_per_state = "the parent's (Malloci+07) modes for every hydrogenation state: implied by Sect. 3.7, where k_diss depends on hydrogenation only through E0"
 threshold_energies = { C24 = 9.6, C54 = 17.0, C66 = 20.0, unit = "eV, where k_diss = k_IR", source = "Sect. 6.1", confidence = "C" }
@@ -76,7 +77,7 @@ cation_h_addition_even = { C24 = 1.4e-10, C54 = 9.3e-11, C66 = 8.5e-11, C96 = 7.
 cation_h_addition_odd = { value = 5.0e-11, unit = "cm^3 s^-1", source = "Table 4 (odd-dehydrogenated cations)", confidence = "D" }
 cation_h_addition_superh = { value = 0.0, unit = "cm^3 s^-1", source = "Table 4 (NH0 + 1 is the top state)", confidence = "E" }
 neutral_h_addition_standard = { value = 0.0, unit = "cm^3 s^-1", source = "Sect. 3.4, standard model", confidence = "E" }
-fig10_conditions = "Mathis83 ISRF scaled to G0 = 1-1e4 Habing, T = 100 K, n(H) = 0.5 nH, n(e) = 1.4e-4 nH (Sect. 6.2)"
+fig10_conditions = "Mathis83 ISRF scaled to G0 = 1-1e4 Habing, T = 100 K, n(H) = 0.5 nH, n(e) = 1.4e-4 nH (Sect. 6.2; n(H) = 0.5 nH not found in the text at the topic 10 audit, unconfirmed)"
 fig10_quantity = "fraction of species totally dehydrogenated (N_H = 0), all charges"
 deviations = "pahchem uses their Malloci+07 sigma (fetched malloci2007-spectra; Li & Draine until 2026-10-26), PAHdb neutral parent modes for every state, and its own microcanonical IR cascade instead of the Joblin+02 Monte Carlo k_IR(E)"
 

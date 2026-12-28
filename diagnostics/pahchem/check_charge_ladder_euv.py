@@ -168,7 +168,7 @@ def charge_with_photo(pop, e, k_photo):
     """f[s, slot] of ``Population.charge_matrix`` with the photoionisation rates of Z >= 0 at G0 = 1 replaced by
     ``k_photo[s, slot]`` (pahchem's detachment, ion rates and capture kept): with pahchem's own k_up it is charge_matrix."""
     zs = np.array(pop.zs)
-    k_up = pop._stack(P.field_shape(e))[0].copy()
+    k_up = pop._stack(P.field_shape(e)).copy()
     k_up[:, zs >= 0] = k_photo[:, zs >= 0]
     up = e.g0 * k_up
     up[:, 0] += P.anion_associative_detachment(pop.p) * e.n_h
@@ -195,7 +195,7 @@ def pahchem(pop):
     n = len(pop.library)
     q = {k: np.zeros((n, len(E_MAX), PSI.size)) for k in ("z", "sigma", "top", "gamma", "euv_share", "explode", "ir_stand_in")}
     zs = np.array(pop.zs, dtype=float)
-    k_up = {e_max: pop._stack(P.field_shape(env(PSI[0], e_max)))[0] for e_max in E_MAX}
+    k_up = {e_max: pop._stack(P.field_shape(env(PSI[0], e_max))) for e_max in E_MAX}
     for i, e_max in enumerate(E_MAX):
         for j, psi in enumerate(PSI):
             e = env(psi, e_max)
@@ -248,7 +248,7 @@ def main():
         k_w[:, inside] = rpe[e_max][:, zs[inside] - ZS_PHOTO[0]]
         for j, psi in enumerate(PSI):
             e = env(psi, e_max)
-            own = charge_with_photo(pop, e, pop._stack(P.field_shape(e))[0])
+            own = charge_with_photo(pop, e, pop._stack(P.field_shape(e)))
             worst = max(worst, float(np.abs(own - pop.charge_matrix(e)).max()))
             swap[:, i, j] = charge_with_photo(pop, e, k_w) @ zs
     q["z_swap"] = swap

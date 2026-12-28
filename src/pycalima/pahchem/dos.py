@@ -8,14 +8,17 @@ Three independent ways to count states, used to check each other:
   sets only; it is the reference that the other two are tested against.
 - ``whitten_rabinovitch``: the semi-classical closed form (Whitten &
   Rabinovitch 1963), fast and smooth. Measured against ``beyer_swinehart``,
-  it is within about 1 % above the zero-point energy E_z for 30 modes, but its
-  error grows with the number of modes: -3 % (C24H12) and -9 % (C54H18) at
-  E = E_z. Use it for checks and for quick estimates, not for rates.
+  ln rho_WR - ln rho_BS at 0.5 / 1 / 2 / 5 / 10 / 20 eV is -0.43 / -0.37 /
+  -0.22 / -0.06 / +0.01 / +0.02 for C24H12, -0.25 / -0.76 / -0.82 / -0.39 /
+  -0.13 / +0.04 for C54H18 and +1.5 / -0.06 / -1.03 / -0.99 / -0.44 / -0.10
+  for C96H24: good to ~0.1 in ln rho only above ~10 eV for C54 and larger.
+  Use it for checks, quick estimates and ``count_tilt``, not for rates.
 
 Plus the two temperatures that the legacy code conflated:
 
 - ``microcanonical_temperature``: 1/T = k d ln rho / dE, a property of an
-  isolated molecule at energy E;
+  isolated molecule at energy E (unreliable below ~0.5 eV, where the windowed
+  count is sparse: 369 K against T_can 190 K at 0.1 eV for C24H12);
 - ``canonical_temperature``: the T of a heat bath whose mean thermal energy
   U(T) equals E.
 
@@ -155,7 +158,8 @@ LOG_COUNT_MAX = 600.0
 def count_tilt(freqs_cm, e_max_cm, grain_cm=1.0):
     """beta [per cm^-1] for ``beyer_swinehart`` on [0, e_max_cm]: 0 where the count stays below exp(LOG_COUNT_MAX),
     else d ln rho / dE (1 / k T_micro) at the energy where it reaches that, both from ``whitten_rabinovitch``
-    (within ~0.1 in ln rho, enough to place a tilt). ln rho is concave in E, so beyond that energy the tilted count
+    (within ~0.1 in ln rho at the high energies where a count reaches exp(600), enough to place a tilt; not below
+    ~10 eV for C54 and larger, see the module docstring). ln rho is concave in E, so beyond that energy the tilted count
     c exp(-beta E) stays below its value there; below it, below the untilted count."""
     E = np.linspace(0.0, e_max_cm, 2001)[1:]                  # Whitten-Rabinovitch's correction is singular at E = 0
     _, log_rho = whitten_rabinovitch(freqs_cm, E)

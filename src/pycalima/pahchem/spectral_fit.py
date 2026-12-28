@@ -2,7 +2,7 @@
 
 Band ratios over an observer's continuum cannot be compared with model bands:
 a spline through fixed anchors removes part of the model's own emission as
-well (pahchem-spec.md, "Review findings"). This module fits the spectrum
+well (docs/physics/pah-photophysics/emission.md, fitting). This module fits the spectrum
 itself instead:
 
     I_nu(nu) = sum_s w_s P_s(nu; conditions) + sum_k c_k B_k(nu),
@@ -18,7 +18,10 @@ itself instead:
 The fit decides how much broad emission is PAH band wings and how much is
 continuum, by the same rule for every model. The knot spacing is the
 continuum-recipe systematic. Band fluxes of the fitted PAH component are
-derived quantities (``Population.band_fluxes`` with the fitted weights).
+derived quantities (``Population.band_fluxes`` with the fitted weights, or
+``window_fluxes`` of the component on an unmasked grid,
+``Grid.build(masked_um=())``: on the masked grid the windows lose their masked
+bins).
 
 The data are binned onto a uniform wavenumber grid (``Grid``; 2.5 cm^-1, far
 finer than the 15 cm^-1 bands). Each bin weighs the same, so every cm^-1
@@ -66,7 +69,8 @@ class Grid:
         for k, (lo, hi) in enumerate(segments_um):
             nu = np.arange(1e4 / hi + 0.5 * step_cm, 1e4 / lo, step_cm)
             lam = 1e4 / nu
-            keep = ~np.any([(lam >= a) & (lam <= b) for a, b in masked_um], axis=0)
+            keep = (~np.any([(lam >= a) & (lam <= b) for a, b in masked_um], axis=0) if len(masked_um)
+                    else np.ones(nu.size, dtype=bool))
             nus.append(nu[keep])
             segs.append(np.full(int(keep.sum()), k))
         return cls(np.concatenate(nus), np.concatenate(segs), float(step_cm))
@@ -124,6 +128,11 @@ class BandShape:
     The default is pahchem's previous convention (one -15 cm^-1 shift, 15 cm^-1
     Lorentzians). Shifts and widths stand for the anharmonic red-shift and
     broadening at the emission temperature, shared by every molecule.
+
+    Fit-only: it cannot express the band conventions (``band_conventions``). Modes outside its classes (< 600 and
+    1800-2600 cm^-1) take ``shift_cc`` and ``fwhm_rest`` (the conventions give them no shift and FWHM 5), and it has no
+    pseudo-Voigt and no temperature dependence. The fixed-convention columns are ``Population.spectra`` under the
+    population's convention (``fit_pdrs4all_spectra.py --band-convention``); under legacy they equal this default's.
     """
 
     shift_ch: float = -15.0
@@ -254,31 +263,48 @@ def shaped_spectrum(freqs_cm, strength, nu_cm, shape=BandShape()):
 
 
 def window_fluxes(grid, spectrum, windows_um):
-    """{band: integral of ``spectrum`` over the window} on the grid (masked bins excluded)."""
-    lam = grid.lam_um
-    return {b: float(spectrum[(lam >= lo) & (lam <= hi)].sum() * grid.step_cm) for b, (lo, hi) in windows_um.items()}
+    """{band: integral of ``spectrum`` over the window} on the grid: the trapezoid over each run of contiguous bins, the
+    window's edge cells taken in part (linear between the bins, as ``family_emission.band_fluxes``; topic 8 review L4:
+    an inclusive rectangle before, +-1 % at the edges). Masked bins and the gaps between segments are excluded: for a
+    model, take an unmasked grid, ``Grid.build(masked_um=())``."""
+    order = np.argsort(grid.nu)
+    g, y = grid.nu[order], np.asarray(spectrum, dtype=float)[order]
+    breaks = np.nonzero(np.diff(g) > 1.5 * grid.step_cm)[0] + 1
+    runs = np.split(np.arange(g.size), breaks)
+    out = {}
+    for b, (lo, hi) in windows_um.items():
+        tot = 0.0
+        for r in runs:
+            a, c = max(1e4 / hi, g[r[0]]), min(1e4 / lo, g[r[-1]])
+            if c > a:
+                x = np.concatenate([[a], g[r][(g[r] > a) & (g[r] < c)], [c]])
+                tot += float(np.trapezoid(np.interp(x, g[r], y[r]), x))
+        out[b] = tot
+    return out
 
 
 def molecule_table(pop, env, nu_cm, index=None):
     """``ModeTable`` of the molecules ``index`` (all if None) at ``env``: each column one molecule, the modes of
-    its charge and hydrogenation states weighted by ``Population.emission_weights`` and G0, and those of the deposits
-    the bases do not hold (``Population.deposit_modes``) (``molecule_spectra`` without the band shape)."""
-    from pycalima.pahchem.population import field_shape
-
-    fs = field_shape(env)
+    its charge and hydrogenation states weighted by ``Population.emission_weights`` and G0, those of the deposits
+    the bases do not hold (``Population.deposit_modes``), those of the states below the ladder (``Population.deep_modes``)
+    and those of the joint chain's super-hydrogenated states at shifted thresholds (``Population.superh_mode_table``)
+    (``molecule_spectra`` without the band shape)."""
+    fs = pop.cell_shape(env)             # the cell's shape as the population reads it (cosmic rays' UV, passages)
     W = pop.emission_weights(env)
     dep = pop.deposit_modes(env)
+    deep = pop.deep_modes(env)
+    superh = pop.superh_mode_table(env)
     idx = range(len(pop.library)) if index is None else index
     cols = []
     for s in idx:
         mol = pop.library[s]
         col = []
         for z in pop._live_charges(mol, fs):           # states the field cannot reach have f = 0 and no basis
-            for k, (f_, e_) in enumerate(pop._state_modes(pop.basis(mol, z, fs))):
+            for k, modes in enumerate(pop._member_modes(pop.basis(mol, z, fs))):
                 w = W[s, z - pop.zmin, k]
-                if f_.size and w > 0.0:
-                    col.append((f_, env.g0 * w * np.asarray(e_, dtype=float)))
-        cols.append(col + dep.get(s, []))
+                if modes and w > 0.0:
+                    col.extend((f_, env.g0 * w * np.asarray(e_, dtype=float)) for f_, e_ in modes)
+        cols.append(col + dep.get(s, []) + deep.get(s, []) + superh.get(s, []))
     return ModeTable(cols, nu_cm)
 
 
@@ -296,9 +322,9 @@ def state_table(pop, fshape, nu_cm):
     cols, index = [], []
     for s, mol in enumerate(pop.library):
         for z in pop._live_charges(mol, fshape):
-            for k, m in enumerate(pop._state_modes(pop.basis(mol, z, fshape))):
-                if m[0].size:
-                    cols.append([m])
+            for k, modes in enumerate(pop._member_modes(pop.basis(mol, z, fshape))):
+                if modes:
+                    cols.append(modes)
                     index.append((s, z - pop.zmin, k))
     return ModeTable(cols, nu_cm), np.array(index, dtype=np.int64).reshape(-1, 3)
 
@@ -330,8 +356,12 @@ def fit_band_shape(observed, grid, pop, env, keep, continuum_columns, start=Band
        shape;
     3. repeat until the active set is stable (or ``max_rounds``).
 
-    The profile kind (``start.profile``) is held fixed.
+    The profile kind (``start.profile``) is held fixed. Warns when a shape fit stops unconverged
+    (``least_squares``' success) or when ``max_rounds`` ends with the active set still changing (clean-up topic 8,
+    C4); ``converged`` on the returned fit records both.
     """
+    import warnings
+
     from scipy.optimize import least_squares
 
     names = list(SHAPE_BOUNDS)
@@ -340,11 +370,13 @@ def fit_band_shape(observed, grid, pop, env, keep, continuum_columns, start=Band
     kept = np.flatnonzero(keep)
     shape = start
     active_prev = None
+    converged, settled = True, False
     for _ in range(max_rounds):
         P = molecule_spectra(pop, env, grid.nu, shape, kept).T
         fit = fit_spectrum(observed, P, continuum_columns)
         active = kept[fit.weights > 0]
         if active_prev is not None and set(active) == set(active_prev):
+            settled = True
             break
         active_prev = active
         ok = np.isfinite(observed)
@@ -359,9 +391,16 @@ def fit_band_shape(observed, grid, pop, env, keep, continuum_columns, start=Band
         x0 = np.clip(np.array([getattr(shape, k) for k in names], dtype=float), lo + 1e-6, hi - 1e-6)
         res = least_squares(residual, x0, bounds=(lo, hi), diff_step=1e-3, x_scale=np.full(len(names), 5.0),
                             max_nfev=200)
+        if not res.success:
+            converged = False
+            warnings.warn(f"fit_band_shape: the shape fit did not converge ({res.message})", stacklevel=2)
         shape = BandShape(**dict(zip(names, res.x)), profile=start.profile)
+    if not settled:
+        converged = False
+        warnings.warn(f"fit_band_shape: the active set still changed after max_rounds = {max_rounds}", stacklevel=2)
     P = molecule_spectra(pop, env, grid.nu, shape, kept).T
     fit = fit_spectrum(observed, P, continuum_columns)
+    fit.converged = converged
     w = np.zeros(len(pop.library))
     w[kept] = fit.weights
     fit.weights = w
@@ -376,6 +415,7 @@ class SpectralFit:
     cont: np.ndarray             # fitted continuum on the grid
     rms: float                   # rms residual / mean observed intensity
     sse: float                   # sum of squared residuals
+    converged: bool = True       # ``fit_band_shape``: the shape fit converged and its active set settled
 
 
 if HAVE_NUMBA:

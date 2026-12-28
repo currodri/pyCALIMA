@@ -230,21 +230,55 @@ def photo_loss_on_grid(nc, j, zc, temperature="dl01", chi_grid=CHI_GRID, acetyle
     return np.array(out)
 
 
-def _cache_path(temperature):
-    """The on-disk table, keyed on the source of shiva.py and this module: any
-    edit to the code that computes it invalidates the cache."""
-    import hashlib
-    from pathlib import Path
+# The modules whose source keys the photo-loss table cache: the table integrates
+# shiva's rates over fields.mathis1983 with dos/energy_me/photo/rates kernels,
+# heats with shiva.c_abs (pah_oppacity on the LD01 tables) and takes Y_ion from
+# shiva.y_ion_wd01 (dust_charging's WD01 yield on the DL84 graphite constants read by
+# dust_oppacity), so an edit to any of them must invalidate a stored table (a version
+# constant would be forgotten). Full module paths.
+CACHE_KEY_MODULES = tuple(f"pycalima.pahchem.{m}" for m in ("shiva", "murga2022", "fields", "dos", "energy_me", "rates",
+                                                             "photo")) + (
+    "pycalima.models.dust_charge.dust_charging", "pycalima.models.PAH_radiation.pah_oppacity",
+    "pycalima.models.dust_radiation.dust_oppacity")
 
-    src = Path(shiva.__file__).read_bytes() + Path(__file__).read_bytes()
-    key = hashlib.sha1(src).hexdigest()[:12]
+
+def cache_key_files():
+    """The data files the table reads, whose bytes key the cache with ``CACHE_KEY_MODULES``: the LD01 PAH efficiency
+    tables (shiva.c_abs) and the DL84 graphite dielectric functions (shiva.y_ion_wd01)."""
+    from pycalima._paths import get_optical_props_path
+    from pycalima.models.PAH_radiation.pah_oppacity import PATH_OPTICS
+
+    dl84 = Path(get_optical_props_path("draine_lee_1984"))
+    return (Path(PATH_OPTICS) / "li_draine_2001" / "PAHion_30", Path(PATH_OPTICS) / "li_draine_2001" / "PAHneu_30",
+            dl84 / "callindex.out_CpeD03_0.10", dl84 / "callindex.out_CpaD03_0.10")
+
+
+def _cache_key():
+    """sha1 (12 hex) of the source of every module in ``CACHE_KEY_MODULES`` and of the bytes of ``cache_key_files()``."""
+    import hashlib
+    import importlib
+
+    h = hashlib.sha1()
+    for name in CACHE_KEY_MODULES:
+        h.update(Path(importlib.import_module(name).__file__).read_bytes())
+    for path in cache_key_files():
+        h.update(path.read_bytes())
+    return h.hexdigest()[:12]
+
+
+def _cache_path(temperature):
+    """The on-disk table, keyed on the source of the modules that compute it
+    (``CACHE_KEY_MODULES``) and the data files it reads (``cache_key_files``): any
+    edit to them invalidates the cache."""
     d = _paths.get_dataset_cache_dir() / "pahchem" / "murga2022"
     d.mkdir(parents=True, exist_ok=True)
-    return d / f"pahchem_photo_loss_{temperature}_{key}.npz"
+    return d / f"pahchem_photo_loss_{temperature}_{_cache_key()}.npz"
 
 
 def photo_loss_table(a_cm, temperature="dl01", cache=True, progress=None):
     """R[size, bin, class, chi] [H atoms s^-1] for the size bins ``a_cm``; cached."""
+    import os
+
     path = _cache_path(temperature)
     if cache and path.exists():
         with np.load(path) as d:
@@ -258,7 +292,10 @@ def photo_loss_table(a_cm, temperature="dl01", cache=True, progress=None):
         if progress:
             progress(f"  size {a * 1e8:.1f} A done")
     if cache:
-        np.savez(path, R=R, a_cm=np.asarray(a_cm), chi=CHI_GRID)
+        # atomic: a reader never sees a half-written table
+        tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.npz")
+        np.savez(tmp, R=R, a_cm=np.asarray(a_cm), chi=CHI_GRID)
+        os.replace(tmp, path)
     return R
 
 

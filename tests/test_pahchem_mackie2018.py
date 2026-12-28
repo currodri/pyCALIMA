@@ -4,6 +4,7 @@ polyad's uncoupled limit, and 6H-pyrene's CH stretches against their supplement 
 import numpy as np
 import pandas as pd
 import pytest
+from _gates import record_gate
 
 from pycalima import _paths
 from pycalima.pahchem import mackie2018 as M
@@ -32,7 +33,10 @@ def test_an_uncoupled_polyad_keeps_its_states():
 
 
 def test_6h_pyrene_ch_stretches_are_mackie18s_cascade():
-    """Regression gate at the 2026-10-21 level: rms of the peak-normalised 2800-3150 cm^-1 spectrum."""
+    """Regression gate at the 2026-10-21 level: rms of the peak-normalised 2800-3150 cm^-1 spectrum. The limits
+    0.13 (3 eV) and 0.15 (9 eV) are those regression levels, not a published agreement: the paper gives no
+    uncertainty for its cascade spectra, and the module omits their Darling-Dennison polyads and Wang-Landau
+    sampling (stated simplifications)."""
     from pycalima._datasets import get_dataset
     from pycalima.pahchem import vpt2
 
@@ -43,7 +47,13 @@ def test_6h_pyrene_ch_stretches_are_mackie18s_cascade():
     nu = vpt2.fundamentals(ff.omega, vpt2.anharmonic_constants(ff))
     inten = M.intensities(ff, nu, 336)
     grid = np.linspace(2800, 3150, 1401)
+    got = {}
     for ev, limit in ((3, 0.13), (9, 0.15)):
         s = M.run(ff, float(ev), inten).spectrum_distribution(grid)
         m = d[(d.molecule == "123678-hexahydropyrene") & (d.e_uv_ev == ev)]
-        assert np.sqrt(np.mean((np.interp(m.nu_cm, grid, s / s.max()) - m.intensity) ** 2)) < limit, ev
+        got[ev] = (np.sqrt(np.mean((np.interp(m.nu_cm, grid, s / s.max()) - m.intensity) ** 2)), limit)
+        record_gate(f"mackie2018_6h_pyrene_{ev}eV", got[ev][0], kind="regression", paper="Mackie+18",
+                    target="supplement cascade spectra, CH stretches", quantity="rms of the peak-normalised spectrum",
+                    tolerance=f"< {limit} (2026-10-21 level)", paper_uncertainty="none stated")
+    for ev, (rms, limit) in got.items():          # every value recorded before the first assert
+        assert rms < limit, ev

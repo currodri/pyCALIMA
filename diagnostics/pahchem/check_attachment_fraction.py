@@ -65,7 +65,7 @@ def params_for(name, mol):
 def molecule_job(job):
     """(quantities (T, psi, 5), f(Z) (T, psi, 4)) of one molecule from its own table; as check_wd01_per_size.molecule_job plus f(Z)."""
     mol, params = job
-    k = G.molecule_kernels((mol, params, photo.PHOTOELECTRON_PARTITION, G.rg.DEFAULT_GROUP_L0, G.rg.DEFAULT_GROUP_L1, G.N_E_PER_GROUP, G.LT))
+    k = G.molecule_kernels((mol, params, G.rg.DEFAULT_GROUP_L0, G.rg.DEFAULT_GROUP_L1, G.N_E_PER_GROUP, G.LT))
     tab = G.PAHGroupTable(G.combine([k], np.array([1.0]), G.rg.DEFAULT_GROUP_L0, G.rg.DEFAULT_GROUP_L1, G.N_E_PER_GROUP, G.rg.TS_GRID, G.LT,
                                     mol.name, ""))
     zs = np.array(G.CHARGES, dtype=float)

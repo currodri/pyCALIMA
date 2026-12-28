@@ -1,6 +1,9 @@
 """Tabulate or track the hydrogen of PAHs? Timescales, fast charge, a one-scalar closure, parcels.
 
-The PAH half of test P2 of the carbon-carrier plan (the a-C(:H) half is ``gsd.hydrogen``). A PAH family is a (Z, N_H)
+**GSD-facing, no RAMSES reader** (clean-up topic 9, G2, the user's D2: kept for the GSD tests and diagnostics).
+
+A diagnostic: no RAMSES path since 2026-11-24 (RAMSES solves the PAH hydrogenation in equilibrium per cell); kept for
+the paused GSD side and the studies in diagnostics/gsd/. The PAH half of test P2 of the carbon-carrier plan (the a-C(:H) half is ``gsd.hydrogen``). A PAH family is a (Z, N_H)
 ``network.PAHNetwork`` (``baseline.BaselineModel.network``, ``montillaud13.Montillaud13.network``, ...); these tools
 ask of it what a RAMSES bin that stores only M_C and M_H needs to know:
 
@@ -28,6 +31,7 @@ from dataclasses import dataclass
 import numpy as np
 import scipy.linalg
 
+from pycalima.pahchem.hydrogen_observables import ch_counts
 from pycalima.pahchem.network import PAHNetwork, gth_stationary
 
 YR = 3.15576e7
@@ -103,20 +107,21 @@ def observables(net, f, nh0):
 
     - x: <N_H> / N_H0; f_intact, f_superh, f_bare: shares at N_H = N_H0, > N_H0, = 0;
     - f_cation: share at Z > 0; z_mean: <Z>;
-    - r_ali: aliphatic over aromatic CH, each extra H making a CH2 out of an aromatic CH (2 aliphatic CH, one
-      aromatic CH less): a 3.4/3.3 um proxy with one band strength per bond and one emission weight per state;
+    - r_ali: aliphatic over aromatic CH (``hydrogen_observables.ch_counts``: each extra H makes a CH2 out of an
+      aromatic CH, 2 aliphatic CH and one aromatic CH less, until no aromatic CH is left; clipped since clean-up topic
+      5b, F-4, when C24's deep chain at +24 gave a negative aromatic count): a 3.4/3.3 um proxy with one band strength
+      per bond and one emission weight per state;
     - h2: H2 released per PAH per s."""
     f = np.asarray(f, float)
     nh = np.array(net.nh_values)
     z = np.array(net.charges)
     p = f.sum(axis=-2)
     fz = f.sum(axis=-1)
-    extra = np.maximum(nh - nh0, 0)
-    aro = np.minimum(nh, nh0) - extra
+    aro, ali = ch_counts(nh, nh0)
     h2 = sum(q.h2_released * (f * q.rate).sum(axis=(-2, -1)) for q in net.processes)
     return {"x": p @ nh / nh0, "f_intact": p[..., nh == nh0].sum(axis=-1), "f_superh": p[..., nh > nh0].sum(axis=-1),
             "f_bare": p[..., 0], "f_cation": fz[..., z > 0].sum(axis=-1), "z_mean": fz @ z,
-            "r_ali": (p @ (2 * extra)) / np.maximum(p @ aro, 1e-300), "h2": np.asarray(h2, float)}
+            "r_ali": (p @ ali) / np.maximum(p @ aro, 1e-300), "h2": np.asarray(h2, float)}
 
 
 def evolve(net, f0, times):
@@ -153,34 +158,35 @@ def settling_time(times, y, frac=0.9, y_inf=None):
 def population_chains(pop, env):
     """[PAHNetwork] of the hydrogenation chain of every molecule of ``pop`` (a ``population.Population``) at ``env``.
 
-    The chain is the population's own (``Population._chain_distributions``): N_H = 0 ... N_H0 at Z = 0 only, its
-    H and H2 loss and H addition averaged over the intact molecule's charge fractions, with the deposits, the
-    protons past an emission-limited ladder top and the hot ions' knock-outs. Its steady state is the population's
-    (tests/test_pahchem_hydrogen_tracking.py). It has no super-hydrogenated states, and its charge is the intact
-    molecule's at every N_H. ``Population.joint_networks`` (``Params.hydrogen_chain = "joint"``) gives the joint
-    (Z, N_H) networks instead, with super-hydrogenated states and a charge per N_H."""
+    The chain is the population's own (``Population._chain_distributions``, its rates from ``Population._chain_terms``):
+    N_H = 0 ... N_H0 at Z = 0 only, N_H0's H and H2 loss averaged over the intact molecule's charge fractions and the rest
+    (H addition included) over the dehydrogenated molecules' (``Population._charge_deh``, clean-up topic 5a D1), with
+    the deposits, the protons past an emission-limited ladder top and the hot ions' knock-outs. Its steady state is the
+    population's (tests/test_pahchem_hydrogen_tracking.py). It has no super-hydrogenated states, and one set of charge
+    fractions below N_H0. ``Population.joint_networks`` (``Params.hydrogen_chain = "joint"``) gives the joint
+    (Z, N_H) networks instead, with super-hydrogenated states and a charge per N_H. With ``Params.loss_products =
+    "sequential"`` the loss events by outcome (``Population._h_jump_rates``: n H removed, h of them as H2), each a
+    process "loss of n H (h as H2)" of dN_H = -n (clean-up topic 8, E2; "H loss" and "H2 loss" are n = 1 and one H2)."""
     from pycalima.pahchem import population as P
 
-    f = pop.charge_matrix(env)
-    shape = P.field_shape(env)
-    tab_h, tab_h2, _, tab_hp = pop._ladders(shape)
-    lh = np.einsum("sz,szk->sk", f, pop._interp_g0(tab_h, env.g0, shape) + pop._interp_g0(tab_hp, env.g0, shape))
-    lh2 = np.einsum("sz,szk->sk", f, pop._interp_g0(tab_h2, env.g0, shape))
-    dlh, dlh2, _, dlhp = pop._deposit_losses(env, f)
-    lh, lh2 = lh + dlh + dlhp, lh2 + dlh2
-    k_add = np.einsum("sz,sz->s", f, pop._addition_rates(env))
-    routed = pop._routed()
-    per_mol = (np.where(routed, (f * pop._past_top(env, pop._single_up(env))[1]).sum(axis=1), 0.0)
-               if routed.any() else np.zeros(len(pop.library)))
-    hot = pop._hot_rates(env)
-    per_h = (f * hot["knockout_h"]).sum(axis=1) if hot is not None else np.zeros(len(pop.library))
+    lh, lh2, k_add, per_mol, per_h = pop._chain_terms(env)
+    jumps = pop._h_jump_rates(env, lh, lh2, per_mol, per_h) if pop.p.loss_products == "sequential" else None
     out = []
     for s, mol in enumerate(pop.library):
-        kH, kH2 = P._chain_rates(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], per_mol[s], per_h[s])
         nh = np.arange(mol.nh + 1)
         net = PAHNetwork((0,), nh)
-        net.add("H loss", kH[None, :], dnh=-1)
-        net.add("H2 loss", kH2[None, :], dnh=-2, h2_released=1)
+        if jumps is None:
+            kH, kH2 = P._chain_rates(mol.nh, mol.edges.get("solo", 0), lh[s], lh2[s], per_mol[s], per_h[s])
+            net.add("H loss", kH[None, :], dnh=-1)
+            net.add("H2 loss", kH2[None, :], dnh=-2, h2_released=1)
+        else:
+            K = jumps[s]
+            net.add("H loss", K[:, 0, 0][None, :], dnh=-1)
+            net.add("H2 loss", K[:, 1, 1][None, :], dnh=-2, h2_released=1)
+            for n in range(1, K.shape[1] + 1):
+                for h in range(K.shape[2]):
+                    if (n, h) not in ((1, 0), (2, 1)) and K[:, n - 1, h].any():
+                        net.add(f"loss of {n} H ({h} as H2)", K[:, n - 1, h][None, :], dnh=-n, h2_released=h)
         net.add("H addition", np.where(nh < mol.nh, k_add[s], 0.0)[None, :], dnh=+1)
         out.append(net)
     return out

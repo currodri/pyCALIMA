@@ -1,16 +1,24 @@
-"""Photoionisation of nine small neutral PAHs (C13-C20), 7-22 eV: Hrodmarsson et al. 2025, A&A 698, A202.
+"""Photoionisation of nine small neutral PAHs (C13-C20), 7-22 eV: Hrodmarsson et al. 2025, A&A 698, A202
+(doi:10.1051/0004-6361/202554245).
 
 SOLEIL DESIRS with the DELICIOUS III i2PEPICO spectrometer. The data (Zenodo 10.5281/zenodo.15271348, deposited by
 Verstraete et al., CC BY 4.0; ``calima-fetch-data fetch hrodmarsson2025-pes``, fetched, not bundled for its size) hold
 per molecule the photoelectron matrices (counts per photon-energy bin and electron kinetic-energy bin) and the
-total ion yields, both corrected for the photon flux.
+total ion yields, both corrected for the photon flux (a Si photodiode, their Sect. 2; the yields carry no absolute
+scale).
 
 - ``molecule``: the matrix and the total ion yield of one molecule, on bin centres.
 - ``mean_share``: <KE>/(hv - IE) per photon-energy bin (``photo.PARTITION_NODES`` come from these above 13.6 eV).
+- ``share_by_excess``: the mean over the nine molecules of <KE>/(hv - IE) at given excess energies
+  (``photo.PARTITION_EXCESS``, the opt-in ``Params.photoelectron_partition`` "hrodmarsson25").
 - ``ionisation_cross_section``: the total ion yield scaled to ``peak`` Mb per C on the 17 eV maximum, as the paper
-  does (their Fig. 4, 22 Mb/C after Malloci's TD-DFT). The scale is an assumption, the shape is measured.
+  does (their Fig. 4 caption and Sect. 4, 22 Mb/C after Malloci+11's TD-DFT). The scale is their choice, the shape is
+  measured.
 
-``IE`` holds the paper's Table 2 adiabatic ionisation energies. Phenanthrene's sample ran out at high photon
+``IE`` holds the paper's Table 2 ionisation energies (column "IEad"; checked against the paper at clean-up topic 10,
+2026-12-27). They are the maxima of the first photoelectron band, "close to the adiabatic value" (their Sect. 3.1),
+on a ~0.1 eV energy step. Note: perylene, corannulene, fluoranthene and fluorene differ from West+18's by 0.04, 0.07,
+0.055 and 0.015 eV; the differences are the paper's own (its Table 2 "Others" column). Phenanthrene's sample ran out at high photon
 energy (their Sect. 3.2), so its yield has no usable 17 eV scale (``DEPLETED``).
 """
 from __future__ import annotations
@@ -98,6 +106,32 @@ def mean_share(name, root=None):
     ie = IE[name][0]
     k = m["hv_pes"] > ie + 0.5
     return m["hv_pes"][k], mean[k] / (m["hv_pes"][k] - ie)
+
+
+#: the excess energies hv - IE [eV] of ``share_by_excess`` (``photo.PARTITION_EXCESS``), and the half-width of the
+#: photon-energy bins averaged about each [eV]
+EXCESS_NODES_EV, EXCESS_HALF_WIDTH_EV = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0), 0.12
+
+
+def share_by_excess(nodes=EXCESS_NODES_EV, half_width=EXCESS_HALF_WIDTH_EV, names=tuple(IE), root=None):
+    """(excess [eV], <KE>/(hv - IE)) at each of ``nodes``: per molecule the mean share over its photon-energy bins with
+    |hv - IE - node| <= ``half_width``, then the unweighted mean over ``names`` (all nine by default: the photoelectron
+    matrices are complete at these energies, Phenanthrene's depletion is at high photon energy). At fixed excess the
+    nine show no size trend (C13-C20); the share falls with excess in every one."""
+    rows = []
+    for name in names:
+        m = molecule(name, root)
+        P = np.clip(m["matrix"], 0.0, None)
+        mean = (P @ m["ke"]) / np.maximum(P.sum(axis=1), 1e-300)
+        ex = m["hv_pes"] - IE[name][0]
+        row = []
+        for x in nodes:
+            k = np.abs(ex - x) <= half_width
+            if not k.any():
+                raise ValueError(f"{name}: no photon-energy bin within {half_width} eV of an excess of {x} eV")
+            row.append(float(np.mean(mean[k] / ex[k])))
+        rows.append(row)
+    return np.asarray(nodes, dtype=float), np.mean(rows, axis=0)
 
 
 def ionisation_cross_section(name, peak_mb_per_c=22.0, root=None):

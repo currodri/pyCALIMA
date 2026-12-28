@@ -64,12 +64,12 @@ The `models.photolysis_model` key selects the table:
   the C$_2$-loss rate on (log $G_0$, log $n_{\rm H}$, log $T$, log $x_e$).
   The kernel passes `local_Tk` and `local_ne/local_nH`, and out-of-range
   coordinates are clamped to the table edges. The physics is in
-  {doc}`pahchem-spec`.
+  {doc}`pah-photophysics/index`.
 
 :::{note}
 `pah_sputtering_model` and `cluster_evaporation_model` are parsed but not
 read: each has a single kernel. The RAMSES Fortran does not yet read the
-`pahchem` table ({doc}`pahchem-spec`, M6).
+`pahchem` table ({doc}`pah-photophysics/numerics`).
 :::
 
 ### How the table is built

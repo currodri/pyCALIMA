@@ -1,6 +1,6 @@
 """The Octopus TD-DFT cross-section library of PAHs as sigma(E, N_C, Z), 0.02 eV to 10 keV.
 
-The library is 92 real-time TD-DFT calculations (docs/physics/pahchem-uv-absorption.md): pyrene, coronene and ovalene (C16, C24, C32;
+The library is 92 real-time TD-DFT calculations (docs/physics/pah-photophysics/absorption.md): pyrene, coronene and ovalene (C16, C24, C32;
 charges -1 to +2), eight non-compact isomers of C24-C42 (charges -1 to +2), and the circumcoronene family with non-compact isomers
 (C54, C96, C150, C216; charges -1 to +2). The spectra are
 assembled to 10 keV by ``diagnostics/pahchem/octopus/build_library.py`` and stored per carbon atom in
@@ -15,15 +15,27 @@ assembled to 10 keV by ``diagnostics/pahchem/octopus/build_library.py`` and stor
   geometry: coronene a triplet, the others closed-shell singlets); ``proxy`` flags an anchor that takes another charge's, none now;
 - the hydrogen count does not enter. Above ~80 eV, where H 1s adds to the atomic sum, the spectra carry the library's mean H/C.
 
-Two options select what the anchors are. ``positions``: ``"shifted"`` (default) moves the neutrals' bands below 6 eV up by 0.4 eV
-(ad hoc, docs section 5); ``"tdlda"`` keeps TD-LDA's positions. ``structure``: ``"mixed"`` (default) uses the equal-weight mean over every
+Two options select what the anchors are. ``positions``: ``"shifted"`` (default) moves the neutrals' bands below 6 eV up by 0.4 eV,
+calibrated to measured band positions: mean -0.03 eV, RMS 0.18 eV on 7 bands in pyrene, ovalene and HBC (TD-LDA's own: -0.43 /
+0.46 eV; docs/physics/pah-photophysics/absorption.md). A per-molecule hybrid derivation (B3LYP sTD-DFT minus TD-LDA,
+diagnostics/pahchem/octopus/derive_neutral_shift.py, clean-up topic 2) was tried and failed its gate: the window centroid is
+unstable for coronene, ovalene and C42H16 (-1.2 to -1.6 eV), the other 21 neutrals give +0.06 to +0.43 eV, and it never beat
+the uniform shift. ``"tdlda"`` keeps TD-LDA's positions. ``structure``: ``"mixed"`` (default) uses the equal-weight mean over every
 library molecule of a size (the C24-C42 isomers and the five C54, four C96 and two C150 ones; at C16 only pyrene exists, so it equals
 ``"compact"`` there; C42H24_3973 is missing, its +1 state never ran), ``"compact"`` the circumcoronene family alone. No compact C42 was run: that anchor is interpolated from C32 and
 C54.
 
-**Accuracy of the rule** (docs section 4e): predicting a held-out size from its two neighbours reproduces the per-carbon absorption rates
-of the Mathis, Draine 1978 and stellar fields to 2-8 % for C54 and above, up to ~14 % (38 % for a 6000 K blackbody) at C24. The isomer
-structure changes the rates at one size by 5-47 %. (Before the small dications were run, the cation stood in for them: that proxy was
+**Accuracy of the rule** (leave-one-out, clean-up topic 2 check c04, 2026-12-13): predicting a held-out anchor from its two
+neighbours, on the population's photon grid from 1 eV, the per-carbon absorption rate is off by
+
+- <= 3 % in a far-UV field (Kurucz 40 000 K), and the f at 5-13.6 eV by <= 4 %;
+- <= 15 % (compact) and <= 18 % (mixed) in Draine + old stars and in the Mathis field, where light below 5 eV counts;
+- up to ~3-4x for neutrals in a 3000 K blackbody (the f at 1-5 eV by up to 37 % compact, 61 % mixed): mixing two absorption
+  edges at different gap energies gives a two-step edge, not a shifted one.
+
+Leaving an anchor out doubles the gap the rule bridges (C54 is predicted from C42 and C96), so these are upper bounds on the error
+in use. (The "2-8 % for C54 and above" stated here before 2026-12-13 did not hold: the old page's own table gave 0.71-1.22 in the
+Mathis field.) The isomer structure changes the rates at one size by 5-47 %. (Before the small dications were run, the cation stood in for them: that proxy was
 4-28 % low in the Mathis field and within 3 % above 13.6 eV.)
 """
 from __future__ import annotations
@@ -85,6 +97,50 @@ def per_carbon(nc, charge, energy_ev, positions="shifted", structure="mixed", pa
     return np.interp(np.asarray(energy_ev, dtype=float), t["energy_ev"], s, left=0.0, right=0.0)
 
 
+#: the cations' and dications' recurrent-fluorescence levels, per library molecule (build_library.py ``--rf-levels``)
+RF_LEVELS_FILE = ("pahchem", "pah_uv_rf_levels.npz")
+
+
+@lru_cache(maxsize=1)
+def _rf_table():
+    with np.load(_paths.get_external_data_path(*RF_LEVELS_FILE)) as t:
+        return {k: t[k] for k in ("label", "nc", "compact", "level_mol", "level_z", "level_e_ev", "level_f")}
+
+
+def rf_levels(nc, charge, structure="mixed") -> tuple:
+    """Recurrent-fluorescence levels ((E_n [eV], f), ...) of a cation (Z >= +1; Z >= +3 takes the dication's) with ``nc``
+    carbon atoms, from the levels of the library's molecules (clean-up topic 2, C2): each molecule's own, read off its
+    spectrum with shoulders split (build_library.rf_level_table), so neither the isomer average nor the interpolation in
+    N_C blends bands.
+
+    The molecules of ``structure`` ("compact": the circumcoronene family; "mixed": every molecule) at the two library
+    sizes around ``nc`` all contribute their levels, f scaled to ``nc`` carbons, divided by the number of molecules of
+    that size, and weighted in ln N_C as ``per_carbon`` weights the spectra (outside C16-C216 the nearest size alone).
+    The summed f, and so the k_RF a single level would give, varies smoothly with N_C. Compact C42 has no molecule:
+    C32 and C54 bracket it, which is ``per_carbon``'s interpolated compact C42 anchor, too.
+    """
+    if structure not in STRUCTURES:
+        raise ValueError(f"structure must be one of {STRUCTURES}, not {structure!r}")
+    if int(charge) < 1:
+        raise ValueError(f"the RF level table has cations only (Z >= +1), not {charge}")
+    t = _rf_table()
+    q = min(int(charge), int(t["level_z"].max()))
+    member = np.ones(t["nc"].size, dtype=bool) if structure == "mixed" else t["compact"]
+    sizes = np.unique(t["nc"][member]).astype(float)
+    n = float(np.clip(nc, sizes[0], sizes[-1]))
+    i = int(min(np.searchsorted(sizes, n, side="right") - 1, len(sizes) - 2))
+    w = (np.log(n) - np.log(sizes[i])) / (np.log(sizes[i + 1]) - np.log(sizes[i]))
+    out = []
+    for size, weight in ((sizes[i], 1.0 - w), (sizes[i + 1], w)):
+        if weight <= 0.0:
+            continue
+        mols = np.nonzero(member & (t["nc"] == size))[0]
+        k = np.isin(t["level_mol"], mols) & (t["level_z"] == q)
+        scale = weight * float(nc) / size / mols.size
+        out += [(float(e), float(f) * scale) for e, f in zip(t["level_e_ev"][k], t["level_f"][k])]
+    return tuple(sorted(out))
+
+
 def sigma_library(nc, charge, energy_ev, positions="shifted", structure="mixed", path=None) -> np.ndarray:
     """The absorption cross section of a PAH with ``nc`` carbon atoms and charge ``charge`` [cm^2]: ``nc`` times ``per_carbon``."""
     return nc * per_carbon(nc, charge, energy_ev, positions, structure, path)
@@ -106,7 +162,10 @@ def sigma_k_shell(nc, energy_ev, path=None) -> np.ndarray:
     """The C 1s part of ``sigma_library`` [cm^2], as ``build_library.sigma_1s`` adds it to every anchor: Verner's atomic C 1s
     (``wdb06_atomic``, 291 eV step) times ``nc``, or, when the anchors carry the measured edge (``k_edge``), the pyrene curve per
     carbon to its last point (296 eV; the 1s -> pi* resonances from 284 eV) and then the atom plus the excess at that point,
-    fading to zero by K_BLEND_END_EV. The same for every charge."""
+    fading to zero by K_BLEND_END_EV. The same for every charge.
+
+    The continuation starts from the mean of the curve's last 0.3 eV, not its last point: a +2.2 % step at 295.92 eV, the same
+    in the anchor file (cosmetic; clean-up topic 2, F7)."""
     from pycalima.models.dust_charge import wdb06_atomic as W
     from pycalima.pahchem import malloci2007 as M
 

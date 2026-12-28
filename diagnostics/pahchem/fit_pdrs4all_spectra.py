@@ -37,9 +37,15 @@ stretch, CC and CH oop modes, and FWHMs for the CH stretch and the rest, shared
 by all molecules (``spectral_fit.fit_band_shape``), Lorentzian and Gaussian
 each. Per template the shape is fitted at the middle cell, the conditions are
 scanned with that shape, and the shape is refitted at the best cell and the
-scan repeated. Band ratios are then measured on the fitted PAH spectrum.
+scan repeated. Band ratios are then measured on the fitted PAH spectrum, evaluated on an unmasked grid (clean-up
+topic 8, C1: on the masked grid the windows with masked gas lines or artefacts lost 2-30 %).
 
-    fit_pdrs4all_spectra.py --templates .../orionbar.dat --library v400 --ip-shift=-1:0.37,0:0.6,1:0.64,2:0.64 --stretch-scale lab
+With ``--band-convention X`` (no ``--fit-shape``) the molecule columns are the population's spectra under the band
+convention X (``Population.spectra``, ``band_conventions.CONVENTIONS``): fixed shapes, no shape fit (clean-up topic 8,
+C8, the refit of the conventions); ``--fit-shape`` stays the free reference. Each cell then also stores the 11.2 um
+peak of the fitted PAH spectrum (``peak_um``, a parabola through the three bins about its maximum in 10.9-11.6 um).
+
+    fit_pdrs4all_spectra.py --templates .../orionbar.dat --library v400 --ip-shift=-1:0.37,0:0.6,1:0.33,2:0.64 --stretch-scale lab
 """
 import argparse
 import dataclasses
@@ -54,7 +60,7 @@ import numpy as np
 import compare_pdrs4all as C
 import fit_pdrs4all_population as FP
 from pycalima import _paths
-from pycalima.pahchem import conditions, photo, population, spectral_fit
+from pycalima.pahchem import band_conventions, conditions, photo, population, spectral_fit
 from pycalima.pahchem.baseline import Environment, Params
 
 KNOTS = (1.0, 1.5, 2.5)
@@ -68,8 +74,43 @@ BROAD_START = spectral_fit.BandShape(shift_ch=-28.0, shift_cc=16.0, shift_oop=-3
 #: bump when the fit code changes what it stores; part of every result-cache key with the code versions below
 #: (8: no associative detachment of the parent anions, the Wenzel yield on the cation only; 2026-10-26.
 #: 9: the UV cross section, with the library's fingerprint, is part of the key; the library default of 2026-11-01.
-#: 10: the charge shares count the deposits, on the state that emits them, and e_deposits is stored; 2026-11-26)
-RESULT_VERSION = 10
+#: 10: the charge shares count the deposits, on the state that emits them, and e_deposits is stored; 2026-11-26.
+#: The key also holds population.CALIBRATED_SHIFTS and the yield rule above 20 eV (Params.yield_euv), which it lacked
+#: until clean-up topic 3 (B1, C1). 11: the lab_cold cation sticking fitted to the photo-ion (FlAPI) points only, clean-up
+#: topic 4 C1; 2026-12-14. 12: associative detachment of the dehydrogenated anions in the charge-averaged chain, its
+#: charge fractions below N_H0 their own, clean-up topic 5a D1; 2026-12-14. 13: the key holds ``repr(Params(...))`` of the
+#: run, so a changed Params default recomputes (clean-up topic 8, C7), the band ratios of --fit-shape come from the
+#: unmasked grid (C1), and --band-convention (C8))
+#: 14 (topic 8 review L4, L5): the window fluxes by the trapezoid with fractional edges, and the band convention's
+#: parameters in the key (G3 changed "sourced" under the same name)
+RESULT_VERSION = 14
+#: the window of the 11.2 um peak search [um] (``peak_um``)
+PEAK_112_UM = (10.9, 11.6)
+
+
+def peak_um(grid, spectrum, window=PEAK_112_UM):
+    """Wavelength [um] of the maximum of ``spectrum`` (F_nu on ``grid``) in ``window``: the vertex of the parabola in
+    nu through the bin of the maximum and its two neighbours of the same segment (NaN without a maximum inside)."""
+    lam = grid.lam_um
+    sel = np.flatnonzero((lam >= window[0]) & (lam <= window[1]) & np.isfinite(spectrum))
+    if sel.size < 3:
+        return np.nan
+    sel = sel[np.argsort(grid.nu[sel])]
+    j = int(np.argmax(spectrum[sel]))
+    if j == 0 or j == sel.size - 1:
+        return np.nan
+    x, y = grid.nu[sel[j - 1:j + 2]], spectrum[sel[j - 1:j + 2]]
+    a, b, _ = np.polyfit(x - x[1], y, 2)
+    return float(1e4 / (x[1] - b / (2.0 * a))) if a < 0 else float(1e4 / x[1])
+
+
+def _params(args):
+    """The run's ``Params`` (the stated inputs of ``args`` over the defaults)."""
+    return Params(capture_scale=args.capture_scale, capture_model=args.capture_model,
+                  capture_t_power=args.capture_t_power, attachment_fraction=args.attachment_fraction,
+                  attachment_model=args.attachment_model, attachment_ea_half=args.attachment_ea_half,
+                  attachment_nc_half=args.attachment_nc_half,
+                  stretch_scale=population.stretch_scale_value(args.stretch_scale))
 
 
 def _charge_shares(pop, env, w, W, emitted, zs):
@@ -93,10 +134,13 @@ def _result_key(args):
     stamp = {k: str(v) for k, v in sorted(vars(args).items()) if k not in ("plot", "workers")
              and not (k == "shape_from" and v is None) and not (k == "attachment_fraction" and v == 1.0)
              and not (k == "attachment_model" and v == "constant") and not (k == "attachment_ea_half" and v == 2.0)
-             and not (k == "attachment_nc_half" and v == 50.0)}
-    stamp.update(result=RESULT_VERSION, basis=population.BASIS_VERSION, uv=photo.uv_model_key(Params().uv_cross_section),
+             and not (k == "attachment_nc_half" and v == 50.0) and not (k == "band_convention" and v is None)}
+    stamp.update(result=RESULT_VERSION, params=repr(_params(args)), basis=population.BASIS_VERSION, uv=photo.uv_model_key(Params().uv_cross_section),
+                 shifts=repr(sorted(population.CALIBRATED_SHIFTS.items())), yield_euv=Params().yield_euv,
                  masks=repr(spectral_fit.MASKED_UM),
-                 broad=repr(BROAD_START), card=json.dumps(conditions.load("orion_bar"), sort_keys=True))
+                 broad=repr(BROAD_START), card=json.dumps(conditions.load("orion_bar"), sort_keys=True),
+                 convention=repr(band_conventions.get(getattr(args, "band_convention", None)
+                                                      or band_conventions.DEFAULT)))
     return hashlib.sha1(json.dumps(stamp, sort_keys=True).encode()).hexdigest()[:12]
 
 def observed_on_grid(lam, fnu, grid):
@@ -117,13 +161,10 @@ def run(args):
     shifts = {int(k): float(v) for k, v in (kv.split(":") for kv in args.ip_shift.split(",") if kv)}
     # --ip-shift replaces the default calibration (population.calibrate_thresholds): empty, the DFT thresholds
     lib = population.shift_thresholds(lib, shifts)
-    stretch = population.LAB_STRETCH_SCALE if args.stretch_scale == "lab" else float(args.stretch_scale)
-    params = Params(capture_scale=args.capture_scale, capture_model=args.capture_model,
-                    capture_t_power=args.capture_t_power, attachment_fraction=args.attachment_fraction,
-                    attachment_model=args.attachment_model, attachment_ea_half=args.attachment_ea_half,
-                    attachment_nc_half=args.attachment_nc_half, stretch_scale=stretch)
-    pop = population.Population(lib, FP.WINDOWS, cache_dir=FP.BASIS_CACHE, params=params,
-                                dehydrogenated_emission=getattr(args, "hydrogenation", "emit") == "emit")
+    conv = getattr(args, "band_convention", None) or band_conventions.DEFAULT
+    pop = population.Population(lib, FP.WINDOWS, cache_dir=FP.BASIS_CACHE, params=_params(args),
+                                dehydrogenated_emission=getattr(args, "hydrogenation", "emit") == "emit",
+                                band_convention=conv)
     grid = spectral_fit.Grid.build()
     lam, tmpl = C.load_templates(args.templates)
     nc = np.array([m.nc for m in lib], dtype=float)
@@ -133,9 +174,11 @@ def run(args):
     emitted = pop.state_powers(shape)                        # (s, slot, hydrogenation)
     card = conditions.load("orion_bar")
     teff = int(card["region"]["field_teff_k"]["value"])
+    out_peak = {t: peak_um(grid, observed_on_grid(lam, tmpl[t], grid)) for t in C.TEMPLATES}
     bases = {k: spectral_fit.continuum_basis(grid, k) for k in KNOTS}
     i112 = list(FP.WINDOWS).index("11.2")
-    out = {"library": [(m.name, m.nc, m.nh, m.edges) for m in lib], "grid": grid, "args": vars(args)}
+    out = {"library": [(m.name, m.nc, m.nh, m.edges) for m in lib], "grid": grid, "args": vars(args),
+           "band_convention": conv, "observed_peak_um": out_peak}
     for t in C.TEMPLATES:
         y = observed_on_grid(lam, tmpl[t], grid)
         e = card[t]
@@ -166,6 +209,7 @@ def run(args):
                                    "mean_nc_carbon": float((w * nc) @ nc / (w @ nc)) if w.sum() > 0 else np.nan,
                                    **_charge_shares(pop, env, w, W, emitted, zs),
                                    "ratios": {b: float(band[j] / band[i112]) for j, b in enumerate(FP.WINDOWS)},
+                                   "peak_um": peak_um(grid, fit.pah),
                                    "cont_share": float(fit.cont[grid.segment == 1].sum()
                                                        / (fit.cont[grid.segment == 1].sum() + fit.pah[grid.segment == 1].sum())),
                                    "pah": fit.pah, "cont": fit.cont}
@@ -202,12 +246,7 @@ def _library_and_population(args):
     shifts = {int(k): float(v) for k, v in (kv.split(":") for kv in args.ip_shift.split(",") if kv)}
     # --ip-shift replaces the default calibration (population.calibrate_thresholds): empty, the DFT thresholds
     lib = population.shift_thresholds(lib, shifts)
-    stretch = population.LAB_STRETCH_SCALE if args.stretch_scale == "lab" else float(args.stretch_scale)
-    params = Params(capture_scale=args.capture_scale, capture_model=args.capture_model,
-                    capture_t_power=args.capture_t_power, attachment_fraction=args.attachment_fraction,
-                    attachment_model=args.attachment_model, attachment_ea_half=args.attachment_ea_half,
-                    attachment_nc_half=args.attachment_nc_half, stretch_scale=stretch)
-    pop = population.Population(lib, FP.WINDOWS, cache_dir=FP.BASIS_CACHE, params=params,
+    pop = population.Population(lib, FP.WINDOWS, cache_dir=FP.BASIS_CACHE, params=_params(args),
                                 dehydrogenated_emission=getattr(args, "hydrogenation", "emit") == "emit")
     return lib, pop
 
@@ -238,7 +277,10 @@ def _shape_context(arg_items, knot):
            "nc": np.array([m.nc for m in lib], dtype=float),
            "w34": (grid.lam_um >= ALIPHATIC_UM[0]) & (grid.lam_um < ALIPHATIC_UM[1]),
            "w33": (grid.lam_um >= C.WINDOWS["3.3"][0]) & (grid.lam_um < C.WINDOWS["3.3"][1]),
-           "state_table": spectral_fit.state_table(pop, fshape, grid.nu), "templates": {}}
+           "state_table": spectral_fit.state_table(pop, fshape, grid.nu), "templates": {},
+           # the band ratios of the fitted PAH component on the unmasked grid (C1)
+           "grid_all": spectral_fit.Grid.build(masked_um=()),
+           "state_table_all": spectral_fit.state_table(pop, fshape, spectral_fit.Grid.build(masked_um=()).nu)}
     _SHAPE_CONTEXT[key] = ctx
     return ctx
 
@@ -265,13 +307,17 @@ def _scan(ctx, t, shape):
     zs, aliphatic, w34, w33 = ctx["zs"], ctx["aliphatic"], ctx["w34"], ctx["w33"]
     ok = np.isfinite(y)
     S = spectral_fit.shaped_state_spectra(pop, ctx["fshape"], grid.nu, shape, table=ctx["state_table"])
+    grid_all = ctx["grid_all"]
+    S_all = spectral_fit.shaped_state_spectra(pop, ctx["fshape"], grid_all.nu, shape, table=ctx["state_table_all"])
     rows = []
     for (g0, n_h, ne, temp, n_tot), keep in zip(cells, keeps):
         env = Environment(t, g0, n_h, ne, temp, teff)
         W = pop.emission_weights(env)
         # the deposits the bases do not hold (the product-state ionisation heat, captures at their actual rate, the C 1s
         # Auger excitation) in the same shape
-        P = (g0 * S.combine(W) + pop.deposit_spectra(env, grid.nu, band_shape=shape))[keep].T
+        dep_spectra = pop.joint_deposit_spectra if pop._joint_on() else pop.deposit_spectra   # K1
+        P = (g0 * S.combine(W) + dep_spectra(env, grid.nu, band_shape=shape)
+             + pop.deep_spectra(env, grid.nu, band_shape=shape))[keep].T
         fit = spectral_fit.fit_spectrum(y, P, ctx["C_"])
         w = np.zeros(len(lib))
         w[keep] = fit.weights
@@ -281,7 +327,10 @@ def _scan(ctx, t, shape):
         deep = (w * pop.hydrogenation_fractions(env)[1]) @ np.einsum("sz,sz->s", pop.charge_matrix(env),
                                                                        ctx["emitted"][:, :, 0]) \
             if pop.dehydrogenated_emission else 0.0
-        wf = spectral_fit.window_fluxes(grid, fit.pah, FP.WINDOWS)
+        # the fitted PAH component on the unmasked grid (clean-up topic 8, C1)
+        pah_all = w @ (g0 * S_all.combine(W) + dep_spectra(env, grid_all.nu, band_shape=shape)
+                       + pop.deep_spectra(env, grid_all.nu, band_shape=shape))
+        wf = spectral_fit.window_fluxes(grid_all, pah_all, FP.WINDOWS)
         pah_ali = P[:, aliphatic[keep]] @ fit.weights[aliphatic[keep]]
         band = y - fit.cont
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -559,7 +608,7 @@ def main():
     ap.add_argument("--shape-from", default=None,
                     help="with --fit-shape: a pahchem_spectral_shape_<key>.pkl whose band shape per template and profile is kept "
                          "fixed (no shape fit; the conditions are rescanned): fast sensitivity runs of the charge inputs")
-    ap.add_argument("--stretch-scale", default="1")
+    ap.add_argument("--stretch-scale", default="1", help="CH-stretch Einstein A factor, or 'matrix' (alias 'lab') or 'gas'")
     ap.add_argument("--intact-min", type=float, default=0.5,
                     help="keep a molecule where this share of it emits (see --hydrogenation)")
     ap.add_argument("--hydrogenation", choices=("emit", "intact"), default="emit",
@@ -567,6 +616,10 @@ def main():
     ap.add_argument("--aliphatic", choices=("none", "free"), default="none",
                     help="with --fit-shape: add the v4.00 species with H off the aromatic edges; 'free' lets them in "
                          "at every cell (no hydrogenation constraint)")
+    ap.add_argument("--band-convention", default=None, choices=sorted(band_conventions.CONVENTIONS),
+                    help="the molecule columns under this band convention (Population.spectra), no shape fit; not with "
+                         "--fit-shape (the free reference). Default: band_conventions.DEFAULT (sourced_tdep since "
+                         "clean-up topic 8, G2; legacy before)")
     ap.add_argument("--plot", action="store_true")
     ap.add_argument("--workers", type=int, default=min(len(C.TEMPLATES), os.cpu_count() or 1),
                     help="processes for the band-shape runs of --fit-shape, one template each (1: serial); "
@@ -574,6 +627,8 @@ def main():
     ap.add_argument("--fit-shape", action="store_true",
                     help="fit the global band shape (shifts per mode class, two widths, Lorentzian or Gaussian) per template")
     args = ap.parse_args()
+    if args.fit_shape and args.band_convention is not None:
+        raise SystemExit("--band-convention fixes the shapes: not with --fit-shape")
     # macOS keeps freed large blocks dirty for reuse (libmalloc's large cache): the anions' Attachment builds left
     # ~2.4 GB of them in each process, against ~0.4 GB live (2026-11-02). The workers, started after this, go without.
     os.environ.setdefault("MallocLargeCache", "0")

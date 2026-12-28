@@ -14,6 +14,7 @@ to it, so the first run takes ~3 min.
 import numpy as np
 import pandas as pd
 import pytest
+from _gates import record_gate
 
 from pycalima._paths import get_external_data_path
 from pycalima.pahchem import murga2022 as N
@@ -119,8 +120,12 @@ def _regional(data, ours, size, region, t=-1):
 def test_small_pahs_are_dehydrogenated_as_in_figshare(data, model_b, region):
     """3.3 A after 1e5 yr, f-weighted lowest-bin fraction, ours / Figshare:
     PDR 1 0.98 / 0.95, PDR 2 0.92 / 0.93, DF 1.00 / 1.00, MC 0.85 / 0.86
-    (without the C2H2 hydrogen in R_H: 0.96, 0.86, 1.00, 0.83)."""
+    (without the C2H2 hydrogen in R_H: 0.96, 0.86, 1.00, 0.83). abs 0.05 is a
+    regression level: Murga+22 state no uncertainty for their model."""
     ours, theirs = _regional(data, model_b, 0, region)
+    record_gate(f"murga2022_small_pahs_{region.replace(' ', '')}", {"ours": ours[0], "theirs": theirs[0]},
+                kind="regression", paper="Murga+22", target="Figshare model b, 3.3 A at 1e5 yr",
+                quantity="lowest-bin fraction", tolerance="abs 0.05", paper_uncertainty="none stated")
     assert ours[0] == pytest.approx(theirs[0], abs=0.05)
 
 
@@ -136,3 +141,36 @@ def test_larger_pahs_stay_normal_as_in_figshare(data, model_b, region):
     for size in range(2, 9):                              # 6 - 19.9 A
         ours, theirs = _regional(data, model_b, size, region)
         assert abs(((ours - theirs) * N.X_BINS).sum()) < 0.1, (region, size)
+
+
+@pytest.mark.parametrize("name", N.CACHE_KEY_MODULES + ("files",))
+def test_photo_loss_cache_key_follows_every_input_module(name, monkeypatch):
+    """An edit to any module the photo-loss table integrates (field, rates, DOS,
+    kernels, the WD01 yield and the LD01/DL84 readers), or to any of the data files it
+    reads (LD01 tables, DL84 graphite), changes the cache key (topic 10 A1, review R3).
+    Not covered: the modules these import in turn."""
+    import importlib
+    from pathlib import Path
+
+    targets = (list(N.cache_key_files()) if name == "files"
+               else [Path(importlib.import_module(name).__file__)])
+    for target in targets:
+        key0 = N._cache_key()
+        read = Path.read_bytes
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "read_bytes", lambda self, t=target: read(self) + (b"#" if self == t else b""))
+            assert N._cache_key() != key0, target
+
+
+def test_photo_loss_table_is_written_atomically_and_reread(isolated_env, monkeypatch):
+    """The table lands under the dataset cache with no temporary left behind, and a
+    second call reads it back instead of recomputing."""
+    calls = []
+    monkeypatch.setattr(N, "photo_loss_on_grid", lambda *a, **k: calls.append(a) or np.ones(N.CHI_GRID.size))
+    a_cm = np.array([5e-8])
+    R1 = N.photo_loss_table(a_cm)
+    n = len(calls)
+    path = N._cache_path("dl01")
+    assert path.exists() and not list(path.parent.glob("*.tmp.npz"))
+    R2 = N.photo_loss_table(a_cm)
+    assert len(calls) == n and np.array_equal(R1, R2)

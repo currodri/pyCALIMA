@@ -31,6 +31,10 @@ BANDS_UM = {"3.3": (3.1, 3.5), "6.2": (6.1, 6.8), "7.7": (7.0, 8.2), "8.6": (8.2
             "11.2": (10.5, 11.6), "6-9": (6.0, 9.0), "7-9": (7.0, 9.0), "15-20": (15.0, 20.0)}
 GRID_CM = np.arange(400.0, 4000.0, 0.5)
 ISRF_E_MIN_EV = 0.1
+#: the old stars of their Mathis ISRF: W 1.65e-13 at 4000 K (the value pahchem took for all fields until clean-up
+#: topic 2, 2026-12-13), not MMP83's own 1.00e-13 (``fields.MMP83_OLD_STARS``). Fig. 2 is recovered to a median
+#: +0.001 dex per charge with it and to -0.008 dex with MMP83's (tests/test_pahchem_maragkoudakis2020.py)
+OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.65e-13), (3000.0, 4.0e-13))
 
 
 def sample():
@@ -40,7 +44,7 @@ def sample():
 
 def isrf_heating(species):
     """(photon energies [eV], absorbed photons per eV): Mathis+83 ISRF times sigma_amespahdb."""
-    f = fields.mathis1983(e_min=ISRF_E_MIN_EV, n=600)
+    f = fields.mathis1983(e_min=ISRF_E_MIN_EV, n=600, old_stars=OLD_STARS)
     e = f.energy_ev
     return e, photo.sigma_amespahdb(species.nc, species.charge, e) * f.flux_at(e)
 

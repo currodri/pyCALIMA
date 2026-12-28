@@ -184,11 +184,12 @@ class PAHs:
         return env
 
     def rates(self, g0, n_h_atomic, n_e, T, ions, scale=1.0):
-        """({ion: alpha_mn + alpha_ct [cm^3 s^-1 per H]}, sum x <Z> per H, gas_rates dict) at x * scale."""
+        """({ion: alpha_mn + alpha_ct [cm^3 s^-1 per H]}, sum x <Z> per H, gas_rates dict) at x * scale; <Z> on f_mix,
+        the fractions of gas_rates' electron budget (clean-up topic 5a, review R7)."""
         x = self.x * scale
         r = self.pop.gas_rates(self.env(g0, n_h_atomic, n_e, T, ions), x)
         alpha = {i: r["alpha_mn"][i] + r["alpha_ct"][i] for i in ions}
-        return alpha, float(x @ (r["f"] @ self.z)), r
+        return alpha, float(x @ (r["f_mix"] @ self.z)), r
 
 
 # -- one cell of gas -----------------------------------------------------------------------------

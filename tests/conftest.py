@@ -133,6 +133,15 @@ def model_data(monkeypatch):
     return MODEL_DATA
 
 
+@pytest.fixture(scope="session")
+def pahchem_cache():
+    """``v400_records.cache_dir()``: the session's shared pahchem table cache (``$CALIMA_TEST_CACHE`` or a temporary
+    directory). Tests of the cache's own behaviour keep their own ``tmp_path``."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 @pytest.fixture
 def themis_cm20():
     """The DustEM THEMIS CM20 directory (data/registry.toml), or skip."""
