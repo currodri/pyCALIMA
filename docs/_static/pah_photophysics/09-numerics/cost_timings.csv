@@ -1,0 +1,9 @@
+cell,mode,spectra_rows,band_fluxes_s,state_spectra_s,deposit_spectra_s
+pdr,cold,recomputed,7.934,2.681,4.077
+pdr,warm,recomputed,0.771,2.623,3.981
+pdr,cold,stored,6.412,2.681,4.110
+pdr,warm,stored,0.789,0.0095,0.0194
+hot,cold,recomputed,43.96,4.112,83.71
+hot,warm,recomputed,1.431,3.967,83.13
+hot,cold,stored,45.87,4.167,86.40
+hot,warm,stored,1.519,0.0147,0.308

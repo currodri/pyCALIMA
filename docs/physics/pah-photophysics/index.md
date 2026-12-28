@@ -55,8 +55,7 @@ flowchart LR
 Most choices are fields of `pycalima.pahchem.baseline.Params` (summarised in
 {numref}`tbl-pah-default-params`; the CR-UV spectrum is configured on
 `Environment.field_cr_uv` and IR band conventions on the emission model). Key departures
-from earlier literature are discussed in the individual topic pages (note that
-{doc}`numerics` is a pending page).
+from earlier literature are discussed in the individual topic pages.
 
 :::{table} Default parameters of CALIMA's PAH photophysics model (`Params`).
 :name: tbl-pah-default-params
