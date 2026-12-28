@@ -86,7 +86,7 @@ def pahchem(pop):
     for i, alpha in enumerate(ALPHAS):
         shape = P.field_shape(env(PSI[0], alpha))
         ks = pop._kshell_stack(shape)
-        k_up = pop._stack(shape)[0]
+        k_up = pop._stack(shape)
         for j, psi in enumerate(PSI):
             e = env(psi, alpha)
             f = pop.charge_matrix(e)

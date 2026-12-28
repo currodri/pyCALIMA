@@ -2,7 +2,7 @@
 """The charge-resolved PAH cross-section library, 0.02 eV to 10 keV, assembled from the finished DIaL3 states.
 
 Per state whose three kicks have reached T = 20 (``plot_dial3_library.states``), in order
-(docs/physics/pahchem-uv-absorption.md §4):
+(docs/physics/pah-photophysics/absorption.md):
 
 1. **TD-LDA** sigma(E) from the kicks (``plot_progress.octopus_sigma``) to 150 eV, with a Gaussian window of
    s0 = 0.15 eV. That is the narrowest width T = 20 gives cleanly (exp(-4.5) is left at the cut), and the warm-vapour
@@ -22,9 +22,14 @@ Per state whose three kicks have reached T = 20 (``plot_dial3_library.states``),
    keeps sigma >= 0. Unlike a convolution whose kernel width follows the source energy, it does not drift strength
    down the width gradient. That drift (w w' sigma) piled strength into the grid point where the width starts, and
    pushed it below 13.6 eV. The profile is empirical and labelled as such (the no-ad-hoc-factors rule).
-3. **Positions:** ``--shift D`` (default 0.4) moves the neutrals' bands below 6 eV up by D eV, fading out by 10 eV (ad hoc,
-   labelled as such; ions are not shifted), because TD-LDA puts them 0.3-0.65 eV too low (docs §5). ``--shift 0`` keeps TD-LDA's;
-   the npz carries both variants.
+3. **Positions:** ``--shift D`` (default 0.4) moves the neutrals' bands below 6 eV up by D eV, fading out by 10 eV (ions are
+   not shifted), because TD-LDA puts them 0.3-0.65 eV too low (docs §5). The 0.4 eV is a calibration to measured band
+   positions: mean -0.03 eV, RMS 0.18 eV on 7 bands in pyrene, ovalene and HBC (TD-LDA -0.43 / 0.46 eV). A per-molecule
+   hybrid shift (``derive_neutral_shift.py``, clean-up topic 2) was tried and failed: its window centroid is unstable for
+   coronene, ovalene and C42H16, the other 21 neutrals give +0.06 to +0.43 eV. ``--shift 0`` keeps TD-LDA's; the npz
+   carries both variants. F8 of clean-up topic 2 waits for the next rebuild: ``shift_bands``'s ``np.interp`` should take
+   ``left=0``, so that the nodes below E[0] + d get zero, not the first node's sigma (not done here, to keep the
+   shipped library byte-identical).
 4. **EUV and X-rays:** the atoms' photoionisation cross sections, Verner phfit2 C 1s + 2s + 2p (``wdb06_atomic``)
    and hydrogenic H 1s, with the valence part normalised to TD-LDA.
    - TD-LDA is kept to 80 eV. Its excess over the atoms at 30-54.4 eV (x1.33) is real: measured benzene shows x1.30
@@ -51,10 +56,12 @@ Checks per state go to stdout and ``checks.csv``:
 Output, in ``--out`` (no figures: the documentation figures come from ``make_library_figures.py``):
 - ``pah_sigma_library.npz``: ``energy_ev``, ``label``, ``nc``, ``nh``, ``z``, ``sigma_cm2`` [state, energy] as shipped (neutrals
   shifted by ``shift_ev``), ``sigma_cm2_tdlda`` (TD-LDA positions throughout), ``valence_scale_k`` and ``params``;
-- one ``sigma_<state>.dat`` per state (E, sigma as shipped, sigma with TD-LDA positions) and ``checks.csv``.
+- one ``sigma_<state>.dat`` per state (E, sigma as shipped, sigma with TD-LDA positions) and ``checks.csv``;
+- with ``--anchors`` / ``--rf-levels``, the package's ``pah_uv_library.npz`` / ``pah_uv_rf_levels.npz`` (``rf_level_table``).
 
     build_library.py [--root ~/Documents/RAMSES_dev/pahspec/results/dial3_library] [--out <results>/pahchem/...]
                      [--small-root <megatron runs>] [--dications-root <dir>] [--isomer-root <library_small>] [--shift 0.4] [--ck-edge <gordon03_pyrene.dat>]
+                     [--anchors <pah_uv_library.npz>] [--rf-levels <pah_uv_rf_levels.npz>]
 """
 import argparse
 import csv
@@ -218,7 +225,7 @@ def write(out, rows, rows0, table, shift, kedge):
     note = (f"s0 {S0} eV to 7.5 eV, {S_MID} eV at 14-30 eV, {S_TOP} eV above 40 eV; hand-over cos^2 {E_JOIN[0]}-{E_JOIN[1]} eV to the "
             f"atoms (valence x k); C 1s: " + ("measured gas-phase pyrene ISEELS (Gordon+ 2003) to 296 eV, atomic from 310 eV"
                                               if kedge is not None else "atomic (Verner) from 291 eV")
-            + f"; neutrals' bands below 6 eV shifted up by {shift} eV (ad hoc, tapering out by 10 eV), ions TD-LDA's; "
+            + f"; neutrals' bands below 6 eV shifted up by {shift} eV (calibrated to measured band positions, tapering out by 10 eV), ions TD-LDA's; "
             f"sigma_cm2_tdlda has TD-LDA positions throughout")
     np.savez_compressed(
         out / "pah_sigma_library.npz", energy_ev=E_OUT, label=np.array([r[0] for r in rows]),
@@ -270,6 +277,33 @@ def anchors(rows, rows0):
     return out, proxy
 
 
+def rf_level_table(path, label, nc, z, energy_ev, sigma_cm2):
+    """Write the recurrent-fluorescence levels of every library cation and dication (Z = +1, +2), one set per molecule, for
+    ``pycalima.pahchem.uvlib.rf_levels`` (clean-up topic 2, C2): ``photo.rf_levels_from_cross_section`` with ``shoulders``
+    on each molecule's whole spectrum (ions are never shifted, so shipped = TD-LDA; the function crops it itself, to
+    e_max + RF_LOOK_AHEAD_EV: until clean-up topic 2 R1 it was cut at 4.0 eV first, which hid a minimum on the last node
+    and dropped the band after it, e.g. C54H30_3835+ (3.10 eV, f = 2.2)). Levels read off a molecule, not off the
+    per-carbon anchors: averaging the spectra of a size's isomers first smears bands into one another, and moves them
+    (diagnostics/pahchem/check_rf_levels.py). Arrays: per molecule ``label``, ``nc``, ``compact`` (the circumcoronene family);
+    per level ``level_mol`` (index into the molecules), ``level_z``, ``level_e_ev``, ``level_f``."""
+    from pycalima.pahchem import photo
+
+    label, nc, z = np.asarray(label), np.asarray(nc), np.asarray(z)
+    mols = sorted(set(label.tolist()), key=lambda m: (int(nc[label == m][0]), m))
+    rows = []
+    for im, m in enumerate(mols):
+        for q in (1, 2):
+            i = np.nonzero((label == m) & (z == q))[0]
+            if i.size:
+                rows += [(im, q, e, f) for e, f in photo.rf_levels_from_cross_section(energy_ev, sigma_cm2[i[0]], shoulders=True)]
+    np.savez_compressed(path, label=np.array(mols), nc=np.array([int(nc[label == m][0]) for m in mols]),
+                        compact=np.array([m in COMPACT for m in mols]), level_mol=np.array([r[0] for r in rows]),
+                        level_z=np.array([r[1] for r in rows]), level_e_ev=np.array([r[2] for r in rows]),
+                        level_f=np.array([r[3] for r in rows]),
+                        params=np.array("rf_levels_from_cross_section(shoulders=True) of each molecule's sigma_cm2 "
+                                        "(build_library.py --rf-levels)"))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", type=Path, default=ROOT, help="local mirror of DIaL3's pahspec/library")
@@ -286,9 +320,13 @@ def main():
                          "default: ``mixed`` below C54 stays the compact molecule until the set is complete")
     ap.add_argument("--anchors", type=Path, default=None,
                     help="also write the per-carbon anchor spectra for pycalima.pahchem.uvlib (pah_uv_library.npz)")
+    ap.add_argument("--rf-levels", type=Path, default=None,
+                    help="also write the cations' and dications' RF levels per molecule for pycalima.pahchem.uvlib "
+                         "(pah_uv_rf_levels.npz)")
     ap.add_argument("--shift", type=float, default=0.4,
-                    help="ad hoc uniform upward shift [eV] of the NEUTRALS' bands below 6 eV (tapering out by 10 eV); 0 keeps "
-                         "TD-LDA's positions. Default 0.4 (docs/physics/pahchem-uv-absorption.md §5)")
+                    help="uniform upward shift [eV] of the NEUTRALS' bands below 6 eV (tapering out by 10 eV), calibrated to "
+                         "measured band positions (mean -0.03 eV, RMS 0.18 eV on 7 bands); 0 keeps "
+                         "TD-LDA's positions. Default 0.4 (docs/physics/pah-photophysics/absorption.md)")
     ap.add_argument("--ck-edge", type=Path, default=None,
                     help="measured gas-phase C 1s oscillator strength per carbon (E [eV], f [1e-2 per eV]), e.g. the pyrene curve "
                          "digitised from Gordon+ 2003; default: the atomic step at 291 eV")
@@ -322,6 +360,10 @@ def main():
         np.savez_compressed(a.anchors, energy_ev=E_OUT, nc=np.array(ANCHOR_NC), charges=np.array(ANCHOR_CHARGES), sigma_per_c_cm2=sig,
                             proxy=proxy, shift_ev=a.shift, k_edge=kedge is not None,
                             axes=np.array("positions (shifted, tdlda), structure (compact, mixed), N_C, charge, energy"))
+    if a.rf_levels:
+        a.rf_levels.parent.mkdir(parents=True, exist_ok=True)
+        rf_level_table(a.rf_levels, [r[0] for r in rows], [r[1] for r in rows], [r[3] for r in rows], E_OUT,
+                       np.array([r[4]["final"][1] for r in rows]))
     keys = list(table[0])[4:]
     print(f"{len(rows)} finished states; columns: " + ", ".join(keys))
     for t in table:

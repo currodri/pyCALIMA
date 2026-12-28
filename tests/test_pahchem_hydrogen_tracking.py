@@ -6,6 +6,13 @@ from pycalima.pahchem import hydrogen_tracking as ht
 from pycalima.pahchem.network import PAHNetwork
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def toy(charge_scale=1.0, nh_dependent_charge=True, nh_max=4, nh0=3):
     """Z = 0, +1; N_H = 0 ... nh_max: H loss faster for cations, H addition, ionisation that rises with N_H."""
     nh = np.arange(nh_max + 1)
@@ -130,6 +137,16 @@ def test_observables_of_single_states():
     assert ht.observables(net, f, nh0)["f_bare"] == 1.0
 
 
+def test_tracking_observables_clip_the_aromatic_count():
+    """F-4 (clean-up topic 5b): past +N_H0 extra H every CH is aliphatic (``hydrogen_observables.ch_counts``), so a
+    C24H12-like chain to +24 (the deep chain's top) half at N_H 36 and half intact has 6 aromatic and 18 aliphatic CH
+    per molecule: r_ali 3, where the unclipped count (12 - 24 aromatic CH at the top) gave 1e301."""
+    net, nh0 = toy(nh_max=36, nh0=12)
+    f = net.zeros()
+    f[0, 36] = f[0, 12] = 0.5
+    assert ht.observables(net, f, nh0)["r_ali"] == pytest.approx(3.0, rel=1e-12)
+
+
 def test_population_chains_reproduce_the_population_steady_state():
     from pycalima._datasets import DatasetUnavailable
     from pycalima.pahchem import ames_suite, population
@@ -140,7 +157,7 @@ def test_population_chains_reproduce_the_population_steady_state():
     except DatasetUnavailable:
         pytest.skip("PAHdb v3.20 not installed")
     mol = min((m for m in lib if m.ea_ev is not None), key=lambda m: m.nc)
-    pop = population.Population([mol], {"all": (1.0, 1e4)})
+    pop = population.Population([mol], {"all": (1.0, 1e4)}, cache_dir=_cache_dir())
     for env in (Environment("lit", 1e4, 1e4, 10.0, 500.0, 40000), Environment("dim", 3.0, 1e2, 0.1, 100.0, 40000)):
         pop.prepare(population.field_shape(env), workers=1)
         (chain,) = ht.population_chains(pop, env)
@@ -159,7 +176,7 @@ def test_closure_on_the_joint_chain_reproduces_its_steady_state():
         pytest.skip("PAHdb v3.20 not installed")
     mol = min((m for m in lib if m.ea_ev is not None), key=lambda m: m.nc)
     params = population.Params(hydrogen_chain="joint")
-    pop = population.Population([mol], {"all": (1.0, 1e4)}, params=params)
+    pop = population.Population([mol], {"all": (1.0, 1e4)}, params=params, cache_dir=_cache_dir())
     cap = (mol.nh + params.superh_levels) / mol.nh
     for env in (Environment("lit", 1e4, 1e4, 10.0, 500.0, 40000), Environment("dense", 0.1, 1e5, 1e-2, 30.0, 40000)):
         pop.prepare(population.field_shape(env), workers=1)

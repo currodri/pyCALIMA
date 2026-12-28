@@ -12,7 +12,7 @@ pahchem is ``population.capture_coefficient`` for v4.00 "C54H18 (37)" with the c
 Their Fig. B.1 compares the formula at phi = 0.2 with the FALP data; its numbers are not in the literature page,
 so the same comparison is redone at 300 K against pahchem's FALP compilation
 (data/external_data/pahchem/pah_electron_recombination.csv), with f(a) = (1 - exp(-12 a / l_e)) /
-(1 + exp(12 - N_C)), l_e = 10 A, as transcribed in pahchem-gas-coupling-literature.md §11.
+(1 + exp(12 - N_C)), l_e = 10 A, as transcribed in docs/physics/pah-photophysics/charge-balance.md (was pahchem-gas-coupling-literature.md §11).
 
 Result (2026-10-24):
 - 1+: pahchem / Thi = 2.08-2.10 at 10-300 K, 2.15 (1e3 K), 2.29 (3e3 K), 2.78 (1e4 K); lab_trend 1.28-1.71.

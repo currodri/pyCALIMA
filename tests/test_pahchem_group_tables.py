@@ -19,7 +19,7 @@ def _molecule(nc=54):
 
 
 def _table(mols, params=Params()):
-    ks = [G.molecule_kernels((m, params, 0.46, L0, L1, G.N_E_PER_GROUP, G.LT[::10])) for m in mols]
+    ks = [G.molecule_kernels((m, params, L0, L1, G.N_E_PER_GROUP, G.LT[::10])) for m in mols]
     return G.combine(ks, np.ones(len(ks)), L0, L1, lT=G.LT[::10])
 
 
@@ -72,14 +72,43 @@ def test_valence_detachment_adds_a_channel_and_conserves_the_excess():
     assert y_v[mid].min() > 0.15 and y_s[mid].max() < 0.1
 
 
-def test_the_dication_is_the_top_state_of_every_molecule():
-    """Molecules with a +3 state in PAHdb ionise out of +2 in the tables only above Y_UNITY_EV, as the rest do."""
+@pytest.mark.parametrize("yield_euv", ["continued", "unity20"])
+def test_the_dication_is_the_top_state_of_every_molecule(yield_euv):
+    """Molecules with a +3 state in PAHdb ionise out of +2 in the tables as the top states of the rest do: from the
+    extrapolated threshold (``population.top_threshold``; "continued", so in the background field too where it lies
+    below 13.6 eV) or only above Y_UNITY_EV ("unity20")."""
     _, lib = _v400()
+    p = Params(yield_euv=yield_euv)
     mol = next(m for m in lib if G.complete(m) and max(m.charges) > 2)
-    k = G.molecule_kernels((mol, Params(), 0.46, L0, L1, G.N_E_PER_GROUP, G.LT[::10]))
-    nodes = np.concatenate(G._group_nodes(L0, L1, G.N_E_PER_GROUP)).reshape(len(L0), -1)
-    assert np.all(k["K"][-1][nodes < population.Y_UNITY_EV] == 0.0) and np.all(k["K_bg"][-1] == 0.0)
-    assert np.any(population._yield(mol, 2, Params(), energy_ev=nodes.ravel()) > 0)      # Population follows +3
+    k = G.molecule_kernels((mol, p, L0, L1, G.N_E_PER_GROUP, G.LT[::10]))
+    nodes = np.concatenate(G._group_nodes(L0, L1, G.N_E_PER_GROUP, yield_euv)).reshape(len(L0), -1)
+    edge = population.top_threshold(G._chain(mol)) if yield_euv == "continued" else population.Y_UNITY_EV
+    assert np.all(k["K"][-1][nodes < edge] == 0.0) and (np.all(k["K_bg"][-1] == 0.0) == (edge >= 13.6))
+    assert np.any(k["K"][-1][nodes > edge] > 0.0)
+    assert np.any(population._yield(mol, 2, p, energy_ev=nodes[nodes < edge]) > 0)      # Population follows +3
+
+
+def test_kernels_of_different_yield_rules_do_not_combine():
+    _, lib = _v400()
+    mol = next(m for m in lib if G.complete(m))
+    ks = [G.molecule_kernels((mol, Params(yield_euv=r), L0, L1, G.N_E_PER_GROUP, G.LT[::10]))
+          for r in ("continued", "unity20")]
+    with pytest.raises(ValueError, match="yield_euv"):
+        G.combine(ks, np.ones(2), L0, L1, lT=G.LT[::10])
+
+
+def test_the_stamp_names_the_ladders_the_molecules_use():
+    """The meta stamps each molecule's own ladder rule, shifts and step fit (R4): a molecule shifted by the caller and
+    left alone by threshold_calibration "none" is stamped with its shifts, not with none."""
+    _, lib = _v400()
+    raw = [m for m in lib if G.complete(m)][:3]
+    pre = population.shift_thresholds(raw, population.CALIBRATED_SHIFTS)
+    for mols, cal, rule, shifts in ((pre, "none", "dft", population.CALIBRATED_SHIFTS),
+                                    (raw, "none", "dft", {}),
+                                    (raw, "measured_v1", "measured_v1", population.CALIBRATED_SHIFTS_V1)):
+        used = population.calibrate_thresholds(mols, Params(threshold_calibration=cal))
+        fit = population.LADDER_STEP_FIT if rule == "dft" else population.LADDER_STEP_FIT_V1
+        assert G.ladder_stamp(used) == "ladders=" + repr([(rule, sorted(shifts.items()), fit)]).replace(" ", ""), cal
 
 
 @pytest.mark.parametrize("detachment", ["jochims", "statistical", "valence"])
@@ -117,7 +146,7 @@ def test_anion_absorption_is_the_populations_and_holds_the_photodetachment():
 
     mol = G._chain(_molecule(24))
     p = Params()
-    k = G.molecule_kernels((mol, p, 0.46, (1.0,), (5.6,), G.N_E_PER_GROUP, G.LT[::10]))
+    k = G.molecule_kernels((mol, p, (1.0,), (5.6,), G.N_E_PER_GROUP, G.LT[::10]))
     E = np.concatenate(G._group_nodes((1.0,), (5.6,), G.N_E_PER_GROUP))
     pdt = photodetachment_cross_section_vec(E, float(mol.ionisation_ev[-1]), -1)
     assert np.any(pdt > photo.sigma_uv(mol.nc, -1, E, p.uv_cross_section) * p.sigma_scale)     # the floor matters here
@@ -148,3 +177,30 @@ def test_bin_table_survives_a_round_trip(tmp_path):
     for key in ("A", "K", "H", "egy", "A_bg", "K_bg", "H_bg", "alpha", "L", "k_mn", "k_ct", "lT", "log10_Ts"):
         assert np.allclose(back[key], tab[key], rtol=1e-11, atol=0), key
     assert back["ions"] == tab["ions"] and back["nc"] == pytest.approx(tab["nc"])
+
+
+def test_a_table_with_stale_fits_warns_on_read(tmp_path):
+    """``read_bin_table`` warns (``stale_stamps``) when the stamped cold lab sticking fit or a ladder step fit differs
+    from the current code (clean-up topic 4 review R2: C1 changed the fit, and the tables loaded silently)."""
+    import warnings
+    from types import SimpleNamespace
+
+    from pycalima.pahchem import chemistry
+
+    fit = ",".join(f"{x:.6g}" for x in chemistry.lab_sticking_fit("cold"))
+    meta = (f"capture_model=lab_cold lab_sticking_fit_cold=({fit}) "
+            f"{G.ladder_stamp([SimpleNamespace(ladder_rule='dft', ladder_shifts={0: 0.6})])} partition=x")
+    assert G.stale_stamps(meta) == [] and G.stale_stamps("capture_model=lab_cold") == []
+    old = meta.replace(f"({fit})", "(23.9,2.63,5)").replace(repr(G.pop.LADDER_STEP_FIT).replace(" ", ""), "(0.5,16.0)")
+    assert len(G.stale_stamps(old)) == 2
+    path = tmp_path / "t.dat"
+    path.write_text(f"# header\n# {old}\n{G.FORMAT_VERSION + 1} 4 1 1 1 0 1\n")
+    with pytest.warns(UserWarning) as rec, pytest.raises(ValueError, match="format"):
+        G.read_bin_table(path)
+    msgs = " ".join(str(w.message) for w in rec)
+    assert "lab_sticking_fit_cold" in msgs and "ladder step fit" in msgs
+    path.write_text(f"# header\n# {meta}\n{G.FORMAT_VERSION + 1} 4 1 1 1 0 1\n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="format"):
+            G.read_bin_table(path)

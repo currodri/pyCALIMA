@@ -2,7 +2,7 @@
 
 The PAH counterpart of the grain tables of ``models.dust_charge.rt_group_charging`` (WDB06rt): the same groups,
 the same blackbody in-group shapes and the same UV background, with pahchem's physics (stage P,
-docs/physics/pahchem-gas-coupling.md) in place of WDB06's.
+docs/physics/pah-photophysics/charge-balance.md) in place of WDB06's.
 
 A bin is a set of PAHdb molecules with weights (``nc_range_weights``, or any other: the bin scheme of CALIMA is
 open), each with the charges -1, 0, +1, +2 (``CHARGES``). Photoionisation and photodetachment are linear in the
@@ -16,7 +16,7 @@ blackbody photon spectrum n_E ~ E^2 / (exp(E/kT_s) - 1) for each T_s of ``TS_GRI
 with sigma, Y and <E_k> of ``population`` (``population.state_sigma``: ``photo.sigma_uv`` under
 ``Params.uv_cross_section``, an anion's at least WD01's photodetachment cross section; ``population._yield``,
 ``population.electron_energy``) on a grid from the lowest group edge: photons below 5 eV detach anions too (the
-population's grid starts at 1 eV). The same three are given for the UV background (``K_bg`` etc.,
+population's grid starts at 0.5 eV). The same three are given for the UV background (``K_bg`` etc.,
 rates per PAH in the Mathis ISRF at G0 = 1 Habing, 1-13.6 eV, as WDB06rt). Collisions are tabulated in T:
 
     alpha(z, T)  electron capture by z = 0, +1, +2 [cm^3 s^-1] (``population.capture_coefficient``)
@@ -37,8 +37,10 @@ f(z+1)/f(z) = up(z) / down(z+1) with
 F_g = c N_g the group photon flux. The rates are averaged over the bin before the balance is solved: one chain per
 bin, not one per molecule (``check_pah_group_tables.py`` measures what that costs). Photoionisation out of +2 leaves
 the chain (``overflow``): it adds electrons and heat, but the +3 state is not followed. +2 is the top state of every
-molecule (``_chain``), also of the few with a +3 state in PAHdb, so it ionises only above ``population.Y_UNITY_EV``
-as ``Population``'s top states do.
+molecule (``_chain``), also of the few with a +3 state in PAHdb, so it ionises as ``Population``'s top states do:
+only above ``population.Y_UNITY_EV`` (``Params.yield_euv`` "unity20", the default), or Jochims+96 from its extrapolated
+threshold (``population.top_threshold``; "continued", opt-in, so in the background ISRF too: 693 of the 715 complete
+molecules' +2 thresholds lie below 13.6 eV).
 
 What it gives up against ``Population``: the in-group shape (blackbody), the averaging above, the dehydrogenated
 states (only the parents' thresholds), the multiphoton k_H, and the IR emission. And hot gas: the tables are valid to
@@ -54,12 +56,14 @@ from __future__ import annotations
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+import warnings
 
 import numpy as np
 
 from pycalima.models.dust_charge import rt_group_charging as rg
 from pycalima.pahchem import chemistry, photo
 from pycalima.pahchem import population as pop
+from pycalima.pahchem._keys import stale_stamp, table_stamp
 from pycalima.pahchem.baseline import Params
 
 FORMAT_VERSION = 1
@@ -83,13 +87,15 @@ def nc_range_weights(library, nc_min, nc_max):
     return np.array([1.0 if (nc_min <= m.nc < nc_max and complete(m)) else 0.0 for m in library])
 
 
-def _group_nodes(L0, L1, n_E):
-    """n_E geometric nodes per group. A group with the top state's step at ``population.Y_UNITY_EV`` inside it
-    gets nodes just below and at the step, so its trapezoid does not smear it (4 % for +2 in 13.6-24.6 eV)."""
+def _group_nodes(L0, L1, n_E, yield_euv="unity20"):
+    """n_E geometric nodes per group. With ``yield_euv`` "unity20" a group with the top state's step at
+    ``population.Y_UNITY_EV`` inside it gets nodes just below and at the step, so its trapezoid does not smear it (4 % for
+    +2 in 13.6-24.6 eV). With "continued" (opt-in, clean-up topic 3 C1) no yield steps above 13.6 eV, and
+    every group takes geometric nodes."""
     out = []
     for l0, l1 in zip(L0, L1):
         e = pop.Y_UNITY_EV
-        if not l0 < e < l1:
+        if yield_euv != "unity20" or not l0 < e < l1:
             out.append(np.geomspace(l0, l1, n_E))
             continue
         k = int(np.clip(round(n_E * np.log(e / l0) / np.log(l1 / l0)), 2, n_E - 2))
@@ -98,11 +104,13 @@ def _group_nodes(L0, L1, n_E):
 
 
 def _mathis_flux():
-    """Mathis ISRF photon flux on BG_GRID at G0 = 1 Habing (6-13.6 eV energy flux) [cm^-2 s^-1 eV^-1]."""
-    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+    """Mathis ISRF photon flux on BG_GRID at G0 = 1 Habing (6-13.6 eV energy flux) [cm^-2 s^-1 eV^-1]: pahchem's own
+    MMP83 field (``fields.mmp83_energy_density``; the shared ``models.tools.radiation_fields`` one until clean-up
+    topic 2, 2026-12-13)."""
+    from pycalima.pahchem import fields
 
     E = BG_GRID
-    u = np.array([Mathis83_radiation_field(e) for e in E])
+    u = fields.mmp83_energy_density(E)
     band = E >= 6.0
     u *= rg.HABING_FLUX / (rg.C_CGS * np.trapezoid(u[band], E[band]))
     return rg.C_CGS * u / (E * chemistry.EV_ERG)
@@ -123,10 +131,11 @@ def _chain(mol):
 
 def molecule_kernels(job):
     """Everything one molecule gives the table: per state, (A, K, H) on the group nodes and the background rates,
-    and the collisional tables on ``lT``. ``job`` = (mol, params, partition, L0, L1, n_E, lT)."""
-    mol, params, partition, L0, L1, n_E, lT = job
+    and the collisional tables on ``lT``. ``job`` = (mol, params, L0, L1, n_E, lT); the photoelectrons take
+    ``Params.photoelectron_partition``."""
+    mol, params, L0, L1, n_E, lT = job
     mol = _chain(mol)
-    nodes = _group_nodes(L0, L1, n_E)
+    nodes = _group_nodes(L0, L1, n_E, params.yield_euv)
     E = np.concatenate(nodes + [BG_GRID])
     nz, ng = len(CHARGES), len(nodes)
     A, K, H = (np.zeros((nz, E.size)) for _ in range(3))
@@ -134,7 +143,7 @@ def molecule_kernels(job):
         sigma = pop.state_sigma(mol, z, params, energy_ev=E)
         y = pop._yield(mol, z, params, energy_ev=E)
         A[i], K[i] = sigma, sigma * y
-        H[i] = K[i] * pop.electron_energy(mol, z, params, partition, energy_ev=E)
+        H[i] = K[i] * pop.electron_energy(mol, z, params, energy_ev=E)
     cut = ng * n_E
     shape = (nz, ng, n_E)
     Fb = _mathis_flux()
@@ -149,7 +158,7 @@ def molecule_kernels(job):
         k_ct[j] = pop.ion_up_rate(mol, 0, SimpleNamespace(temperature_k=T[0], ions=((ion, 1.0),)), params)
     return dict(A=A[:, :cut].reshape(shape), K=K[:, :cut].reshape(shape), H=H[:, :cut].reshape(shape),
                 A_bg=bg[0], K_bg=bg[1], H_bg=bg[2], alpha=alpha, L=alpha * e_cap, k_mn=k_mn, k_ct=k_ct,
-                k_ad=pop.anion_associative_detachment(params), nc=mol.nc, nh=mol.nh)
+                k_ad=pop.anion_associative_detachment(params), nc=mol.nc, nh=mol.nh, yield_euv=params.yield_euv)
 
 
 def combine(kernels, weights, L0, L1, n_E=N_E_PER_GROUP, Ts=rg.TS_GRID, lT=LT, label="", meta=""):
@@ -161,7 +170,10 @@ def combine(kernels, weights, L0, L1, n_E=N_E_PER_GROUP, Ts=rg.TS_GRID, lT=LT, l
     w = w / w.sum()
     avg = {k: np.tensordot(w, np.array([m[k] for m in kernels]), axes=1)
            for k in ("A", "K", "H", "A_bg", "K_bg", "H_bg", "alpha", "L", "k_mn", "k_ct", "k_ad", "nc", "nh")}
-    nodes = _group_nodes(L0, L1, n_E)
+    rules = {m.get("yield_euv", "unity20") for m in kernels}    # kernels of before clean-up topic 3 C1 carry no rule
+    if len(rules) != 1:
+        raise ValueError(f"kernels built with different Params.yield_euv (different group nodes): {sorted(rules)}")
+    nodes = _group_nodes(L0, L1, n_E, rules.pop())
     nz, ng, nTs = len(CHARGES), len(nodes), np.size(Ts)
     egy = np.zeros((ng, nTs))
     out = {k: np.zeros((nz, ng, nTs)) for k in ("A", "K", "H")}
@@ -180,7 +192,17 @@ def combine(kernels, weights, L0, L1, n_E=N_E_PER_GROUP, Ts=rg.TS_GRID, lT=LT, l
                 k_ad=float(avg["k_ad"]))
 
 
-def build_bin_table(library, weights, params=Params(), partition=photo.PHOTOELECTRON_PARTITION,
+def ladder_stamp(mols):
+    """The ladders the molecules use, from the molecules themselves: each distinct (``Molecule.ladder_rule``, its
+    ``ladder_shifts``) with the step fit that rule extends on (LADDER_STEP_FIT, or LADDER_STEP_FIT_V1 for "measured_v1").
+    Until clean-up topic 3, R4 the stamp named the shifts of ``Params.threshold_calibration``, which misstated molecules
+    the caller had shifted already (``hydrogen_tables.library``; ``calibrate_thresholds`` leaves them alone)."""
+    fits = {"dft": pop.LADDER_STEP_FIT, "measured_v1": pop.LADDER_STEP_FIT_V1}
+    ladders = sorted({(m.ladder_rule, tuple(sorted(m.ladder_shifts.items()))) for m in mols})
+    return "ladders=" + repr([(r, list(sh), fits[r]) for r, sh in ladders]).replace(" ", "")
+
+
+def build_bin_table(library, weights, params=Params(),
                     group_L0=rg.DEFAULT_GROUP_L0, group_L1=rg.DEFAULT_GROUP_L1, n_E=N_E_PER_GROUP,
                     Ts=rg.TS_GRID, lT=LT, workers=1, label=""):
     """The table of one bin: the molecules of ``library`` with weight > 0 (each must be ``complete``), their thresholds
@@ -193,7 +215,7 @@ def build_bin_table(library, weights, params=Params(), partition=photo.PHOTOELEC
         raise ValueError(f"every molecule of a bin needs the charges {CHARGES}")
     if params.double_ionisation != "none":
         raise ValueError("the group tables follow single ionisations only (Params.double_ionisation = 'none')")
-    jobs = [(m, params, partition, group_L0, group_L1, n_E, lT) for m in mols]
+    jobs = [(m, params, group_L0, group_L1, n_E, lT) for m in mols]
     if workers > 1:
         with ProcessPoolExecutor(workers) as ex:
             kernels = list(ex.map(molecule_kernels, jobs, chunksize=4))
@@ -202,12 +224,15 @@ def build_bin_table(library, weights, params=Params(), partition=photo.PHOTOELEC
     meta = (f"detachment={params.detachment} yield_model={params.yield_model} yield_cation={params.yield_cation} "
             f"coulomb_escape={params.coulomb_escape} "
             f"capture_model={params.capture_model} capture_t_power={params.capture_t_power} sigma_scale={params.sigma_scale} "
+            f"lab_sticking_fit_cold=({','.join(f'{x:.6g}' for x in chemistry.lab_sticking_fit('cold'))}) "
             f"mn_efficiency={params.mn_efficiency} ion_neutral_efficiency={params.ion_neutral_efficiency} "
             f"metal_adducts={params.metal_adducts} associative_detachment={params.associative_detachment} "
             f"attachment_fraction={params.attachment_fraction} attachment_model={params.attachment_model} "
             f"attachment_ea_half={params.attachment_ea_half} attachment_ea_width={params.attachment_ea_width} "
-            f"attachment_nc_half={params.attachment_nc_half} attachment_nc_power={params.attachment_nc_power} attachment_f_low={params.attachment_f_low} uv_cross_section={photo.uv_model_key(params.uv_cross_section)} "
-            f"threshold_calibration={params.threshold_calibration} partition={partition}")
+            f"attachment_nc_half={params.attachment_nc_half} attachment_nc_power={params.attachment_nc_power} attachment_f_low={params.attachment_f_low} uv_cross_section={photo.uv_model_key(params.uv_cross_section, params.nir_ions)} "
+            f"threshold_calibration={params.threshold_calibration} "
+            f"{ladder_stamp(mols)} "
+            f"partition={params.photoelectron_partition} yield_euv={params.yield_euv} {table_stamp(params)}")
     return combine(kernels, w[w > 0], group_L0, group_L1, n_E, Ts, lT, label, meta)
 
 
@@ -256,10 +281,42 @@ def write_bin_table(t, path):
     return path
 
 
-def read_bin_table(path):
+def stale_stamps(meta, params=None):
+    """What in a table's parameter line differs from the current code: the cold lab sticking fit
+    (``lab_sticking_fit_cold``, changed by clean-up topic 4 C1), the ladders' step fits (``ladders=``, per rule) and,
+    since clean-up topic 9 (B2), the physics salt of ``_keys.table_stamp`` (every machinery version and data file the
+    tables read), and its Params hash against ``params`` when given. A list of messages, empty when all agree or are
+    absent (tables written before the stamps)."""
+    import ast
+    import re
+
+    out = stale_stamp(meta, params)
+    m = re.search(r"lab_sticking_fit_cold=\(([^)]*)\)", meta)
+    if m:
+        now = tuple(f"{x:.6g}" for x in chemistry.lab_sticking_fit("cold"))
+        if tuple(m.group(1).split(",")) != now:
+            out.append(f"lab_sticking_fit_cold ({m.group(1)}) differs from the current fit ({','.join(now)})")
+    m = re.search(r"ladders=(\S+)", meta)              # ladder_stamp writes it without spaces
+    if m:
+        fits = {"dft": pop.LADDER_STEP_FIT, "measured_v1": pop.LADDER_STEP_FIT_V1}
+        try:
+            ladders = ast.literal_eval(m.group(1))
+        except (ValueError, SyntaxError):
+            ladders = []
+        for rule, _, fit in ladders:
+            if rule in fits and tuple(fit) != tuple(fits[rule]):
+                out.append(f"the {rule!r} ladder step fit {tuple(fit)} differs from the current {tuple(fits[rule])}")
+    return out
+
+
+def read_bin_table(path, params=None):
+    """A table written by ``write_bin_table``. Warns when its stamps differ from the current code (or its Params from
+    ``params``, when given; ``stale_stamps``): the table is then stale, re-export it."""
     with open(path) as fh:
         lines = fh.read().splitlines()
     meta = lines[1][2:] if len(lines) > 1 and lines[1].startswith("#") else ""
+    for msg in stale_stamps(meta, params):
+        warnings.warn(f"{path}: {msg}; re-export the table", stacklevel=2)
     it = iter(ln for ln in lines if ln.strip() and not ln.startswith("#"))
     version, nz, ng, _, _, ni, n_mol = (int(x) for x in next(it).split())
     if version != FORMAT_VERSION:

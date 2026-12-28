@@ -10,9 +10,13 @@ and sum_v v rho_{-i}(E - v h nu) = sum_{v>=1} rho(E - v h nu). Each emission
 lowers E by h nu_i: this is the discrete IR cascade.
 
 The thermal approximation (Andrews et al. 2016, eq. 3; the legacy
-``pah_mol_data.compute_thermal_ir_rate``) replaces the ratio by the
-canonical occupation n(T) at T = T_can(E): k_i = A_i n_i(T). It is the
-large-molecule limit of the expression above.
+``pah_mol_data.compute_thermal_ir_rate``) is
+k_IR(E) = 4 pi sum_i sigma_IR,i B(nu_i, T(E)) / E, with T(E) from the heat
+capacity (Bakes+01). By Kirchhoff, 4 pi sigma_int B = A h nu n(T), so per mode
+the photon rate is A_i n_i(T), ``thermal_mode_rates``: the large-molecule limit
+of the expression above. At T = T_can(E) it gives 1.06 of the exact IR power at
+0.5 eV, falling to 1.01 at 10 eV, but the C-H stretch +23 % at 2 eV (C24H12);
+Draine & Li (2001) note that it overestimates the 3.3 um band.
 
 Energies and frequencies are in cm^-1, on a ``dos.beyer_swinehart`` grid.
 """
@@ -75,14 +79,6 @@ if HAVE_NUMBA:
         return out
 
 
-def _window_sum(values, half):
-    total = np.concatenate([[0.0], np.cumsum(values)])
-    i = np.arange(values.size)
-    lo = np.clip(i - half, 0, values.size)
-    hi = np.clip(i + half + 1, 0, values.size)
-    return total[hi] - total[lo]
-
-
 def mode_emission_rates(energy_cm, counts, freqs_cm, einstein_a, window_cm=100.0, at_cm=None, beta=0.0):
     """Microcanonical photon-emission rate of each mode, k_i(E) [s^-1].
 
@@ -90,6 +86,10 @@ def mode_emission_rates(energy_cm, counts, freqs_cm, einstein_a, window_cm=100.0
     ``at_cm``, rates are returned only at those energies (nearest grid point),
     which keeps memory at n_modes x len(at_cm) for a fine grid. ``beta``: the
     counts' tilt (``dos.beyer_swinehart``), which cancels in the ratio.
+
+    The window smears the threshold: k > 0 within w/2 below nu (k/A 0.33 at
+    nu - 40 cm^-1 for w = 100), where a photon of nu cannot be emitted;
+    ``energy_me.CascadeModel`` zeroes those rates.
 
     Returns
     -------
@@ -153,6 +153,8 @@ def recurrent_fluorescence_rates(energy_cm, counts, levels_cm, oscillator_streng
     out = np.zeros((len(levels_cm), pick.size))
     for m, (e_n, f) in enumerate(zip(levels_cm, oscillator_strengths)):
         s = max(int(round(e_n / grain)), 1)
+        if s >= n:                                                       # the level lies above the grid: no RF here
+            continue
         shifted = np.zeros(n)
         shifted[s:] = rho_w[:n - s] * np.exp(-beta * grain * s)        # tilted rho(E - E_n), back on E's tilt
         with np.errstate(divide="ignore", invalid="ignore"):

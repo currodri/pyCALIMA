@@ -41,6 +41,8 @@ COLUMNS = (0.0, 1e21, 1e22, 1e23)
 GROUPS = {"H": ("H",), "He": ("He",), "C-O..Ca": ("Li-B", "C-O", "F-Ne", "Na-Mg", "Al-Si", "P-S", "Cl-Ar", "K-Ca"),
           "Sc-Ni": ("Sc-Mn", "Fe-Ni"), "e (primary)": ("e",)}
 YR = 3.15576e7
+#: the population's df/dW (``Params.uv_cross_section``'s default; clean-up topic 7, B2: Li & Draine before)
+UV = "octopus_library"
 
 
 def channels(nh, c_loss):
@@ -51,9 +53,10 @@ def gate_g1():
     w = impact.w_grid()
     print("G1  TRK sum rule and Bethe stopping (no correction) against NIST polystyrene, per electron")
     for _, formula, nc, nh in MOLECULES:
-        f = impact.oscillator_strength(nc, nh, 0, w)
-        print(f"    {formula}: int f = {np.trapezoid(f, w):.1f} / {6 * nc + nh};  I = {impact.mean_excitation_energy(nc, nh):.1f} eV")
-    f = impact.oscillator_strength(54, 18, 0, w)
+        f = impact.oscillator_strength(nc, nh, 0, w, UV)
+        print(f"    {formula}: int f = {np.trapezoid(f, w):.1f} / {6 * nc + nh};  "
+              f"I = {impact.mean_excitation_energy(nc, nh, uv_model=UV):.1f} eV")
+    f = impact.oscillator_strength(54, 18, 0, w, UV)
     for proj, prog, ts in ((impact.PROTON, "pstar", (1e6, 1e7, 1e8)), (impact.ALPHA, "astar", (4e6, 4e7, 4e8)),
                            (impact.ELECTRON, "estar", (1e4, 1e6, 1e8))):
         r = [impact.collisions(proj, t, f, w).stopping / (6 * 54 + 18) / float(impact.polystyrene_stopping_per_electron(prog, t))
@@ -102,12 +105,12 @@ def lifetimes(states_dir, out_dir):
     spectra = {}
     for parent, formula, nc, nh in MOLECULES:
         sp = PAHSpecies.from_states_file(Path(states_dir) / f"{formula}_0.dat")
-        ip, ip2 = IONISATION[parent][0], IONISATION[parent][1]
+        ip = IONISATION[parent][0]
         yf = lambda E, ip=ip: photo.yield_jochims1996(E, ip)  # noqa: E731
-        chains = {k: impact.FragmentationChain(sp, channels(nh, c)) for k, c in C_LOSS.items()}
+        chains = {k: impact.FragmentationChain(sp, channels(nh, c), nh=nh) for k, c in C_LOSS.items()}
         for model in ("L", "H"):
             for n in COLUMNS:
-                spec = impact.passage_spectrum(nc, nh, 0, ip, ip2, cr.projectile_spectra(model, n), yf)
+                spec = impact.passage_spectrum(nc, nh, 0, ip, cr.projectile_spectra(model, n), yf, uv_model=UV)
                 if formula == "C54H18" and n == 1e22:
                     spectra[f"Padovani+18 {model}, N(H2) = 1e22"] = spec
                 taus = []
@@ -155,7 +158,7 @@ def ir_spectra(states_dir, out_dir, spectra):
     for z in (0, 1):
         sp = PAHSpecies.from_states_file(Path(states_dir) / f"C54H18_{z}.dat")
         cm = energy_me.CascadeModel(sp.freqs_cm, sp.einstein_a, e_max_cm=40.0 * dos.CM_PER_EV, de_cm=50.0)
-        chain = impact.FragmentationChain(sp, channels(nh, C_LOSS["Micelotta+10b C2"]))
+        chain = impact.FragmentationChain(sp, channels(nh, C_LOSS["Micelotta+10b C2"]), nh=nh)
         cms[z] = (cm, emission.cascade_photons(cm), chain)
     field = fields.draine1978(g0=1.0)
     h_uv = {}

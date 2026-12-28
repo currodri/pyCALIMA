@@ -12,6 +12,7 @@ re-implemented here.
 - **Photon kernels,** per RT group g = [L0, L1] and in-group slope alpha (``ALPHAS``): each jump's rate and each
   observable per unit group photon flux F [cm^-2 s^-1], kappa = k / F. They come from pahchem's band-limited power law
   (``Environment.field_powerlaw``, F_nu ~ nu^-alpha) at G0 = ``G0_LIN``.
+
   - Single-photon processes are linear in the field, so their kappa holds at any flux: photoionisation, detachment and
     the H loss of their products.
   - The multiphoton ones (H, H2, proton and C2H2 loss and the bare skeleton's channels, ``population.K_H_G0_GRID``)
@@ -28,8 +29,10 @@ re-implemented here.
   rate overstated H2 and H uptake by 28-120 % halfway between nodes in CNM and translucent gas: the super-H addition
   barriers make those rates steep in T. In log rate the error there is 3-8 % (P2's V1, case d).
 - **Observables** (``OBSERVABLES``), per molecule in each state (Z, N_H), so that O = sum W F for any state F:
+
   - "heating" [erg s^-1]: the photoelectric heating of the gas;
   - "pah_heating" [erg s^-1]: the PAH's own heating, the IR power it emits (``_pah_heating``):
+
     - the bases' photon and recombination heating of each state (``Population.state_powers``), on the member
       pahchem's emission takes for its N_H: N_H0 ... N_H0 - 3 their own, the super-hydrogenated states the parent's,
       the deeper states none (``Population.emission_weights``);
@@ -51,6 +54,7 @@ re-implemented here.
   - "h2" [s^-1]: the H2 released, the processes with ``h2_released``;
   - "h_uptake" [s^-1]: the H atoms taken from the gas, dN_H times the rate of the processes with dN_H > 0;
   - "e_source" [s^-1]: the free electrons made (``electrons_per_event``):
+
     - "ionisation (dZ +j)" (also past the top) and "deposit dZ d" with d > 0 free j or d (+2 and +3 with C 1s);
     - captures and "deposit dZ -1" take one;
     - associative detachment frees one;
@@ -62,16 +66,20 @@ has none. The rates add up across inputs, so the difference holds the basis's in
 photon bases' temperature (no photon rate depends on T).
 
 **Params (R7).** ``KERNEL_PARAMS`` over pahchem's defaults:
+
 - the joint chain (opt-in in pahchem);
-- ``cosmic_rays=True``, keeping every charge live in every basis and enabling extraction of the exact 2-basis L/H
-  cosmic-ray columns (P6) in ``FORMAT_VERSION = 3``.
+- ``all_charges_live=True``, so that every charge is live in every basis. It adds no process and changes no rate.
+  Without it pahchem's live set depends on the field shape, and a group's basis would hold no rates out of the charges
+  only other groups reach.
+- ``cosmic_rays=True``, enabling extraction of the exact 2-basis L/H cosmic-ray columns (P6) in
+  ``FORMAT_VERSION = 3`` (at ``zeta_cr = 0`` it adds no process).
 
 Everything else is pahchem's default: fission routing (R1), the C 1s live-state stack (R2), the charge ladder to the
 cold limit, the super-H chain to N_H0 + 4. No ad hoc factor enters (R5). The kernels store their Params
 (``AnchorKernels.params``).
 
-**Groups not built** (``valid`` False, ``why``): those below pahchem's lowest photon energy
-(``population.E_PH_MIN_EV``, 1 eV), the 0.1-1 eV group of the standard eight. The groups reaching the C K edge (from
+**Groups not built** (``valid`` False, ``why``): those below the kernels' lowest photon energy
+(KERNEL_E_MIN_EV, 1 eV), the 0.1-1 eV group of the standard eight. The groups reaching the C K edge (from
 282 eV, ``population.K_GRID``) are built since PR #40 (2026-11-29): before it pahchem's joint chain raised in every
 such field, its deposit check a round-off false positive (found 2026-11-28, P2).
 
@@ -94,7 +102,7 @@ G0_MP_NODES = np.geomspace(1.0, 1e6, 13)
 #: relative threshold above G0_LIN to classify a photon jump/observable column as multiphoton
 MP_REL_TOL = 1e-6
 #: pahchem Params beyond its defaults (R7; module docstring)
-KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True}
+KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True, "all_charges_live": True}
 #: in-group slopes of the photon bases (F_nu ~ nu^-alpha, photon flux per eV ~ E^-(alpha + 1)): from a rising E^2 (a
 #: hot star's Rayleigh-Jeans side) to a Wien-like E^-13 (a 10 kK star across 5.6-11.2 eV). The PAHrt-Lean guidelines'
 #: four (the frozen kernels had seven)
@@ -130,6 +138,13 @@ def agn_groups():
     return np.asarray(AGN_GROUP_L0, float), np.asarray(AGN_GROUP_L1, float)
 
 
+#: the lowest photon energy the kernels are built from [eV]: pahchem's photon grid started here
+#: (``population.E_PH_MIN_EV``) until pahchem clean-up topic 2 (E2, 2026-12-13), which moved it to 0.5 eV. Held at
+#: 1 eV so that the kernels (GSD paused) are unchanged; lowering it to E_PH_MIN_EV would build the 0.1-1 eV group from
+#: there, a GSD decision
+KERNEL_E_MIN_EV = 1.0
+
+
 def group_validity(L0, L1):
     """(valid[g], why[g]): the groups the kernels are built for, and why the others are not (module docstring)."""
     from pycalima.pahchem import population as P
@@ -137,8 +152,8 @@ def group_validity(L0, L1):
     L0, L1 = np.asarray(L0, float), np.asarray(L1, float)
     if L0.shape != L1.shape or np.any(L1 <= L0):
         raise ValueError("each group needs L0 < L1")
-    valid = L1 > P.E_PH_MIN_EV
-    why = tuple("" if v else f"below pahchem's lowest photon energy ({P.E_PH_MIN_EV:g} eV)" for v in valid)
+    valid = L1 > KERNEL_E_MIN_EV
+    why = tuple("" if v else f"below the kernels' lowest photon energy ({KERNEL_E_MIN_EV:g} eV)" for v in valid)
     return valid, why
 
 
@@ -234,6 +249,16 @@ def _pah_heating(pop, env, net):
     k = _emitting_members(pop, len(net.nh_values))
     base = np.where(k >= 0, env.g0 * E[:, np.maximum(k, 0)], 0.0)
     return (base + pop.joint_deposit_powers(env)[0].sum(axis=0)) * (chemistry.EV_ERG / dos.CM_PER_EV)
+
+
+def _cr_only_env(env, zeta_cr):
+    """Return ``env`` with ``zeta_cr`` set and a zero-weight ``cr_uv`` part so ``Population._cell_env`` does not
+    auto-inject CR-induced UV photons into direct-CR kernel columns (UNRESOLVED U61: GSD supplies CR-UV via radiation
+    groups, and ``G0_TINY`` would otherwise divide ``cr_uv.scale`` by 1e-30)."""
+    from pycalima.pahchem import cr_uv, population as P
+
+    cr_part = (("cr_uv", P.CR_UV_SOURCE, float(env.cr_uv_x_h2), cr_uv.signature(P.CR_UV_SOURCE)), 0.0)
+    return replace(env, zeta_cr=zeta_cr, field_cr_uv=None, field_sum=((P.field_shape(env), 1.0), cr_part))
 
 
 def _read(pop, env):
@@ -735,7 +760,7 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
     photon = {}
     photon_mp = {}
     for g in np.nonzero(valid)[0]:
-        lo, hi = max(L0[g], P.E_PH_MIN_EV), L1[g]
+        lo, hi = max(L0[g], KERNEL_E_MIN_EV), L1[g]
         for a, alpha in enumerate(alphas):
             f_unit[g, a], e_mean[g, a] = band_photons(photon_environment(1.0, alpha, lo, hi))
             reg = read(photon_environment(G0_TINY, alpha, lo, hi))
@@ -749,7 +774,7 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
     # the collision columns, under the first valid group's first slope (every charge is live in any shape, and no
     # collision rate depends on it)
     g_b = int(np.nonzero(valid)[0][0])
-    lo_b, hi_b, a_b = max(L0[g_b], P.E_PH_MIN_EV), L1[g_b], alphas[0]
+    lo_b, hi_b, a_b = max(L0[g_b], KERNEL_E_MIN_EV), L1[g_b], alphas[0]
     kinds = ("e", "H", *ions)
     coll = {}
     for t, lgt in enumerate(lt):
@@ -766,8 +791,8 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
         reg_cr = read(env_cr0)
         zeta_l = cosmic_rays.shape_zeta("L", cosmic_rays.STANDARD_COLUMN) / cosmic_rays.H2_PER_H
         zeta_h = cosmic_rays.shape_zeta("H", cosmic_rays.STANDARD_COLUMN) / cosmic_rays.H2_PER_H
-        cr_raw["L"] = _diff(read(replace(env_cr0, zeta_cr=zeta_l)), reg_cr, 1.0)
-        cr_raw["H"] = _diff(read(replace(env_cr0, zeta_cr=zeta_h)), reg_cr, 1.0)
+        cr_raw["L"] = _diff(read(_cr_only_env(env_cr0, zeta_l)), reg_cr, 1.0)
+        cr_raw["H"] = _diff(read(_cr_only_env(env_cr0, zeta_h)), reg_cr, 1.0)
     keys = set()
     for jumps, _ in list(photon.values()) + list(photon_mp.values()) + list(coll.values()) + list(cr_raw.values()):
         keys |= {k for k, r in jumps.items() if np.any(r != 0.0)}
@@ -871,7 +896,7 @@ def prepare(mols, L0=None, L1=None, alphas=ALPHAS, params_kw=None, cache_dir=Non
     if L0 is None or L1 is None:
         L0, L1 = standard_groups()
     valid, _ = group_validity(L0, L1)
-    jobs = [(m, a, max(L0[g], P.E_PH_MIN_EV), L1[g], params_kw, cache_dir) for m in mols
+    jobs = [(m, a, max(L0[g], KERNEL_E_MIN_EV), L1[g], params_kw, cache_dir) for m in mols
             for g in np.nonzero(valid)[0] for a in alphas]
     jobs.sort(key=lambda j: (-j[0].nc, -j[3]))
     if workers > 1:

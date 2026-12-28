@@ -175,7 +175,7 @@ def bond_graph_hash(types, xyz, cc_max=1.75, ch_max=1.25, max_rounds=None):
     rings) do not. Molecules of a van der Waals cluster are not bonded to each
     other. The refinement runs until the partition into distinct labels stops
     growing; that round is itself a graph invariant. A fixed 6 rounds merged
-    114 non-isomorphic pairs of PAHdb v4.00 (review A).
+    114 non-isomorphic pairs of PAHdb v4.00.
     """
     import hashlib
 
@@ -284,10 +284,15 @@ def xml_index(path, cache_dir=None):
             with open(cache, "rb") as fh:
                 return pickle.load(fh)
     recs = read_xml(path)
-    if cache is not None:
+    if cache is not None:                  # tmp + rename: a kill or a parallel reader never sees half a pickle (topic 9, A2)
         cache.parent.mkdir(parents=True, exist_ok=True)
-        with open(cache, "wb") as fh:
-            pickle.dump(recs, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
+        try:
+            with open(tmp, "wb") as fh:
+                pickle.dump(recs, fh, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(tmp, cache)
+        finally:
+            tmp.unlink(missing_ok=True)
     return recs
 
 

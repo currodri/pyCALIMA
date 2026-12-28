@@ -222,7 +222,8 @@ def build_pah_photolysis_interpolator(
 
 
 def read_pah_nd_table(table_file: str | Path) -> Tuple[list, np.ndarray]:
-    """Read a ``pahchem-nd v1`` table (``pahchem.export_pah_tables``).
+    """Read a ``pahchem-nd v1`` table (``pahchem.export_pah_tables``). Warns when its "# Stamp:" line
+    (``pahchem._keys.table_stamp``) names physics other than the current code's.
 
     File format
     -----------
@@ -239,7 +240,18 @@ def read_pah_nd_table(table_file: str | Path) -> Tuple[list, np.ndarray]:
     """
     path = Path(table_file)
     with path.open("r", encoding="utf-8") as fh:
-        lines = [ln.strip() for ln in fh if ln.strip() and not ln.strip().startswith("#")]
+        raw = [ln.strip() for ln in fh if ln.strip()]
+    stamp = [ln for ln in raw if ln.startswith("# Stamp:")]
+    if stamp:                      # pahchem's physics stamp (clean-up topic 9, B2): warn when the code has moved on
+        import warnings
+
+        from pycalima.pahchem._keys import stale_stamp
+
+        for msg in stale_stamp(stamp[0]):
+            warnings.warn(f"{path}: {msg}; re-export the table", stacklevel=2)
+    if any(ln.startswith("# Format: pahchem-nd v2") for ln in raw):
+        raise ValueError(f"{path}: a pahchem-nd v2 table: read it with read_pah_nd_table_v2")
+    lines = [ln for ln in raw if not ln.startswith("#")]
     ndim = int(lines[0])
     shape = tuple(int(v) for v in lines[1].split())
     if len(shape) != ndim:
@@ -252,6 +264,43 @@ def read_pah_nd_table(table_file: str | Path) -> Tuple[list, np.ndarray]:
     if len(lines) - pos != size:
         raise ValueError(f"{path}: {len(lines) - pos} values, expected {size}")
     return axes, np.array([float(v) for v in lines[pos:]]).reshape(shape)
+
+
+def _warn_stale_stamp(path, raw):
+    stamp = [ln for ln in raw if ln.startswith("# Stamp:")]
+    if stamp:
+        import warnings
+
+        from pycalima.pahchem._keys import stale_stamp
+
+        for msg in stale_stamp(stamp[0]):
+            warnings.warn(f"{path}: {msg}; re-export the table", stacklevel=3)
+
+
+def read_pah_nd_table_v2(table_file: str | Path) -> Tuple[list, dict]:
+    """Read a ``pahchem-nd v2`` table (``pahchem.export_pah_tables.export_v2``): (axes, {column: ndarray}), the arrays
+    shaped by the axis lengths. As v1, with a "# Columns:" line and one cell per line holding every column; warns
+    on a stale "# Stamp:" line (clean-up topic 9, G1)."""
+    path = Path(table_file)
+    with path.open("r", encoding="utf-8") as fh:
+        raw = [ln.strip() for ln in fh if ln.strip()]
+    if not any(ln.startswith("# Format: pahchem-nd v2") for ln in raw):
+        raise ValueError(f"{path}: not a pahchem-nd v2 table (read_pah_nd_table reads v1)")
+    cols = next(ln for ln in raw if ln.startswith("# Columns:")).split(":", 1)[1].split()
+    _warn_stale_stamp(path, raw)
+    lines = [ln for ln in raw if not ln.startswith("#")]
+    ndim = int(lines[0])
+    shape = tuple(int(v) for v in lines[1].split())
+    if len(shape) != ndim:
+        raise ValueError(f"{path}: {ndim} dimensions but {len(shape)} axis lengths")
+    pos, axes = 2, []
+    for n in shape:
+        axes.append(np.array([float(v) for v in lines[pos:pos + n]]))
+        pos += n
+    rows = np.array([[float(v) for v in ln.split()] for ln in lines[pos:]])
+    if rows.shape != (int(np.prod(shape)), len(cols)):
+        raise ValueError(f"{path}: values of shape {rows.shape}, expected {(int(np.prod(shape)), len(cols))}")
+    return axes, {c: rows[:, i].reshape(shape) for i, c in enumerate(cols)}
 
 
 def build_pah_photolysis_interpolator_nd(table_file: str | Path) -> Tuple[Callable, dict]:

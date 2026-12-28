@@ -14,7 +14,7 @@ are of the stages listed, from that same measurement. It predates the two
 charging stages for RAMSES, `dust_charging_rtgroups` (RT-group tables, a few
 seconds per bin) and `dust_charging_isrf` (uniform-ISRF tables built from them,
 about half a minute per dust bin), and the `pahchem_dissociation_tables` stage
-(the N-D carbon-loss tables of {doc}`/physics/pahchem-spec`, ~1 s per $G_0$
+(the N-D carbon-loss tables of {doc}`/physics/pah-photophysics/index`, ~1 s per $G_0$
 value per free-PAH bin, ~15 s per bin at the default axes, bins in parallel).
 Of the stages measured, two take most of the time:
 

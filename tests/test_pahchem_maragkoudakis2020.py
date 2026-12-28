@@ -9,6 +9,7 @@ manual dataset ``pahdb-theoretical-v3-20``); without it these tests skip.
 import numpy as np
 import pandas as pd
 import pytest
+from _gates import record_gate
 
 from pycalima._paths import get_external_data_path
 from pycalima.pahchem import maragkoudakis2020 as M
@@ -70,6 +71,10 @@ def test_fig2_is_recovered_molecule_by_molecule():
     t = _thermal()
     t = t[t.field == "isrf"].assign(ratio=lambda d: d["11.2"] / d["3.3"])
     dex = _match_fig2(t)
+    record_gate("maragkoudakis2020_fig2", {f"median_dex_Z{z}": np.median(d) for z, d in dex.items()},
+                kind="reproduction", paper="Maragkoudakis+20", target="Fig. 2 (ISRF)",
+                quantity="median log10(ours/theirs) of 11.2/3.3 per charge", tolerance="|median| < 0.003 dex",
+                paper_uncertainty="their own calculation (vector figure)")
     assert len(dex[0]) >= 120 and len(dex[1]) >= 116 and len(dex[-1]) == 35
     for z, d in dex.items():
         assert abs(np.median(d)) < 0.003, z
@@ -103,3 +108,49 @@ def test_exact_cascade_raises_11p2_over_3p3_by_a_few_percent():
         ex = M.band_fluxes(sp, "exact", energies_ev=())["isrf"]
         d = np.log10(ex["11.2"] / ex["3.3"]) - np.log10(th["11.2"] / th["3.3"])
         assert 0.0 < d < 0.05, (uid, sp.formula, d)
+
+
+def _default_convention_bands(sp, e_ev):
+    """Band fluxes of one photon of ``e_ev`` through pahchem's exact cascade, the lines placed by the default band
+    convention (``band_conventions.DEFAULT``, per-photon emission temperatures), on their modes and their windows."""
+    from pycalima.pahchem import band_conventions as bc
+    from pycalima.pahchem import dos, emission, energy_me
+
+    f, a = np.asarray(sp.freqs_cm, dtype=float), np.asarray(sp.einstein_a, dtype=float)
+    cm = energy_me.CascadeModel(f, a, e_max_cm=14.0 * dos.CM_PER_EV, de_cm=50.0)
+    x = e_ev * dos.CM_PER_EV / cm.de_cm
+    j = int(np.floor(x))
+    start = np.zeros(cm.n)
+    start[j], start[j + 1] = 1.0 - (x - j), x - j
+    X = emission.emission_by_energy(cm, start)
+    shares = bc.class_temperature_shares(f, X, bc.bin_temperatures(f, cm.energy_cm))
+    s = bc.tdep_spectrum(bc.get(bc.DEFAULT), f, f * X.sum(axis=1), sp.nc, 0, M.GRID_CM, shares)
+    d = M.GRID_CM[1] - M.GRID_CM[0]
+    return {b: float(s[(M.GRID_CM >= 1e4 / hi) & (M.GRID_CM <= 1e4 / lo)].sum() * d) for b, (lo, hi) in M.BANDS_UM.items()}
+
+
+def test_g5_default_convention_11p2_over_3p3_follows_their_8ev_track():
+    """G5 (clean-up topic 10, D5(b), after PR #91): the default band convention on their configuration. Per neutral of
+    their sample at N_C >= 50 (24 molecules, every ~3rd), one 8 eV photon, their PAHdb v3.20 modes and Table 1 windows,
+    pahchem's exact cascade with the lines of ``band_conventions.DEFAULT`` (sourced_tdep), against their 8 eV size track
+    (eq. 3, Table F10, a fit to their own thermal model). A gate on the model's band ratio, not a spectral fit.
+    Measured (2026-12-27, laptop and megatron alike): median log10(ours/track) +0.031 dex (-0.04 to +0.13); their
+    thermal model gives -0.020 and the exact cascade with their Lorentzians -0.000, so the convention adds ~+0.03 dex.
+    Band 0.3 dex on the median."""
+    s = M.sample()
+    neu = s[(s.charge == 0) & (s.nc >= 50)].sort_values(["nc", "uid"])     # unique order: ties in N_C are isomers
+    uids = neu.uid.to_numpy()[::max(1, len(neu) // 20)]
+    species = _species()
+    dex = []
+    for uid in uids:
+        sp = species[int(uid)]
+        b = _default_convention_bands(sp, 8.0)
+        dex.append(float(np.log10(b["11.2"] / b["3.3"]) - M.size_fit(sp.nc, "Neutral", 8.0)))
+    dex = np.array(dex)
+    record_gate("G5_maragkoudakis2020_8eV_default_convention",
+                {"median_dex": np.median(dex), "min_dex": dex.min(), "max_dex": dex.max(), "n": dex.size},
+                kind="default", paper="Maragkoudakis+20", target="8 eV size track of 11.2/3.3, neutrals (eq. 3, Table F10)",
+                quantity="median log10(ours/track), default band convention", tolerance="|median| <= 0.3 dex",
+                paper_uncertainty="their fit to binned model values (scatter ~0.05 dex)", topic="10 F1 G5")
+    assert dex.size >= 20
+    assert abs(np.median(dex)) <= 0.3

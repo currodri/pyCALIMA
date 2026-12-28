@@ -76,3 +76,141 @@ table.docutils code.literal {
   font-size: 0.74em;
   white-space: nowrap;   /* never split an identifier; cells wrap between them */
 }
+
+/* ------------------------------------------------------------------------
+   Citation & external paper reference links (distinct from doc amber/gold).
+   ------------------------------------------------------------------------ */
+:root {
+  --calima-cite: #1b5e8a;
+  --calima-cite-hover: #0f3f5e;
+  --calima-cite-visited: #2b506e;
+  --calima-choice-accent: #c27803;
+  --calima-choice-bg: rgba(194, 120, 3, 0.08);
+  --calima-open-accent: #b91c1c;
+  --calima-open-bg: rgba(185, 28, 28, 0.08);
+  --calima-extra-accent: #0f766e;
+  --calima-extra-bg: rgba(15, 118, 110, 0.08);
+}
+
+body[data-theme="dark"] {
+  --calima-cite: #74c0fc;
+  --calima-cite-hover: #a5d8ff;
+  --calima-cite-visited: #93b7d4;
+  --calima-choice-accent: #f0b429;
+  --calima-choice-bg: rgba(240, 180, 41, 0.11);
+  --calima-open-accent: #f87171;
+  --calima-open-bg: rgba(248, 113, 113, 0.11);
+  --calima-extra-accent: #5eead4;
+  --calima-extra-bg: rgba(94, 234, 212, 0.10);
+}
+
+@media (prefers-color-scheme: dark) {
+  body:not([data-theme="light"]) {
+    --calima-cite: #74c0fc;
+    --calima-cite-hover: #a5d8ff;
+    --calima-cite-visited: #93b7d4;
+    --calima-choice-accent: #f0b429;
+    --calima-choice-bg: rgba(240, 180, 41, 0.11);
+    --calima-open-accent: #f87171;
+    --calima-open-bg: rgba(248, 113, 113, 0.11);
+    --calima-extra-accent: #5eead4;
+    --calima-extra-bg: rgba(94, 234, 212, 0.10);
+  }
+}
+
+span.bibtex-citation,
+span.bibtex-citation a.reference.internal,
+a.reference.internal[href*="bibliography.html"],
+a.reference.external[href*="doi.org"],
+a.reference.external[href*="ui.adsabs.harvard.edu"],
+a.reference.external[href*="arxiv.org"] {
+  color: var(--calima-cite);
+}
+
+span.bibtex-citation a.reference.internal:visited,
+a.reference.internal[href*="bibliography.html"]:visited {
+  color: var(--calima-cite-visited);
+}
+
+span.bibtex-citation a.reference.internal:hover,
+a.reference.internal[href*="bibliography.html"]:hover,
+a.reference.external[href*="doi.org"]:hover,
+a.reference.external[href*="ui.adsabs.harvard.edu"]:hover,
+a.reference.external[href*="arxiv.org"]:hover {
+  color: var(--calima-cite-hover);
+  text-decoration: underline;
+}
+
+/* ------------------------------------------------------------------------
+   Numbered figure and table captions: smaller, italic body, bold number.
+   ------------------------------------------------------------------------ */
+figure > figcaption,
+table > caption {
+  font-size: 0.87em;
+  line-height: 1.45;
+  color: var(--color-foreground-secondary);
+}
+
+figure > figcaption {
+  margin-top: 0.45rem;
+}
+
+table > caption {
+  margin-bottom: 0.45rem;
+}
+
+figure > figcaption p,
+table > caption {
+  font-style: italic;
+}
+
+figure > figcaption span.caption-number,
+table > caption span.caption-number {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--color-foreground-primary);
+}
+
+figure > figcaption code.literal,
+table > caption code.literal {
+  font-style: normal;
+}
+
+/* ------------------------------------------------------------------------
+   Semantic physics callout boxes (calima-choice, calima-open, calima-extra).
+   ------------------------------------------------------------------------ */
+.admonition.calima-choice {
+  border-left-color: var(--calima-choice-accent);
+  background-color: var(--calima-choice-bg);
+}
+.admonition.calima-choice > .admonition-title {
+  background-color: var(--calima-choice-bg);
+  color: var(--color-foreground-primary);
+}
+.admonition.calima-choice > .admonition-title::before {
+  background-color: var(--calima-choice-accent);
+}
+
+.admonition.calima-open {
+  border-left-color: var(--calima-open-accent);
+  background-color: var(--calima-open-bg);
+}
+.admonition.calima-open > .admonition-title {
+  background-color: var(--calima-open-bg);
+  color: var(--color-foreground-primary);
+}
+.admonition.calima-open > .admonition-title::before {
+  background-color: var(--calima-open-accent);
+}
+
+.admonition.calima-extra {
+  border-left-color: var(--calima-extra-accent);
+  background-color: var(--calima-extra-bg);
+}
+.admonition.calima-extra > .admonition-title {
+  background-color: var(--calima-extra-bg);
+  color: var(--color-foreground-primary);
+}
+.admonition.calima-extra > .admonition-title::before {
+  background-color: var(--calima-extra-accent);
+}

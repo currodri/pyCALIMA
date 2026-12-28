@@ -21,7 +21,7 @@ used. The physics is pahchem's own:
 - "stripped": ``PAHSpecies.stripped``, a pahchem sensitivity variant, not
   Montillaud's model.
 
-The choice moves the even-N_H rates by ~100x (pahchem-spec.md, M5).
+The choice moves the even-N_H rates by ~100x (docs/physics/pah-photophysics/hydrogenation.md).
 
 ``hydrogenation_grid`` computes the quantity of their Fig. 10: the fraction of
 a parent that is totally dehydrogenated, on a (G0, nH) grid at their
@@ -40,6 +40,12 @@ E_PH = np.linspace(5.0, 13.6, 345)
 PARENTS = {"C24": (24, 12), "C54": (54, 18), "C66": (66, 20), "C96": (96, 24)}
 #: their UV cross sections: Malloci+07, C96H24 as C54H18 scaled by N_C (card [absorption])
 MALLOCI_SIGMA = {"C24": "coronene", "C54": "circumcoronene", "C66": "circumovalene", "C96": "circumcoronene"}
+
+
+#: the old stars of the Mathis ISRF, pinned (clean-up topic 10 A2): MMP83's own dilution factors, the
+#: ``fields.MMP83_OLD_STARS`` default of 2026-12-13, so a later change to that default cannot move this
+#: reproduction. The paper cites "Mathis+83" without the (T, W) (card ``montillaud13``, field ``old_stars``)
+OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.00e-13), (3000.0, 4.0e-13))
 
 
 class Montillaud13:
@@ -87,7 +93,7 @@ class Montillaud13:
 
     def photo_rates(self, g0):
         """(k_H[Z, N_H], k_ion[Z]) [s^-1] in the Mathis ISRF at ``g0``."""
-        field = fields.mathis1983(g0=g0)
+        field = fields.mathis1983(g0=g0, old_stars=OLD_STARS)
         y = {0: photo.yield_lepage2001(E_PH, self.ip), 1: np.zeros_like(E_PH)}   # no Z = 2
         k_h = np.zeros((2, self.nh0 + 2))
         k_ion = np.zeros(2)

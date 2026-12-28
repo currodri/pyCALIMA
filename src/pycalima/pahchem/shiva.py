@@ -381,7 +381,13 @@ class ShivaMolecule:
         return out
 
 
+#: the old stars of the Mathis ISRF, pinned (clean-up topic 10 A2): MMP83's own dilution factors, the
+#: ``fields.MMP83_OLD_STARS`` default of 2026-12-13, so a later change to that default cannot move this
+#: reproduction. The paper cites "Mathis+83" without the (T, W) (card ``murga2020, murga2022``, field ``old_stars``)
+OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.00e-13), (3000.0, 4.0e-13))
+
+
 def mmp83(chi):
     """The MMP83 field scaled by chi (M20 footnote 3)."""
-    f = fields.mathis1983()
+    f = fields.mathis1983(old_stars=OLD_STARS)
     return fields.RadiationField(f.energy_ev, f.photon_flux * chi, f"MMP83 x {chi:g}")

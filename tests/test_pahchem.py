@@ -12,6 +12,7 @@ from importlib import resources
 from pathlib import Path
 
 import pytest
+from _gates import record_gate
 
 try:
     import tomllib
@@ -76,7 +77,7 @@ def test_every_number_has_a_source_and_confidence(card):
 import numpy as np
 
 from pycalima.pahchem import dos
-from pycalima.pahchem.molecule import PAHSpecies
+from pycalima.pahchem.molecule import CH_STRETCH_CM, PAHSpecies
 
 
 def _random_modes(n, seed=0):
@@ -433,6 +434,8 @@ def test_rrk_reproduces_jochims94_table2():
 
 
 def test_west2018_table1_is_complete():
+    """The iPEPICO column of West+18 Table 1 (E0 +-0.25 to +-1.3 eV, dS +-13 to +-100 J/K/mol per reaction); the
+    APCI-CID column, 0.2-1.1 eV lower (coronene+ 3.7 +- 0.1 against 4.41 +- 0.83), is not carried."""
     t = labdata.west2018_table1()
     assert list(t.index) == list(range(1, 26))
     assert (t["E0_err_eV"] > 0).all() and (t["dS_err_J_K_mol"] > 0).all()
@@ -444,7 +447,9 @@ def test_rrkm_reproduces_west2018_esi_rates(west_esi, n, sigma):
     """Their B3LYP frequencies and Table 1 E0 in our rrkm give their k(E).
 
     Measured: median 0.0002-0.01 dex over 10 eV, the larger where Table 1
-    rounds E0 to 0.01 eV (R7). A code check of rrkm against minimal-PEPICO.
+    rounds E0 to 0.01 eV (R7). A code check of rrkm against minimal-PEPICO:
+    it reproduces their own RRKM k(E) on their inputs, so 0.02 dex is
+    legitimate; the measured E0 (+-0.25 to +-1.3 eV) is not tested here.
     """
     r = west_esi[n]
     E0 = labdata.west2018_table1().loc[n, "E0_eV"] * EV
@@ -453,6 +458,9 @@ def test_rrkm_reproduces_west2018_esi_rates(west_esi, n, sigma):
     ours = k[np.rint(r.energy_cm).astype(int)]
     ok = (r.k_s > 0) & (ours > 0)
     dex = np.abs(np.log10(ours[ok] / r.k_s[ok]))
+    record_gate(f"west2018_rrkm_R{n}", {"median_dex": np.median(dex), "max_dex": dex.max()}, kind="lab",
+                paper="West+18", target="ESI k(E) (their RRKM)", quantity="|log10(ours/theirs)|",
+                tolerance="median < 0.02, max < 0.05 dex", paper_uncertainty="their own calculation (E0 +-0.25-1.3 eV)")
     assert ok.sum() > 100
     assert np.median(dex) < 0.02 and dex.max() < 0.05, (np.median(dex), dex.max())
 
@@ -827,6 +835,23 @@ from pycalima.pahchem import chemistry
 from pycalima.pahchem.network import PAHNetwork
 
 
+def test_ds87_copy_is_bitwise_the_original():
+    """Clean-up topic 9, A3: ``chemistry.J_function_DS87`` (pahchem's copy, so a capture coefficient no longer imports
+    models.PAH_photophysics, seaborn and pandas) is bitwise ``pah_charge_utils.J_function_DS87`` on a (Z, q, a, T)
+    grid spanning tau 1e-4-1e4 and nu -6...+6, both signs of the projectile."""
+    from pycalima.models.PAH_photophysics.pah_charge_utils import J_function_DS87 as original
+    from pycalima.pahchem.chemistry import J_function_DS87 as copy
+
+    n = 0
+    for z in range(-3, 7):
+        for q in (-1, 1, 2):
+            for a in (3e-8, 1e-7, 1e-6):
+                for t in np.geomspace(1.0, 1e8, 33):
+                    assert copy(z, q, a, float(t)) == original(z, q, a, float(t)), (z, q, a, t)
+                    n += 1
+    assert n == 10 * 3 * 3 * 33
+
+
 @pytest.mark.parametrize("T", [50.0, 100.0, 500.0])
 def test_eley_rideal_reproduces_andrews16_eq10(T):
     """sigma_er = 0.06 A^2 (Mennella+12) gives 8.7e-13 sqrt(T/100) cm^3 s^-1."""
@@ -886,6 +911,21 @@ def test_network_steady_state_is_normalised_and_reached_in_time():
     f0[1, 12] = 1.0                                    # neutral, normally hydrogenated
     late = net.evolve(f0, [1e14])[-1]
     assert np.allclose(late, f, atol=1e-6)
+
+
+def test_reducible_network_takes_the_closed_class_gth():
+    """Clean-up topic 9, E1: without H addition (n_H = 0) every hydrogenated state is transient and the chain reducible;
+    ``steady_state`` then gives ``steady_state_closed``'s banded GTH (until then the sparse LU): normalised, exactly 0 on
+    the transient states, each closed state in balance to 1e-14 of its outflow."""
+    net = _toy_network(g0=1e2, ne=0.1, nH=0.0)
+    f = net.steady_state()
+    assert np.array_equal(f, net.steady_state_closed())
+    assert f.sum() == pytest.approx(1.0, abs=1e-14) and np.all(f[:, 1:] == 0.0) and np.all(f[:, 0] > 0.0)
+    R = net.transition_matrix()
+    p = f.ravel()
+    inflow, outflow = p @ R, p * R.sum(axis=1)
+    on = p > 0
+    assert np.max(np.abs(inflow[on] - outflow[on]) / outflow[on]) <= 1e-14
 
 
 def test_network_balances_hydrogen_at_steady_state():
@@ -1012,6 +1052,48 @@ def test_every_state_of_a_baseline_network_is_balanced(pah_states):
     assert 0.0 < f.reshape(net.shape)[:, 0].sum() < 1e-40
 
 
+def test_baseline_associative_detachment_takes_the_population_constant(pah_states):
+    """BaselineModel's network uses ``population.ASSOCIATIVE_DETACHMENT`` (Demarais+12) for PAH- + H, on the
+    dehydrogenated anions by default and on every anion below the N_H cap with "all" (clean-up topic 4, A5)."""
+    from pycalima.pahchem import population
+    from pycalima.pahchem.baseline import BaselineModel, Environment, Params
+
+    env = Environment("t", 0.1, 100.0, 1e-2, 100.0, teff_k=None)
+    for ad in ("dehydrogenated", "all"):
+        model = BaselineModel("C54", PAHSpecies.from_states_file(pah_states / "C54H18_0.dat"),
+                              Params(associative_detachment=ad, sticking_neutral=0.5))
+        net = model.network({(z, n): {} for z in model.charges for n in model.nh_values}, env)
+        k = next(p.rate for p in net.processes if p.name == "associative detachment")
+        assert set(np.unique(k)) == {0.0, population.ASSOCIATIVE_DETACHMENT * env.n_h}
+        assert k[model.charges.index(-1), model.nh_values.index(model.nh0 - 1)] > 0.0
+        assert (k[model.charges.index(-1), model.nh_values.index(model.nh0)] > 0.0) == (ad == "all")
+        assert model.sticking_neutral(100.0) == 0.5                 # BaselineModel keeps the number (topic 4, F1)
+
+
+def test_baseline_associative_detachment_from_the_nh_cap_lands_on_the_cap(pah_states):
+    """With "all", PAH- + H from the network's top N_H cannot add the H, so it detaches onto the neutral at the cap
+    (dz = +1, dnh = 0; clean-up topic 4, F2, decision D8). Before, the anions there had no way out but photodetachment:
+    in the dense cell of c09d C54's f(-1) was 0.905 (99.9 % at N_H0 + 4); now 0.0125, the population's 0.0124.
+    "dehydrogenated" gets no such process (bitwise unchanged)."""
+    from pycalima.pahchem import population
+    from pycalima.pahchem.baseline import BaselineModel, Environment, Params
+
+    env = Environment("dense", 1e-2, 1e3, 1e-2, 50.0, teff_k=None)
+    sp, an = PAHSpecies.from_states_file(pah_states / "C54H18_0.dat"), _anion(pah_states, "C54H18")
+    nets = {}
+    for ad in ("dehydrogenated", "all"):
+        bm = BaselineModel("C54", sp, Params(associative_detachment=ad), an)
+        nets[ad] = (bm, bm.network(bm.photo_rates(env), env))
+    bm, net = nets["all"]
+    cap = next(p for p in net.processes if p.name == "associative detachment, at the N_H cap")
+    top = len(bm.nh_values) - 1
+    assert cap.dz == 1 and cap.dnh == 0
+    assert np.count_nonzero(cap.rate) == 1 and cap.rate[bm.charges.index(-1), top] == population.ASSOCIATIVE_DETACHMENT * env.n_h
+    f = net.steady_state().reshape(len(bm.charges), len(bm.nh_values))
+    assert f[bm.charges.index(-1)].sum() < 0.05
+    assert not any(p.name == cap.name for p in nets["dehydrogenated"][1].processes)
+
+
 def test_baseline_captures_electrons_as_the_population_does(pah_states):
     """On cations BT94 times ``Params.capture_model``'s factor (``population._capture_factor``); on neutrals the
     parent's attachment fraction (``population.attachment_fraction``) times the statistical s_e at it, which is at most
@@ -1093,7 +1175,7 @@ def test_stripped_species_breaks_ties_by_mode_order(pah_states):
         f, a = np.asarray(sp.freqs_cm, float), np.asarray(sp.einstein_a, float)
         for n in (1, 2, 3):
             keep = np.ones(f.size, bool)
-            for lo, hi in ((2900.0, 3200.0), (1050.0, 1350.0), (700.0, 950.0)):
+            for lo, hi in (CH_STRETCH_CM, (1050.0, 1350.0), (700.0, 950.0)):
                 cand = np.nonzero(keep & (f >= lo) & (f < hi))[0]
                 assert np.unique(a[cand]).size < cand.size                      # ties to break
                 keep[cand[np.lexsort((cand, a[cand]))[:n]]] = False             # by intensity, then mode order
@@ -1140,7 +1222,7 @@ def montillaud_c54(pah_states):
 
 # A point on the digitised 50 % contour of Montillaud+13 Fig. 10 (C54H18).
 M13_G0, M13_NH = 44.4561, 1275.63
-M13_GAP = ("pahchem's C54H18 needs ~1.2 dex more G0 than Montillaud+13 Fig. 10. With their A and E0 "
+M13_GAP = ("pahchem's C54H18 needs ~1.4 dex more G0 than Montillaud+13 Fig. 10. With their A and E0 "
            "and PAHdb modes, its threshold energy (k_diss = k_IR) is 19.5 eV against their 17 eV, so "
            "their k(E) is ~10x faster or their k_IR slower: their Malloci modes (scaling?) and Monte "
            "Carlo k_IR(E) are not published. Remove this marker when it passes.")
@@ -1151,17 +1233,31 @@ def _m13_dehydrogenated(model, g0):
     return net.steady_state()[:, 0].sum()
 
 
+M13_OFFSET_DEX = 1.38          # measured at clean-up topic 10 B1 (2026-12-27), as at 0e7ea2e and ab8dac0
+
+
 def test_montillaud13_fig10_contour_offset(montillaud_c54):
-    """Our 50 % contour lies +1.1 to +1.4 dex in G0 above theirs (measured +1.24
-    at nH = 1276; f = 0.056, 0.40, 0.83 at +1.1, +1.2, +1.4). A regression
-    bound on the documented gap, not agreement."""
-    assert _m13_dehydrogenated(montillaud_c54, M13_G0 * 10**1.1) < 0.5
-    assert _m13_dehydrogenated(montillaud_c54, M13_G0 * 10**1.4) > 0.5
+    """Our 50 % contour lies +1.38 dex in G0 above theirs at nH = 1276 (f = 0.012,
+    0.052, 0.23, 0.57 at +1.2, +1.24, +1.3, +1.4; re-measured at clean-up topic 10
+    B1; the +1.24 recorded in 2026-10 had already moved to +1.38 when the
+    clean-up began at ab8dac0, not bisected). A regression on the documented gap, not agreement:
+    the crossing stays within 0.1 dex of the measured offset."""
+    lo = _m13_dehydrogenated(montillaud_c54, M13_G0 * 10 ** (M13_OFFSET_DEX - 0.1))
+    hi = _m13_dehydrogenated(montillaud_c54, M13_G0 * 10 ** (M13_OFFSET_DEX + 0.1))
+    record_gate("montillaud13_fig10_offset", {"f(+1.28)": lo, "f(+1.48)": hi}, kind="regression",
+                paper="Montillaud+13", target="Fig. 10, 50 % contour of C54H18 at nH = 1276",
+                quantity="f(N_H = 0) at the measured offset -+0.1 dex", tolerance="crossing at +1.38 +- 0.1 dex",
+                paper_uncertainty="none stated (H addition 50 %)")
+    assert lo < 0.5 < hi
 
 
-@pytest.mark.xfail(strict=True, reason=M13_GAP)
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=M13_GAP)
 def test_montillaud13_fig10_agreement(montillaud_c54):
-    assert 0.25 < _m13_dehydrogenated(montillaud_c54, M13_G0) < 0.75
+    f = _m13_dehydrogenated(montillaud_c54, M13_G0)
+    record_gate("montillaud13_fig10_agreement", f, kind="reproduction", paper="Montillaud+13",
+                target="Fig. 10, 50 % contour of C54H18 at nH = 1276", quantity="f(N_H = 0) at their G0",
+                tolerance="0.25-0.75 (strict xfail)", paper_uncertainty="none stated")
+    assert 0.25 < f < 0.75
 
 
 def _threshold_energy_ev(sp, E0_ev, A=6.8e17):
@@ -1187,18 +1283,22 @@ def test_montillaud13_circumcoronene_threshold_energy(pah_states):
 
 
 @pytest.mark.parametrize("name, nh, nh0, n_solo, table, tol", [
-    ("C24H12", 12, 12, 0, "table_B1_coronene.csv", 0.3),
-    ("C24H12", 13, 12, 0, "table_B1_coronene.csv", 0.3),       # superH with parent modes
+    ("C24H12", 12, 12, 0, "table_B1_coronene.csv", 0.5),
+    ("C24H12", 13, 12, 0, "table_B1_coronene.csv", 0.5),       # superH with parent modes
     ("C54H18", 18, 18, 6, "table_B2_circumcoronene.csv", 0.5),
     ("C96H24", 24, 24, 12, "table_B3_circumcircumcoronene.csv", 0.6),
 ])
 def test_andrews16_eq7_emulation_reproduces_table_b(pah_states, malloci2007, name, nh, nh0, n_solo, table, tol):
     """Andrews+16 Table B is eq. 7, the sink-free average of k_i over the
     stationary distribution. With all absorptions heating and a Kurucz 15000 K
-    field, measured |dex| at G0 = 1e2: 0.17 (C24H12), 0.08 (C24H13),
-    0.27 (C54H18), 0.52 (C96H24). With ionising photons removed from the
+    field, measured max |dex| over the channels at G0 = 1e2: 0.10 (C24H12),
+    0.11 (C24H13), 0.17 (C54H18), 0.35 (C96H24) (re-measured at clean-up
+    topic 10; 0.17, 0.08, 0.27, 0.52 recorded earlier). With ionising photons removed from the
     heating it is -0.5 to -1.5 dex, which is the evidence for the
-    all-absorptions-heat reading."""
+    all-absorptions-heat reading. Tolerance 0.5 dex (0.6 for C96H24): Table B
+    fits their own code with no error bars, and the card's own ambiguities
+    (eq. 8 k_IR weighting, whether ionising photons heat) are ~0.5 dex, so no
+    row is held tighter than the paper (topic 10 D1(b); C24 was 0.3)."""
     import pandas as pd
     from pycalima._paths import get_external_data_path
     from pycalima.pahchem.andrews16 import Andrews16State, channels
@@ -1211,9 +1311,13 @@ def test_andrews16_eq7_emulation_reproduces_table_b(pah_states, malloci2007, nam
     g0 = 1e2
     r = st.rates(E_PH, sigma, fields.kurucz(15000, g0))
     row = pd.read_csv(get_external_data_path(table)).query("Z == 0 and NH == @nh").iloc[0]
-    for c, k in r.k_eq7.items():
-        theirs = 10 ** sum(row[f"{c}_loss_p{i}"] * np.log10(g0) ** i for i in range(5))
-        assert abs(np.log10(k / theirs)) < tol, (c, np.log10(k / theirs))
+    dex = {c: float(np.log10(k / 10 ** sum(row[f"{c}_loss_p{i}"] * np.log10(g0) ** i for i in range(5))))
+           for c, k in r.k_eq7.items()}
+    record_gate(f"andrews16_tableB_{name[:3]}H{nh}", dex, kind="reproduction", paper="Andrews+16",
+                target="Table B, k_i(G0 = 1e2) of eq. 7", quantity="log10(ours/theirs) per channel",
+                tolerance=f"{tol} dex", paper_uncertainty="no error bars; ~0.5 dex from the card's ambiguities")
+    for c, d in dex.items():
+        assert abs(d) < tol, (c, d)
     assert sum(r.network_rates.values()) <= r.r_abs
 
 
@@ -1345,9 +1449,172 @@ def test_pahchem_carbon_loss_parameter_sets(pah_states):
     bare = PAHSpecies.from_states_file(pah_states / "C54_0.dat")
     env = Environment("t", 1e4, 1.0, 1.0, 100.0, teff_k=None)
     r = {name: BaselineModel("C54", sp, Params(carbon_loss=name, de_cm=600.0, e_max_ev=40.0))
-         .carbon_loss_rates(env, bare)[0] for name in ("micelotta10b", "leger89", "c60_cage")}
+         .carbon_loss_rates(env, bare)[0] for name in ("micelotta10b", "leger89", "c60_cage", "c60_berne15")}
     assert Params().carbon_loss == "leger89"
     assert r["micelotta10b"] > 1e3 * r["leger89"] > 1e5 * r["c60_cage"] > 0, r
+    assert r["c60_cage"] > r["c60_berne15"] > 0, r     # Matt+01's is the faster C60 set below ~9200 K (topic 6, D-4)
+
+
+def test_carbon_loss_cache_follows_the_bare_skeleton(pah_states):
+    """G-BM (ii), clean-up topic 6 F-1: on one BaselineModel a second ``carbon_loss_rates`` call with another bare
+    skeleton returns that skeleton's rates, those of a fresh model, not the first call's (C24 at G0 1e3: x30 before)."""
+    from dataclasses import replace
+
+    from pycalima.pahchem.baseline import BaselineModel, Environment, Params
+
+    sp = PAHSpecies.from_states_file(pah_states / "C24H12_0.dat")
+    other = replace(sp.stripped(0), einstein_a=10.0 * sp.stripped(0).einstein_a)
+    env = Environment("t", 1e3, 1.0, 1.0, 100.0, teff_k=None)
+    bm = BaselineModel("C24", sp, Params(de_cm=600.0, e_max_ev=40.0))
+    first, second = bm.carbon_loss_rates(env), bm.carbon_loss_rates(env, other)
+    fresh = BaselineModel("C24", sp, Params(de_cm=600.0, e_max_ev=40.0)).carbon_loss_rates(env, other)
+    assert second[0] != first[0] and second == fresh
+
+
+def test_export_header_records_the_pahdb_bare_uids(pah_states, tmp_path):
+    """F-3 (clean-up topic 6): ``export_pah_tables.main`` takes each bin's bare skeletons by charge from PAHdb v4.00 and
+    records their UIDs in the table header (one G0 node, one n_H, T and x_e). The default config's one PAH bin with a
+    PAHdb parent takes C54H18 (UIDs +0: 704, +1: 705), checked here; C96's (708, 709, 710) are checked in
+    test_pahdb_bare_skeletons_by_charge."""
+    import v400_records
+
+    from pycalima.pahchem import export_pah_tables as X
+
+    axes = {"log_g0": np.array([3.0]), "log_nh": np.array([2.0]), "log_t": np.array([2.0]), "log_xe": np.array([-3.0])}
+    with pytest.warns(UserWarning, match="stale"):          # v1 is stale until the v2 re-export (topic 9, G1)
+        out = X.main(output_dir=tmp_path, axes=axes, states_dir=pah_states, workers=1, records=v400_records.records())
+    files = sorted(tmp_path.glob("pahchem_dissociation_*.dat"))
+    assert out["file_count"] == len(files) > 0
+    for f in files:
+        head = "".join(line for line in f.read_text().splitlines(True) if line.startswith("#"))
+        assert "bare skeleton PAHdb v4.00 UIDs" in head
+    c54 = [f for f in files if "molecule C54H18;" in f.read_text()]
+    assert c54
+    uids = X.pahdb_bare_skeletons(X.PARENT_UIDS[54], v400_records.records())
+    want = "bare skeleton PAHdb v4.00 UIDs " + ", ".join(f"{z:+d}: {u}" for z, (u, _) in sorted(uids.items()))
+    for f in c54:
+        assert want in f.read_text(), want
+
+
+def test_table_writers_are_atomic(tmp_path, monkeypatch):
+    """Clean-up topic 9, A2: a write that fails half-way (here: an unformattable value after ten good ones; a pickle
+    that raises after writing some bytes) leaves the old file as it was and no temporary file; a good write replaces
+    it. ``export_pah_tables.write_nd_table`` / ``atomic_write`` (also ``hydrogen_tables.write_bin``) and the PAHdb
+    index pickle of ``ames_suite.xml_index``."""
+    import pickle
+
+    from pycalima.pahchem import ames_suite
+    from pycalima.pahchem import export_pah_tables as X
+
+    axes = {k: np.array([0.0]) for k in ("log_g0", "log_nh", "log_t", "log_xe")}
+    path = tmp_path / "t.dat"
+    X.write_nd_table(path, axes, np.array([1.0]), ["# old"])
+    old = path.read_bytes()
+    with pytest.raises(ValueError):
+        X.write_nd_table(path, axes, np.array([1.0] * 10 + ["x"], dtype=object), ["# new"])
+    assert path.read_bytes() == old and sorted(tmp_path.iterdir()) == [path]
+    X.write_nd_table(path, axes, np.array([2.0]), ["# new"])
+    assert path.read_bytes() != old and sorted(tmp_path.iterdir()) == [path]
+
+    xml = tmp_path / "x.xml"
+    xml.write_text("<pahdatabase/>")
+    monkeypatch.setattr(ames_suite, "read_xml", lambda p: [{"uid": 1}])
+    cache = tmp_path / "idx"
+    assert ames_suite.xml_index(xml, cache) == [{"uid": 1}]
+    (pkl,) = cache.iterdir()
+    good = pkl.read_bytes()
+
+    def half(obj, fh, protocol=None):
+        fh.write(b"\x80\x05trunc")
+        raise OSError("killed")
+    pkl.unlink()
+    monkeypatch.setattr(pickle, "dump", half)
+    with pytest.raises(OSError):
+        ames_suite.xml_index(xml, cache)
+    assert list(cache.iterdir()) == []                   # no truncated pickle for the next reader to crash on
+    monkeypatch.undo()
+    monkeypatch.setattr(ames_suite, "read_xml", lambda p: [{"uid": 1}])
+    ames_suite.xml_index(xml, cache)
+    assert pkl.read_bytes() == good
+
+
+def test_table_stamps_follow_the_physics_and_the_params(tmp_path, monkeypatch):
+    """Clean-up topic 9, B2 (C14): ``_keys.table_stamp`` changes with a Params default and with the physics salt; a
+    pahchem-nd table or a group table whose stamp no longer matches the code warns when read, and one that matches
+    does not; the table values are untouched by the stamp."""
+    import warnings
+    from dataclasses import fields, replace
+
+    from pycalima.pahchem import _keys, group_tables
+    from pycalima.pahchem import export_pah_tables as X
+    from pycalima.pahchem.baseline import Params
+    from pycalima.solvers import table_io
+
+    p = Params()
+    s0 = _keys.table_stamp(p)
+    f = next(f for f in fields(p) if isinstance(getattr(p, f.name), float))
+    assert _keys.table_stamp(replace(p, **{f.name: getattr(p, f.name) * 1.5})) != s0
+    axes = {k: np.array([0.0, 1.0]) for k in ("log_g0", "log_nh", "log_t", "log_xe")}
+    vals = np.arange(16.0).reshape(2, 2, 2, 2)
+    X.write_nd_table(tmp_path / "t.dat", axes, vals, [f"# Stamp: {s0}"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        got = table_io.read_pah_nd_table(tmp_path / "t.dat")[1]
+        assert group_tables.stale_stamps(f"x=1 {s0}", p) == []
+    assert np.array_equal(got, vals)
+    monkeypatch.setattr(_keys, "LOSS_MACHINERY_VERSION", 99)
+    with pytest.warns(UserWarning, match="physics salt"):
+        table_io.read_pah_nd_table(tmp_path / "t.dat")
+    assert len(group_tables.stale_stamps(f"x=1 {s0}", replace(p, **{f.name: 0.0}))) == 2
+
+
+@pytest.mark.slow
+def test_v2_export_round_trips_and_is_the_population_at_its_nodes(tmp_path):
+    """Clean-up topic 9, G1 (the user's D1): ``export_v2``'s two-bin test export (C24H12 and C54H18 bins, 2 x 1 x 1 x 1 x 2
+    nodes, zeta 0 and 1e-16): ``read_pah_nd_table_v2`` gives back the axes and every column exactly (%.17g) without a
+    stale-stamp warning; a cell is ``v2_cell`` of a fresh Population at that node to 1e-12, its carbon column
+    ``destruction_rates``' "carbon" / 2; the shares lie in [0, 1] and cation + anion <= 1 (to 1e-12), the fold rate >= 0;
+    ``read_pah_nd_table`` refuses a v2 file."""
+    import warnings
+
+    import v400_records
+
+    from pycalima.pahchem import export_pah_tables as X
+    from pycalima.pahchem import population as P
+    from pycalima.solvers import table_io
+
+    lib = [m for m in P.library_v400(v400_records.records(), min_nc=24, max_nc=54)   # one molecule per bin: a test
+           if m.name in ("C24H12 (18)", "C54H18 (37)")]
+    axes = {"log_g0": np.array([0.0, 3.0]), "log_nh": np.array([2.0]), "log_t": np.array([2.0]),
+            "log_xe": np.array([-3.0]), "log_zeta": np.array([X.ZETA_OFF, -16.0])}
+    paths = X.export_v2([("b24", 24, 25), ("b54", 54, 55)], tmp_path, axes=axes, library=lib,
+                        cache_dir=v400_records.cache_dir(), progress=lambda m: None)
+    assert len(paths) == 2
+    for path in paths:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            got_axes, cols = table_io.read_pah_nd_table_v2(path)
+        assert [a.tolist() for a in got_axes] == [axes[k].tolist() for k in X.V2_AXES]
+        assert tuple(cols) == X.V2_COLUMNS
+        for c in ("f_cation", "f_anion", "f_dehydrogenated", "f_bare"):
+            assert np.all((cols[c] >= 0.0) & (cols[c] <= 1.0 + 1e-12)), c   # a sum of shares: 1 + 1 ulp on megatron
+        assert np.all(cols["f_cation"] + cols["f_anion"] <= 1.0 + 1e-12)
+        assert np.all(cols["log_k_fold"] >= X.FLOOR) and np.all(cols["h2_per_pah_per_s"] >= 0.0)
+        with pytest.raises(ValueError, match="v2"):
+            table_io.read_pah_nd_table(path)
+    from pycalima.pahchem.group_tables import nc_range_weights
+
+    mols = [m for m, x in zip(lib, nc_range_weights(lib, 54, 55)) if x > 0.0]
+    pop = P.Population(mols, {"all": (1.0, 1e4)}, cache_dir=v400_records.cache_dir())
+    cols = table_io.read_pah_nd_table_v2(paths[1])[1]
+    node = (1, 0, 0, 0, 1)
+    env = X.v2_environment(*(axes[k][i] for k, i in zip(X.V2_AXES, node)))
+    want = X.v2_cell(pop, np.ones(len(mols)), env)
+    for c in X.V2_COLUMNS:
+        assert cols[c][node] == pytest.approx(want[c], rel=1e-12, abs=0.0), c
+    assert 10.0 ** cols["log_k_carbon"][node] == pytest.approx(0.5 * np.mean(pop.destruction_rates(env)["carbon"]),
+                                                               rel=1e-12)
+    assert env.zeta_cr == 1e-16 and X.v2_environment(0.0, 2.0, 2.0, -3.0, X.ZETA_OFF).zeta_cr == 0.0
 
 
 def test_conditions_card_has_sources_and_brackets():
