@@ -14,6 +14,13 @@ WINDOWS = {"3.3": (3.2, 3.36), "6.2": (6.0, 6.6), "11.0": (10.9, 11.1), "11.2": 
 FREQS = np.array([3050.0, 1610.0, 1300.0, 1150.0, 908.0, 890.0, 845.0, 790.0, 500.0])
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _numeric_window(freqs, strength, shift, fwhm, eta, lo_um, hi_um, local):
     grid = np.arange(100.0, 6000.0, 0.02)
     s = bc.line_spectrum(freqs, strength, grid, shift, fwhm, eta)
@@ -114,6 +121,39 @@ def test_tdep_window_matrix_at_one_temperature_is_the_window_matrix_there():
     assert np.allclose(M, bc.window_matrix(FREQS, WINDOWS, (), sh, fw, et))
 
 
+def test_tdep_spectrum_is_the_per_bin_loop_to_round_off():
+    """Clean-up topic 9, D2: ``tdep_spectrum`` (every kept bin of a class in one ``line_spectrum``) is the per-bin loop
+    it replaced to 1e-13 of the spectrum's peak at every grid point, and conserves the power to 1e-14: shares spread
+    over every bin, one class without shares (the constant lines) and bins below ``min_share`` folded."""
+    rng = np.random.default_rng(9)
+    f = np.concatenate([FREQS, rng.uniform(500.0, 3100.0, 60)])
+    strength = rng.uniform(0.1, 1.0, f.size)
+    W = rng.uniform(0.0, 1.0, (bc.N_CLASSES, bc.T_MID.size)) ** 4
+    W[bc.mode_classes(f)[0]] = 0.0
+    W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-300)
+    grid = np.arange(400.0, 3400.0, 0.5)
+
+    def loop(conv, min_share=1e-4):
+        cls, t_cl, out = bc.mode_classes(f), conv.t_classical(f, bc.T_MID), np.zeros(grid.size)
+        for c in np.unique(cls):
+            m, w = cls == c, W[c]
+            keep = np.flatnonzero(w >= min_share * w.max()) if w.max() > 0 else np.zeros(0, int)
+            if keep.size == 0:
+                sh, fw, et = conv.constant_lines(f, 54, 1)
+                out += bc.line_spectrum(f[m], strength[m], grid, sh[m], fw[m], et[m])
+                continue
+            ww = np.zeros(keep.size)
+            np.add.at(ww, np.abs(np.arange(w.size)[:, None] - keep[None, :]).argmin(axis=1), w)
+            for t, share in zip(keep, ww):
+                sh, fw, et = conv.lines_at(f[m], 54, 1, bc.T_MID[t], t_cl[t])
+                out += bc.line_spectrum(f[m], share * strength[m], grid, sh, fw, et)
+        return out
+
+    new, old = bc.tdep_spectrum(bc.SOURCED_TDEP, f, strength, 54, 1, grid, W), loop(bc.SOURCED_TDEP)
+    assert np.max(np.abs(new - old)) <= 1e-13 * old.max()
+    assert abs(new.sum() / old.sum() - 1.0) <= 1e-14
+
+
 def test_bin_temperatures_tilt_where_the_count_overflows():
     """Clean-up topic 8, G2: a large PAH on a high-energy grid (534 modes to 60 eV, where the plain state count
     overflows float64) gets microcanonical bin temperatures from the tilted count, rising with E and within 2 % of the
@@ -152,8 +192,8 @@ def test_default_population_is_the_sourced_tdep_convention():
     mol = _molecule()
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
     shape = population.field_shape(env)
-    a = population.Population([mol], WINDOWS)
-    b = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
+    a = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
+    b = population.Population([mol], WINDOWS, band_convention="sourced_tdep", cache_dir=_cache_dir())
     assert bc.DEFAULT == "sourced_tdep" and a.band_convention is bc.SOURCED_TDEP
     assert np.array_equal(a._hydrogenation_bands(shape), b._hydrogenation_bands(shape))
     nu = np.arange(600.0, 3300.0, 1.0)
@@ -166,7 +206,7 @@ def test_legacy_bracket_is_the_lorentzian_of_the_members():
     mol = _molecule()
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
     shape = population.field_shape(env)
-    a = population.Population([mol], WINDOWS, band_convention="legacy")
+    a = population.Population([mol], WINDOWS, band_convention="legacy", cache_dir=_cache_dir())
     nu = np.arange(600.0, 3300.0, 1.0)
     bas = a.basis(mol, 0, shape)
     # the intact member's own lines and, under the default sequential products (clean-up topic 8, E1/E2), its products'
@@ -175,9 +215,9 @@ def test_legacy_bracket_is_the_lorentzian_of_the_members():
 
 
 def test_tdep_window_memo_is_bitwise_the_unmemoised_path(monkeypatch):
-    """Clean-up topic 8, G2: ``Population._window_matrix`` memoises the "tdep" matrices (one shape at a time); the band
+    """Clean-up topic 8, G2: ``Population._window_matrix`` memoises the "tdep" matrices (per shape, the last TDEP_WINDOW_SHAPES); the band
     fluxes of two cells of a shape and of a cell of another shape are bitwise those built with the memo bypassed, the
-    matrices are built once per state and mode set, and a new shape replaces the memo."""
+    matrices are built once per state and mode set, and a new shape joins the memo (clean-up topic 9, A6)."""
     mol = _molecule()
     cells = [Environment("a", 1e4, 5e4, 10.0, 500.0, 40000), Environment("b", 3e3, 1e4, 3.0, 300.0, 40000),
              Environment("c", 1e4, 5e4, 10.0, 500.0, 25000)]
@@ -185,9 +225,10 @@ def test_tdep_window_memo_is_bitwise_the_unmemoised_path(monkeypatch):
     calls = []
     build = bc.tdep_window_matrix
     monkeypatch.setattr(bc, "tdep_window_matrix",
-                        lambda *a: calls.append((memo._tdep_windows["shape"], a[3], a[1].tobytes())) or build(*a))
+                        lambda *a: calls.append((next(reversed(memo._tdep_windows)), a[3], a[1].tobytes())) or build(*a))
     got = [memo.band_fluxes(e)[0] for e in cells]
-    assert len(calls) == len(set(calls)) and memo._tdep_windows["shape"] == population.field_shape(cells[2])
+    assert len(calls) == len(set(calls)) and next(reversed(memo._tdep_windows)) == population.field_shape(cells[2])
+    assert len(memo._tdep_windows) == 2                    # topic 9, A6: the earlier shape is kept too
 
     plain = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
 
@@ -204,7 +245,7 @@ def test_band_conventions_conserve_the_emitted_energy(name):
     """A window over the whole spectrum holds every state's IR power, as for the legacy lines."""
     mol = _molecule()
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
-    pop = population.Population([mol], {"all": (1.0, 1e4)}, band_convention=name)
+    pop = population.Population([mol], {"all": (1.0, 1e4)}, band_convention=name, cache_dir=_cache_dir())
     for z in mol.charges:
         b = pop.basis(mol, z, population.field_shape(env))
         absorbed = env.g0 * (b.absorbed + b.recombination)
@@ -214,7 +255,7 @@ def test_band_conventions_conserve_the_emitted_energy(name):
 def test_emission_temperature_shares_are_normalised_and_order_the_classes():
     mol = _molecule()
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
-    pop = population.Population([mol], WINDOWS, band_convention="sourced_tdep")
+    pop = population.Population([mol], WINDOWS, band_convention="sourced_tdep", cache_dir=_cache_dir())
     shape = population.field_shape(env)
     for z in mol.charges:
         W = pop.temperature_shares(mol, z, shape)

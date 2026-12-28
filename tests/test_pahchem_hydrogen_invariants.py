@@ -31,6 +31,13 @@ CELLS = {
 _CACHE = {}
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _raw(names=NAMES):
     if "lib" not in _CACHE:
         import v400_records
@@ -42,7 +49,7 @@ def _raw(names=NAMES):
 def _pop(params=Params()):
     key = ("pop", params)
     if key not in _CACHE:
-        _CACHE[key] = P.Population(_raw(), WINDOWS, params=params)
+        _CACHE[key] = P.Population(_raw(), WINDOWS, params=params, cache_dir=_cache_dir())
     return _CACHE[key]
 
 
@@ -329,6 +336,30 @@ def test_dehydrogenated_charge_fractions_balance_with_associative_detachment(cel
 
 
 @pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse"])
+def test_per_k_dehydrogenated_thresholds(cell):
+    """``Params.fdeh_thresholds = "per_k"`` (clean-up topic 9, H1, U33): with no threshold shifts its three solves are
+    the intact one and the chain is "intact"'s to 1e-14; with the ladder's shifts f_1 ... f_3 are normalised charge
+    fractions, f_1 is ``_charge_deh``'s, and f_2, f_3 differ from it (the chain's N_H0-2 and N_H0-3 take them)."""
+    env = CELLS[cell]
+    flat, flat_k = _pop(Params(threshold_shifts="none")), _pop(Params(threshold_shifts="none", fdeh_thresholds="per_k"))
+    assert flat._charge_deh_k(env) is None
+    fk = flat_k._charge_deh_k(env)
+    for a in fk:
+        np.testing.assert_allclose(a, flat._charge_deh(env), rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(flat_k.charge_matrix(env), flat.charge_matrix(env), rtol=1e-14, atol=1e-14)
+    for a, b in zip(flat_k._chain_distributions(env), flat._chain_distributions(env)):
+        np.testing.assert_allclose(a, b, rtol=1e-14, atol=1e-14)
+    pk = _pop(Params(fdeh_thresholds="per_k"))
+    fk = pk._charge_deh_k(env)
+    assert fk[0] is pk._charge_deh(env)
+    for a in fk:
+        assert np.allclose(a.sum(axis=1), 1.0, atol=1e-12) and np.all(a >= 0.0)
+    assert not np.allclose(fk[1], fk[0], rtol=1e-6, atol=0.0)
+    with pytest.raises(ValueError, match="fdeh_thresholds"):
+        P.Population(_raw(), WINDOWS, params=Params(fdeh_thresholds="pk"), cache_dir=_cache_dir()).charge_matrix(env)
+
+
+@pytest.mark.parametrize("cell", ["C54 transition", "V14 diffuse"])
 def test_chain_addition_of_anions_is_associative_detachment(chains, cell):
     """The chain's H addition below N_H0 is the dehydrogenated charge fractions' average of the cations' and neutrals'
     rates and, for the anion, ASSOCIATIVE_DETACHMENT n(H) alone (the "as_neutral" addition does not reach it); the
@@ -416,7 +447,7 @@ def test_population_raises_on_rate_form_while_baseline_keeps_it():
     from pycalima.pahchem.baseline import BaselineModel
 
     with pytest.raises(ValueError, match="rate_form sets BaselineModel's rates only"):
-        P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=replace(Params(), rate_form="arrhenius_te"))
+        P.Population(_raw(("C24H12 (18)",)), WINDOWS, params=replace(Params(), rate_form="arrhenius_te"), cache_dir=_cache_dir())
     sp = _raw(("C24H12 (18)",))[0].species[0]
     ka = BaselineModel("C24", sp, Params())._channel_rate(12, 1, "H")
     kb = BaselineModel("C24", sp, replace(Params(), rate_form="arrhenius_te"))._channel_rate(12, 1, "H")
@@ -544,11 +575,11 @@ def test_sequential_option_checks():
     from dataclasses import replace
 
     lib = _raw(("C24H12 (18)",))
-    P.Population(lib, WINDOWS, params=replace(SEQ, hydrogen_chain="joint"))
+    P.Population(lib, WINDOWS, params=replace(SEQ, hydrogen_chain="joint"), cache_dir=_cache_dir())
     with pytest.raises(ValueError, match="loss_ker"):
-        P.Population(lib, WINDOWS, params=replace(SEQ, loss_ker="hot"))
+        P.Population(lib, WINDOWS, params=replace(SEQ, loss_ker="hot"), cache_dir=_cache_dir())
     with pytest.raises(ValueError, match="loss_products"):
-        P.Population(lib, WINDOWS, params=replace(SEQ, loss_products="warm"))
+        P.Population(lib, WINDOWS, params=replace(SEQ, loss_products="warm"), cache_dir=_cache_dir())
 
 
 @pytest.mark.parametrize("cell", SEQ_CELLS)
@@ -592,8 +623,8 @@ def test_joint_chain_with_one_charge_is_the_averaged_chain(name, lp):
     products (under "sequential" the joint per-charge events, H2-first ones included, map as the averaged chain's)."""
     base = Params(threshold_shifts="none", superh_levels=0, loss_products=lp, charge_ladder="library")
     mol = _one_charge(name)
-    avg = P.Population([mol], WINDOWS, params=base)
-    joint = P.Population([mol], WINDOWS, params=replace(base, hydrogen_chain="joint"))
+    avg = P.Population([mol], WINDOWS, params=base, cache_dir=_cache_dir())
+    joint = P.Population([mol], WINDOWS, params=replace(base, hydrogen_chain="joint"), cache_dir=_cache_dir())
     env = CELLS["C54 transition"]
     assert avg.zs == (0,) and avg._live(avg._shape(env)).all()
     a, j = avg._chain_distributions(env)[0], joint._chain_distributions(env)[0]
@@ -680,7 +711,7 @@ def test_h_sink_holds_proton_source_with_a_routed_top():
     1e6: the past-top protons are weighted (1 - f(N_H = 0)) f_mix in proton_source, over the chain's H-bearing states in
     h_sink; within 1e-2."""
     names = ("C24H12 (18)", "C150H30 (612)", "C216H36 (615)")
-    pop = P.Population(_raw(names), WINDOWS)
+    pop = P.Population(_raw(names), WINDOWS, cache_dir=_cache_dir())
     assert pop._routed().any()
     ne = 1e4 * 100 / 1e6
     env = Environment("euv", 1e4, 1e3, ne, 1e4, 40000, field_e_max_ev=100.0, ions=(("H+", ne),))
@@ -785,7 +816,7 @@ def test_sequential_h_atoms_count_every_h_of_an_event_without_h2():
     (protons included) are sum_m p(m) sum_n n K[m, n - 1] over events removing n H (C24H12, V14 diffuse cell), where
     events of n >= 2 exist."""
     pop = P.Population(_raw(("C24H12 (18)",)), WINDOWS,
-                       params=Params(loss_products="sequential", loss_ker="zero", h2=(1e3, 40.0)))
+                       params=Params(loss_products="sequential", loss_ker="zero", h2=(1e3, 40.0)), cache_dir=_cache_dir())
     env = CELLS["V14 diffuse"]
     lh, lh2, _, per_mol, per_h = pop._chain_terms(env)
     K = pop._h_jump_rates(env, lh, lh2, per_mol, per_h)
@@ -839,7 +870,8 @@ def test_sequential_responses_are_batched_and_stored_bitwise(tmp_path, monkeypat
     for (i, z, which), R in a._resp_seq.items():
         m = a.library[0]
         inp = P._response_inputs(m, z, a.de_cm, a.e_max_cm, a.p, which)
-        old = P.deposit_response_seq(*inp[:10], n_solo=m.edges.get("solo", 0), loss_ker=a.p.loss_ker)
+        old = P.deposit_response_seq(*inp[:10], n_solo=m.edges.get("solo", 0), loss_ker=a.p.loss_ker,
+                                     coarse=P._coarse_response(inp))          # the "heat" sets' bin (review R3)
         assert np.array_equal(old, R), which
     monkeypatch.setattr(P, "_RESPONSE_SEQ_MEMO", {})
     monkeypatch.setattr(P, "_build_response_seq", lambda inp: pytest.fail("rebuilt a stored response"))

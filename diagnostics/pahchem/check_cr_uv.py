@@ -109,7 +109,7 @@ def main():
         pop.prepare(shape, workers=a.workers)
         pop.prepare_responses(shape, workers=a.workers)
         f_z = pop.charge_matrix(env)
-        up = env.g0 * pop._stack(shape)[0]
+        up = env.g0 * pop._stack(shape)
         cap = pop._capture_rates(env.temperature_k) * env.n_e
         print(f"   zeta_H {zeta:.0e} (scale {env.g0:.3f}, G0-equivalent {env.field().g0():.1e}):")
         for s, m in enumerate(pop.library):

@@ -17,6 +17,13 @@ from pycalima.pahchem.molecule import CH_STRETCH_CM, PAHSpecies
 _CACHE = {}
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _records():
     from pycalima import _paths
     from pycalima._datasets import DatasetUnavailable
@@ -167,23 +174,23 @@ def test_baseline_applies_ir_scale_once(pah_states):
 def test_population_honours_ir_scale_and_closes_the_energy():
     mol = next(m for m in _v400() if m.name == "C24H12 (18)")
     shape = ("draine",)
-    pops = {s: population.Population([mol], {"all": (1.0, 1e4)}, params=Params(ir_scale=s, loss_products="cold"))
+    pops = {s: population.Population([mol], {"all": (1.0, 1e4)}, params=Params(ir_scale=s, loss_products="cold"), cache_dir=_cache_dir())
             for s in (1.0, 2.0)}                                                    # sink-free bases
     keys = {s: population._basis_key(population._basis_inputs(p.library[0], 1, shape, p.de_cm, p.e_max_cm, p.p))
             for s, p in pops.items()}
     assert keys[1.0] != keys[2.0]
     b = pops[2.0].basis(mol, 1, shape)
     assert b.emitted.sum() == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
-    assert b.k_h[0] < pops[1.0].basis(mol, 1, shape).k_h[0]                       # faster IR cooling: less H loss
+    assert b.ladder_h[0][0] < pops[1.0].basis(mol, 1, shape).ladder_h[0][0]       # faster IR cooling: less H loss
 
 
 # -- A5: Population rejects the BaselineModel-only grid fields ----------------------------------------------------------
 def test_population_rejects_baseline_grid_fields():
     mol = next(m for m in _v400() if m.name == "C24H12 (18)")
-    population.Population([mol], {"all": (1.0, 1e4)})
+    population.Population([mol], {"all": (1.0, 1e4)}, cache_dir=_cache_dir())
     for over in ({"de_cm": 600.0}, {"e_max_ev": 30.0}):
         with pytest.raises(ValueError, match="BaselineModel"):
-            population.Population([mol], {"all": (1.0, 1e4)}, params=Params(**over))
+            population.Population([mol], {"all": (1.0, 1e4)}, params=Params(**over), cache_dir=_cache_dir())
 
 
 # -- B: PAHdb data QC ---------------------------------------------------------------------------------------------------
@@ -249,8 +256,9 @@ def _malloci_coronene_cation():
 
 def test_population_rf_closes_the_energy_and_lowers_h_loss():
     """Malloci's coronene+ levels injected into C24H12+'s basis: emitted IR + RF power = absorbed + recombination,
-    k_H(RF) <= k_H(no RF) at every G0 node (0.47 at G0 = 1, as the code review's c05 found: a check, not a pin), and the
-    ladder's states close too."""
+    the ladder's H loss with RF <= without at every G0 node and well below it at G0 = 1 (the retired StateBasis.k_h gave
+    0.47 there, as the code review's c05 found; ladder_h[0], which competes with H2/C2H2 loss, gives 0.565: a check
+    within 0.03), and the ladder's states close too."""
     levels = _malloci_coronene_cation()
     _, plain = _coronene_cation_inputs()
     _, with_rf = _coronene_cation_inputs(levels)
@@ -260,9 +268,9 @@ def test_population_rf_closes_the_energy_and_lowers_h_loss():
         assert b.emitted.sum() + b.rf_power == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
         for e, r in zip(b.ladder_emitted, b.ladder_rf_power):
             assert e.sum() + r == pytest.approx(b.absorbed + b.recombination, rel=1e-3)
-    assert np.all(b1.k_h <= b0.k_h) and np.all(b1.ladder_h <= b0.ladder_h * (1 + 1e-12))
-    assert b1.k_h[list(population.K_H_G0_GRID).index(1.0)] / b0.k_h[list(population.K_H_G0_GRID).index(1.0)] == \
-        pytest.approx(0.47, abs=0.05)
+    assert np.all(b1.ladder_h <= b0.ladder_h * (1 + 1e-12))
+    i1 = list(population.K_H_G0_GRID).index(1.0)                 # the state's own H loss (StateBasis.k_h until topic 9 C1)
+    assert b1.ladder_h[0][i1] / b0.ladder_h[0][i1] == pytest.approx(0.57, abs=0.03)       # review R11: 0.565
     assert population._basis_key(with_rf) != population._basis_key(plain)
 
 
@@ -277,13 +285,13 @@ def test_states_without_levels_are_unchanged_by_the_rf_flag():
     assert population._basis_key(on) == population._basis_key(off)
     a, b = population.build_state_basis(**on), population.build_state_basis(**off)
     np.testing.assert_array_equal(a.emitted, b.emitted)
-    np.testing.assert_array_equal(a.k_h, b.k_h)
+    np.testing.assert_array_equal(a.ladder_h, b.ladder_h)
     population._NO_RF_WARNED.clear()
     import warnings
 
     with warnings.catch_warnings():                      # population RF off at the default is by design: no warning
         warnings.simplefilter("error")
-        population.Population([mol], {"all": (1.0, 1e4)})
+        population.Population([mol], {"all": (1.0, 1e4)}, cache_dir=_cache_dir())
 
 
 def test_ion_responses_with_levels_above_their_grid():
@@ -297,7 +305,7 @@ def test_ion_responses_with_levels_above_their_grid():
     mol = next(m for m in _v400() if m.name == "C24H12 (18)")
     shape = ("draine",)
     p = Params(rf_levels="uvlib", loss_products="cold")    # sink-free bases (the default is sequential since topic 8)
-    pop = population.Population([mol], {"all": (1.0, 1e4)}, params=p)
+    pop = population.Population([mol], {"all": (1.0, 1e4)}, params=p, cache_dir=_cache_dir())
     flux, _ = pop.band_fluxes(Environment("test", 1e4, 5e4, 10.0, 500.0, 40000))
     assert np.all(np.isfinite(flux)) and np.all(flux > 0)
     lmol = pop.library[0]

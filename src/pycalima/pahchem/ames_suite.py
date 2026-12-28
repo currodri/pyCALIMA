@@ -284,10 +284,15 @@ def xml_index(path, cache_dir=None):
             with open(cache, "rb") as fh:
                 return pickle.load(fh)
     recs = read_xml(path)
-    if cache is not None:
+    if cache is not None:                  # tmp + rename: a kill or a parallel reader never sees half a pickle (topic 9, A2)
         cache.parent.mkdir(parents=True, exist_ok=True)
-        with open(cache, "wb") as fh:
-            pickle.dump(recs, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
+        try:
+            with open(tmp, "wb") as fh:
+                pickle.dump(recs, fh, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(tmp, cache)
+        finally:
+            tmp.unlink(missing_ok=True)
     return recs
 
 

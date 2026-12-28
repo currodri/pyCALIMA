@@ -40,6 +40,7 @@ package `__init__.py` re-exports nothing; import the leaf modules.
    pycalima.pahchem.rigopoulou2021
    pycalima.pahchem.conditions
    pycalima.pahchem.population
+   pycalima.pahchem._keys
    pycalima.pahchem.group_tables
    pycalima.pahchem.malloci2007
    pycalima.pahchem.uvlib

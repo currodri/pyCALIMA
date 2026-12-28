@@ -21,6 +21,13 @@ from pycalima.pahchem.baseline import Environment, Params
 _CACHE = {}
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _ladder(ip0, n=6, step=3.0):
     """[(IP, yield)] of a ladder rising by ``step`` per charge (Jochims+96 yields)."""
     return [(ip0 + step * k, lambda E, i=ip0 + step * k: photo.yield_jochims1996(E, i)) for k in range(n)]
@@ -145,7 +152,7 @@ def test_destruction_keys_frozen_with_cosmic_rays_and_hot_gas():
     from pycalima.gsd import pah_kernels
 
     by = {m.name: m for m in P.library_v400(v400_records.records())}
-    pop = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)}, params=Params(cosmic_rays=True, hot_gas=True))
+    pop = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)}, params=Params(cosmic_rays=True, hot_gas=True), cache_dir=_cache_dir())
     env = Environment("warm", 1.0, 0.1, 0.1, 3e4, None, ions=(("H+", 0.1),), zeta_cr=1e-16)
     d = pop.destruction_rates(env)
     frozen = {"C2H2", "explosions", "Cp", "Cp_atoms", "cr_beyond", "hot_beyond", "knockout", "events", "carbon"}
@@ -156,7 +163,7 @@ def test_destruction_keys_frozen_with_cosmic_rays_and_hot_gas():
     assert d["cr_beyond"][0] > 0.0 and d["hot_beyond"][0] >= 0.0
     for routing in ("fragmentation_chain", "grid_top"):
         jt = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)},
-                          params=replace(pop.p, hydrogen_chain="joint", superh_levels=0, passage_multifragmentation=routing))
+                          params=replace(pop.p, hydrogen_chain="joint", superh_levels=0, passage_multifragmentation=routing), cache_dir=_cache_dir())
         assert set(jt.destruction_rates(env)) == set(d)
         for W, mol in zip(jt.joint_state_observables(env), jt.library):
             assert set(W) - frozen - channels <= {"h2", "heating", "cooling", "absorbed", "Hp"}
@@ -240,7 +247,7 @@ def _pop1(params, name="C24H12 (18)"):
     import v400_records
 
     by = {m.name: m for m in P.library_v400(v400_records.records())}
-    return P.Population([by[name]], {"all": (1.0, 1e4)}, params=params)
+    return P.Population([by[name]], {"all": (1.0, 1e4)}, params=params, cache_dir=v400_records.cache_dir())
 
 
 def test_cosmic_rays_at_zero_zeta_are_bitwise_the_population_without_them():
@@ -447,6 +454,25 @@ def test_default_routing_is_grid_top_and_the_passages_of_d74443d():
 
 
 @pytest.mark.slow
+def test_anderson_takes_few_map_evaluations_in_the_dark_cell(monkeypatch):
+    """Clean-up topic 9, E2: the charge and proton fixed point of C24H12 in the dark cell at zeta 1e-16 (n_e 1e-3,
+    15 K, no photons) takes at most 25 evaluations of the map (18 for C24H12 + C54H18 in the topic 9 scan), every row
+    summing to 1."""
+    calls, run = [0], P._anderson
+
+    def counted(g, *a, **k):
+        def g_(x):
+            calls[0] += 1
+            return g(x)
+        return run(g_, *a, **k)
+
+    monkeypatch.setattr(P, "_anderson", counted)
+    f = _pop1(Params()).charge_matrix(Environment("dark", 0.0, 1e4, 1e-3, 15.0, 40000, zeta_cr=1e-16))
+    assert 0 < calls[0] <= 25, calls[0]
+    assert np.allclose(f.sum(axis=1), 1.0, rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.slow
 def test_proton_fixed_point_converges_where_the_extrapolation_overshot(monkeypatch):
     """``_anderson``'s safeguard (ANDERSON_LN_MAX): C54H18 in the dark cell (G0 1e-3 Draine, zeta 1e-16) with a
     negligible CR-UV part, under "fragmentation_chain" (pinned: under the default "grid_top" the guard does not fire
@@ -510,7 +536,7 @@ def test_gas_rates_take_the_routed_passages():
     out, f0 = {}, None
     for r in P.PASSAGE_ROUTINGS:
         pop = P.Population([by["C24H12 (18)"]], {"all": (1.0, 1e4)},
-                           params=Params(hot_gas=True, passage_multifragmentation=r))
+                           params=Params(hot_gas=True, passage_multifragmentation=r), cache_dir=_cache_dir())
         if f0 is None:
             f0, fd0, p0 = pop.charge_matrix(env), pop._charge_deh(env), pop.intact_fractions(env)
         pop.charge_matrix, pop._charge_deh, pop.intact_fractions = (lambda e: f0), (lambda e: fd0), (lambda e: p0)

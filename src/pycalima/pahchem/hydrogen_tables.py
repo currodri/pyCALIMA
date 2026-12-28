@@ -1,5 +1,7 @@
 """Equilibrium tables of the PAH hydrogenation state, per molecular bin, from pahchem's joint (Z, N_H) chain.
 
+**GSD-facing, no RAMSES reader** (clean-up topic 9, G2, the user's D2: kept for the GSD tests and diagnostics).
+
 No RAMSES reader since 2026-11-24: RAMSES solves the PAH hydrogenation in equilibrium per cell (the charge-averaged
 chain), superseding the tables of the 2026-11-15 decision. Kept for the paused GSD side (``gsd/pah_kernels.py`` uses
 the joint APIs; its test uses ``library()``) and diagnostics. A bin is a set of PAHdb molecules with weights (``group_tables.nc_range_weights``, or any other). At each node of the
@@ -165,7 +167,7 @@ def bin_tables(per_mol, weights):
 def write_bin(out, label, axes, tables, mols, weights, settings, params=None):
     """``<label>_carbon.dat`` and ``<label>.npz`` (module docstring), stamped with ``params`` (``default_params()`` if
     None): ``stamp``."""
-    from pycalima.pahchem.export_pah_tables import write_nd_table
+    from pycalima.pahchem.export_pah_tables import atomic_write, write_nd_table
 
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -181,9 +183,9 @@ def write_bin(out, label, axes, tables, mols, weights, settings, params=None):
               "# Values: log10(k [s^-1]), carbon atoms lost per molecule per second / 2, averaged over the bin; "
               f"floor {FLOOR:g} = no carbon loss"]
     write_nd_table(out / f"{label}_carbon.dat", axes, log_k, header)
-    np.savez_compressed(out / f"{label}.npz", **{a: axes[a] for a in AXES}, **tables,
-                        names=np.array([m.name for m in mols]), weights=w, nc_mean=nc, nh0_mean=nh0,
-                        settings=np.array(repr(settings)), **keys)
+    atomic_write(out / f"{label}.npz", lambda tmp: np.savez_compressed(
+        tmp, **{a: axes[a] for a in AXES}, **tables, names=np.array([m.name for m in mols]), weights=w, nc_mean=nc,
+        nh0_mean=nh0, settings=np.array(repr(settings)), **keys))
 
 
 def main(argv=None):

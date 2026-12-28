@@ -19,6 +19,13 @@ DENSE = Environment("dense", 1e-3, 1e4, 1e-3, 10.0, None, ions=(("Mg+", 1e-4), (
 _CACHE = {}
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _raw(names=NAMES):
     if "lib" not in _CACHE:
         import v400_records
@@ -30,7 +37,7 @@ def _raw(names=NAMES):
 def _pop(params=Params()):
     key = ("pop", params)
     if key not in _CACHE:
-        _CACHE[key] = P.Population(_raw(), WINDOWS, params=params)
+        _CACHE[key] = P.Population(_raw(), WINDOWS, params=params, cache_dir=_cache_dir())
     return _CACHE[key]
 
 
@@ -170,7 +177,7 @@ def test_recombination_deposits_ip_plus_the_kinetic_energy_and_cools_by_the_kine
     f = pop.charge_matrix(env)
     cap = pop._capture_rates(env.temperature_k) * env.n_e
     ke = pop._capture_energy(env.temperature_k)
-    k_up = pop._stack(shape)[0]
+    k_up = pop._stack(shape)
     lam = pop.recombination_cooling(env)[1] / chemistry.EV_ERG
     flows = pop._deposit_flows(env, f)
     checked = set()
@@ -318,7 +325,7 @@ def test_jump_steps_to_non_live_slots_below_the_top_carry_no_rate():
     larger two with IP0 + IP1 < 13.6 eV) in a Kurucz 40 kK field cut at 13.6 eV (the live tops below the molecules'
     tops) and to 100 eV; ``Params.fission`` off, so that no basis is needed."""
     names = ("C54H18 (37)", "C96H24 (108)", "C150H30 (612)", "C216H36 (615)")
-    pop = P.Population(_raw(names), WINDOWS, params=Params(double_ionisation="knockout", fission=False))
+    pop = P.Population(_raw(names), WINDOWS, params=Params(double_ionisation="knockout", fission=False), cache_dir=_cache_dir())
     checked = 0
     for e_max in (13.6, 100.0):
         env = Environment("euv", 1e4, 0.1, 100.0, 1e4, 40000, field_e_max_ev=e_max)
@@ -344,7 +351,7 @@ def test_knockout_ladders_of_check_charge_ladder_euv_solve_at_every_psi():
     8.7e-6 there (its own round-off: the review measured the chain within 8.6e-15 of the exact solve)."""
     names = ("C24H12 (18)", "C54H18 (37)", "C96H24 (108)", "C150H30 (612)", "C216H36 (615)")
     pop = P.Population(P.shift_thresholds(_raw(names), P.CALIBRATED_SHIFTS), WINDOWS,
-                       params=Params(double_ionisation="knockout"))
+                       params=Params(double_ionisation="knockout"), cache_dir=_cache_dir())
     assert pop._routed().any()
     for e_max in (13.6, 100.0):
         for psi in np.logspace(2, 6, 9):
@@ -398,7 +405,7 @@ def _dense_agreement_redirected(pop, env, f, f_min=1e-10):
 def test_gas_rates_raise_under_the_joint_chain():
     """Its rates are the intact chain's while f is the joint marginal (F2): it raises until clean-up topic 5 builds the
     joint per-(Z, N_H) rates."""
-    pop = P.Population(_raw(), WINDOWS, params=Params(hydrogen_chain="joint"))
+    pop = P.Population(_raw(), WINDOWS, params=Params(hydrogen_chain="joint"), cache_dir=_cache_dir())
     with pytest.raises(NotImplementedError, match="joint"):
         pop.gas_rates(DIFFUSE, np.ones(len(pop.library)))
 
@@ -418,7 +425,7 @@ def test_jump_chain_solves_without_runtime_warnings():
     import warnings
 
     names = ("C150H30 (612)", "C216H36 (615)")
-    knock = P.Population(_raw(names), WINDOWS, params=Params(double_ionisation="knockout", fission=False))
+    knock = P.Population(_raw(names), WINDOWS, params=Params(double_ionisation="knockout", fission=False), cache_dir=_cache_dir())
     cut = Environment("euv", 1e4, 0.1, 100.0, 1e4, 40000, field_e_max_ev=13.6)
     power = Environment("x", 10.0, 30.0, 0.1, 100.0, None, field_powerlaw=1.2, field_e_max_ev=1e3)
     with warnings.catch_warnings():
@@ -555,5 +562,5 @@ def test_population_raises_on_a_fixed_neutral_sticking():
     with pytest.raises(ValueError, match="BaselineModel only"):
         P.capture_coefficient(mol, 0, 100.0, p)
     with pytest.raises(ValueError, match="BaselineModel only"):
-        P.Population([mol], WINDOWS, params=p).charge_matrix(DIFFUSE)
+        P.Population([mol], WINDOWS, params=p, cache_dir=_cache_dir()).charge_matrix(DIFFUSE)
     assert P.capture_coefficient(mol, 1, 100.0, p) == P.capture_coefficient(mol, 1, 100.0, Params())

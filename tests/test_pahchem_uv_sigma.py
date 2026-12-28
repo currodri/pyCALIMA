@@ -76,28 +76,21 @@ def test_malloci_molecule_takes_the_nearest_computed_charge_and_scales():
 
 
 #: the basis keys of a synthetic C24H12 at Z = 0, +1 in a 40 000 K Kurucz field, for Params() and
-#: Params(uv_cross_section="li_draine"). Until clean-up topic 2 E2 they were those computed at the clean-up base 9ab7788
-#: (16641d0dfa47b7698b62, 0f735ac83499f5e26a5b, 63b6ea86a81902cf9d18, d00d1ba0b6fbef9603f8: topic 2's other changes
-#: kept every key); E2's photon grid from 0.5 eV (BASIS_VERSION 14, E_PH) changes all of them, these are its. Clean-up
-#: topic 6, E2: the pericondensed C2H2 channel (``Params.c2h2_peri``, on by default) enters this quartet-free molecule's
-#: Z = +1 inputs, so its Z = +1 keys move; with ``c2h2_peri=None`` they are E2's of topic 2 (BASE_KEYS_NO_PERI).
-#: Clean-up topic 8 moves all of them again, not by J1 (``uv_model_key`` of the default "octopus" near-IR is the old key):
-#: B1 (E_DEP's node below E_PH_MIN_EV, BASIS_VERSION 15), E1 (16) and review M1 (17, ``StateBasis.sink_total``), then
-#: E2's default ``loss_products="sequential"`` (the inputs carry the sinks; with "cold" the keys are those of M1:
-#: e1991881d3dfcf6c92d9, da9c453b48af54151215, b44464eae4b028a1848b, 764b6f058ca60419cd66; 08cc658b96dbb779cc06,
-#: 0af75d4d2d230bdf99e6). Topic 7 follow-up 2: the "dft" law (8.05 eV / 70 at C24) moves the Z = +1 keys again;
-#: "trinquier17", topic 6's tuple, keeps topic 8's Z = +1 keys (BASE_KEYS_TOPIC6)
-BASE_KEYS = {("default", 0): "5e2f08214fef36603f1b", ("default", 1): "f124ce9e58f35fb0c27e",
-             ("li_draine", 0): "bce9c9aa8db375e42c51", ("li_draine", 1): "cde626d61bc4b0ffb2ca"}
-BASE_KEYS_NO_PERI = {("default", 1): "2ca582ec8229c0d5c5f3", ("li_draine", 1): "de7a3ac409ee79801786"}
-BASE_KEYS_TOPIC6 = {("default", 1): "ac066d354b3faefe4e7c", ("li_draine", 1): "b53b07fe60757d60129a"}
+#: Params(uv_cross_section="li_draine"); with ``c2h2_peri=None`` (BASE_KEYS_NO_PERI) and "trinquier17", topic 6's tuple
+#: (BASE_KEYS_TOPIC6), at Z = +1. Topics 2-8 and topic 7's "dft" C2H2 law moved them in turn (their history is in git).
+#: Clean-up topic 9 moves all of them: B1's physics salt and the Li & Draine model in every key, C1 and review R3
+#: (BASIS_VERSION 18, 19). Recomputed at the merge of pahchem/cleanup 8ddf033 into pc/09-numerics.
+BASE_KEYS = {("default", 0): "dee006c01b2da70efe91", ("default", 1): "9228b4657e0693f993e9",
+             ("li_draine", 0): "d93a4276c8586a6c2c97", ("li_draine", 1): "46aad740f13989b4a8db"}
+BASE_KEYS_NO_PERI = {("default", 1): "3d5bde0978cd73314353", ("li_draine", 1): "bdb87be5bfaaa68e86eb"}
+BASE_KEYS_TOPIC6 = {("default", 1): "d74f7642e5381c6a35d0", ("li_draine", 1): "775c70fc53d654077483"}
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
-def test_li_draine_bases_keep_their_cache_keys():
-    """The inputs always carry the cross section (clean-up topic 2), but the keys leave Li & Draine's out
-    (``population._key_inputs``): a Li & Draine input keys as the same input without it, as before 2026-10-26. The keys
-    are pinned (BASE_KEYS): topic 2 changed none until E2, which changed all; topic 8 changed all (B1, E1, review M1, the sequential default)."""
+def test_li_draine_bases_key_their_cross_section():
+    """The inputs always carry the cross section (clean-up topic 2), and since clean-up topic 9 (B1, C3) so do the keys:
+    a Li & Draine input keys apart from the default's and from the same input without it (until then
+    ``population._key_inputs`` left Li & Draine's out, so that bases stored before 2026-10-26 kept their keys)."""
     sp = {z: _species(z) for z in (0, 1)}
     mol = population.Molecule("x", 24, 12, {"solo": 0, "duo": 12, "trio": 0, "quartet": 0}, sp, {0: 0, 1: 0}, 7.2,
                               ionisation_ev={0: 7.2, 1: 11.0})
@@ -105,9 +98,9 @@ def test_li_draine_bases_keep_their_cache_keys():
         for z in (0, 1):
             inp = population._basis_inputs(mol, z, ("kurucz", 40000), 100.0, 21.5 * 8065.54, p)
             assert population._basis_key(inp) == BASE_KEYS[(name, z)], (name, z)
-            if name == "li_draine":
+            if name == "li_draine":                  # keyed apart from the same input without it (topic 9, B1, C3)
                 bare = {k: v for k, v in inp.items() if k != "uv_cross_section"}
-                assert population._basis_key(bare) == BASE_KEYS[(name, z)]
+                assert population._basis_key(bare) not in (BASE_KEYS[(name, z)], BASE_KEYS[("default", z)])
         q = replace(p, c2h2_peri=None)
         assert population._basis_key(population._basis_inputs(mol, 1, ("kurucz", 40000), 100.0, 21.5 * 8065.54, q)) \
             == BASE_KEYS_NO_PERI[(name, 1)], name

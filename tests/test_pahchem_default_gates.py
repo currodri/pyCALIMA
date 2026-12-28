@@ -226,7 +226,8 @@ def test_g4_default_k_h_against_andrews16(default_population, malloci2007, name,
 
     formula, nh0, n_solo, table = G4_PARENTS[name]
     pop = default_population
-    ours = float(pop.basis(pop.library[NAMES.index(name)], 0, ("kurucz", 15000)).k_h_at(g0))
+    mol = pop._own(pop.library[NAMES.index(name)])                 # StateBasis.k_h_at until clean-up topic 9 (C1)
+    ours = P.first_h_loss_rate(P._basis_inputs(mol, 0, ("kurucz", 15000), pop.de_cm, pop.e_max_cm, pop.p), g0)
     network, eq7 = _andrews_network_rate(formula, nh0, n_solo, g0)
     row = pd.read_csv(get_external_data_path(table)).query("Z == 0 and NH == @nh0").iloc[0]
     table_b = 10 ** sum(row[f"H_loss_p{i}"] * np.log10(g0) ** i for i in range(5))

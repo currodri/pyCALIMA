@@ -6,6 +6,13 @@ from pycalima.pahchem import hydrogen_tracking as ht
 from pycalima.pahchem.network import PAHNetwork
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def toy(charge_scale=1.0, nh_dependent_charge=True, nh_max=4, nh0=3):
     """Z = 0, +1; N_H = 0 ... nh_max: H loss faster for cations, H addition, ionisation that rises with N_H."""
     nh = np.arange(nh_max + 1)
@@ -150,7 +157,7 @@ def test_population_chains_reproduce_the_population_steady_state():
     except DatasetUnavailable:
         pytest.skip("PAHdb v3.20 not installed")
     mol = min((m for m in lib if m.ea_ev is not None), key=lambda m: m.nc)
-    pop = population.Population([mol], {"all": (1.0, 1e4)})
+    pop = population.Population([mol], {"all": (1.0, 1e4)}, cache_dir=_cache_dir())
     for env in (Environment("lit", 1e4, 1e4, 10.0, 500.0, 40000), Environment("dim", 3.0, 1e2, 0.1, 100.0, 40000)):
         pop.prepare(population.field_shape(env), workers=1)
         (chain,) = ht.population_chains(pop, env)
@@ -169,7 +176,7 @@ def test_closure_on_the_joint_chain_reproduces_its_steady_state():
         pytest.skip("PAHdb v3.20 not installed")
     mol = min((m for m in lib if m.ea_ev is not None), key=lambda m: m.nc)
     params = population.Params(hydrogen_chain="joint")
-    pop = population.Population([mol], {"all": (1.0, 1e4)}, params=params)
+    pop = population.Population([mol], {"all": (1.0, 1e4)}, params=params, cache_dir=_cache_dir())
     cap = (mol.nh + params.superh_levels) / mol.nh
     for env in (Environment("lit", 1e4, 1e4, 10.0, 500.0, 40000), Environment("dense", 0.1, 1e5, 1e-2, 30.0, 40000)):
         pop.prepare(population.field_shape(env), workers=1)

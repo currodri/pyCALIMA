@@ -16,6 +16,13 @@ _CACHE = {}
 WINDOWS = {"3.3": (3.2, 3.36), "6.2": (6.0, 6.6), "11.2": (11.1, 11.8), "12.7": (12.3, 13.1)}
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _ascii():
     from pycalima._datasets import DatasetUnavailable
     from pycalima.pahchem import ames_suite
@@ -153,7 +160,7 @@ def test_charge_balance_follows_the_conditions():
 
 def test_emitted_band_energy_equals_absorbed_heating():
     mol = next(m for m in _library() if m.name == "C54H18 (37)")
-    pop = population.Population([mol], {"all": (1.0, 1e4)})
+    pop = population.Population([mol], {"all": (1.0, 1e4)}, cache_dir=_cache_dir())
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
     for z in mol.charges:
         b = pop.basis(mol, z, population.field_shape(env))
@@ -167,12 +174,12 @@ def test_recombination_heating_deposits_the_threshold_at_the_ionisation_rate():
 
     mol = next(m for m in population.library_m20(_ascii()) if m.name == "C54H18 (37)")
     shape = ("kurucz", 40000)
-    on = population.Population([mol], {"all": (1.0, 1e4)})
-    off = population.Population([mol], {"all": (1.0, 1e4)}, params=Params(recombination_heating=False))
+    on = population.Population([mol], {"all": (1.0, 1e4)}, cache_dir=_cache_dir())
+    off = population.Population([mol], {"all": (1.0, 1e4)}, params=Params(recombination_heating=False), cache_dir=_cache_dir())
     b0, b1 = on.basis(mol, 0, shape), on.basis(mol, 1, shape)
     assert b0.recombination == pytest.approx(b0.k_up * mol.ionisation_ev[0] * dos.CM_PER_EV)
     assert b1.recombination == pytest.approx(b1.k_up * on.library[0].ionisation_ev[1] * dos.CM_PER_EV)
-    library = population.Population([mol], {"all": (1.0, 1e4)}, params=Params(charge_ladder="library"))
+    library = population.Population([mol], {"all": (1.0, 1e4)}, params=Params(charge_ladder="library"), cache_dir=_cache_dir())
     assert library.basis(mol, 1, shape).recombination == 0.0                # the top of the chain
     assert off.basis(mol, 0, shape).recombination == 0.0
     assert b0.emitted.sum() + b0.rf_power == pytest.approx(b0.absorbed + b0.recombination, rel=0.01)
@@ -200,7 +207,7 @@ def test_photoelectric_heating_shares_the_charge_balance_rates():
     from pycalima.pahchem import photo
 
     mol = next(m for m in _library() if m.name == "C54H18 (37)")
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     env = Environment("test", 1e3, 1e4, 3.0, 300.0, 40000)
     shape = population.field_shape(env)
     G, _ = pop._pe_stack(shape)
@@ -218,7 +225,7 @@ def test_photoelectric_heating_shares_the_charge_balance_rates():
 
     from pycalima.pahchem.baseline import Params
 
-    _, gz5, _ = population.Population([mol], WINDOWS, params=replace(Params(), photoelectron_partition=0.5)).photoelectric_heating(env)
+    _, gz5, _ = population.Population([mol], WINDOWS, params=replace(Params(), photoelectron_partition=0.5), cache_dir=_cache_dir()).photoelectric_heating(env)
     i0, i1 = 0 - pop.zmin, 1 - pop.zmin
     assert gz5[0, i0] == pytest.approx(gz[0, i0] * 0.5 / photo.PHOTOELECTRON_PARTITION)
     if -1 in mol.charges:
@@ -247,10 +254,10 @@ def test_statistical_detachment_gives_slow_electrons_and_bounded_efficiency():
     assert np.all(ek[E_PH > ea] < E_PH[E_PH > ea] - ea) and np.all(ek[E_PH > 7.0] < 0.5)
     env = Environment("cnm", 1.7, 0.0, 0.04, 100.0, None)
     att = {"attachment_model": "constant"}                                     # f = 1: anion-rich, so detachment decides
-    stat = population.Population([mol], WINDOWS, params=Params(detachment="statistical", **att))
+    stat = population.Population([mol], WINDOWS, params=Params(detachment="statistical", **att), cache_dir=_cache_dir())
     assert stat.charge_matrix(env)[0, -1 - stat.zmin] > 0.1                 # anions matter here
     assert 0.0 < stat.photoelectric_heating(env)[2][0] < 0.08
-    jochims = population.Population([mol], WINDOWS, params=Params(detachment="jochims", **att))
+    jochims = population.Population([mol], WINDOWS, params=Params(detachment="jochims", **att), cache_dir=_cache_dir())
     assert jochims.photoelectric_heating(env)[2][0] > 0.15                     # full-excess electrons
 
 
@@ -335,7 +342,7 @@ def test_neutral_reference_leaves_lyman_cut_heating_alone_but_the_anions():
 
     mol = next(m for m in _library() if m.name == "C54H18 (37)")
     env = Environment("pdr", 1e3, 1e4, 1.0, 500.0, 40000)
-    g = {r: population.Population([mol], WINDOWS, params=Params(detachment="jochims", photoelectron_reference=r))
+    g = {r: population.Population([mol], WINDOWS, params=Params(detachment="jochims", photoelectron_reference=r), cache_dir=_cache_dir())
          .photoelectric_heating(env)[1] for r in ("photon", "neutral")}
     assert np.allclose(g["photon"], g["neutral"], rtol=1e-12, atol=0.0) and g["photon"].any()
 
@@ -351,7 +358,7 @@ def test_euv_grid_leaves_lyman_cut_fields_unchanged_and_closes_the_energy():
 
     mol = next(m for m in _library() if m.name == "C54H18 (37)")
     fuv = population.E_PH <= 13.6
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     own = pop.library[0]                                                    # its ladder, to the cold limit
     f1 = population._unit_field(("kurucz", 40000))
     for z in pop._live_charges(own, ("kurucz", 40000)):
@@ -359,7 +366,7 @@ def test_euv_grid_leaves_lyman_cut_fields_unchanged_and_closes_the_energy():
         y = population._yield(own, z, pop.p)
         assert pop.basis(own, z, ("kurucz", 40000)).k_up == pytest.approx(
             photo.ionisation_rate(f1, sig[fuv], y[fuv], population.E_PH[fuv]), rel=1e-6)
-    heat = population.Population([mol], WINDOWS, params=replace(Params(), ionising_photons_heat=True, ionisation_heating=False))
+    heat = population.Population([mol], WINDOWS, params=replace(Params(), ionising_photons_heat=True, ionisation_heating=False), cache_dir=_cache_dir())
     shape = ("kurucz", 40000, 99.0)
     fe = population._unit_field(shape)
     own = heat.library[0]
@@ -392,12 +399,12 @@ def test_ionisation_heating_closes_each_ionisation_in_its_product(double):
     mol = next(m for m in _library() if m.name == "C54H18 (37)")
     shape = ("kurucz", 40000, 99.0)                                  # below the C 1s edge: valence only
     f1 = population._unit_field(shape)
-    pops = {h: population.Population([mol], {"all": (1.0, 1e4)}, params=Params(double_ionisation=double, ionisation_heating=h))
+    pops = {h: population.Population([mol], {"all": (1.0, 1e4)}, params=Params(double_ionisation=double, ionisation_heating=h), cache_dir=_cache_dir())
             for h in (False, True)}
     pop = pops[True]
     own = pop.library[0]
     G, _ = pop._pe_stack(shape)
-    k_up, k2 = pop._stack(shape)[0], pop._double_stack(shape)
+    k_up, k2 = pop._stack(shape), pop._double_stack(shape)
     live = pop._live_charges(own, shape)
     for z in live[:-1]:                                              # the top state's ionisations leave the chain
         i = z - pop.zmin
@@ -422,7 +429,7 @@ def test_ionisation_heating_closes_each_ionisation_in_its_product(double):
                 for z, idx, rate in flows for m in [pop._response(own, z, ("ion", shape))[1][idx]])
     assert flows and F[True] - F[False] == pytest.approx(added, rel=1e-2)          # the window misses Lorentzian wings
     with pytest.raises(ValueError, match="twice"):
-        population.Population([mol], WINDOWS, params=Params(ionising_photons_heat=True))
+        population.Population([mol], WINDOWS, params=Params(ionising_photons_heat=True), cache_dir=_cache_dir())
 
 
 def test_cosmic_rays_ionise_in_the_dark_and_deposit_what_their_passages_leave():
@@ -435,8 +442,8 @@ def test_cosmic_rays_ionise_in_the_dark_and_deposit_what_their_passages_leave():
     mol = next(m for m in _library() if m.nc <= 24)
     dark = lambda zeta: Environment("dark", 1e-2, 1e3, 1e-6, 20.0, None, optical_isrf=0.0, zeta_cr=zeta)  # noqa: E731
     with pytest.raises(ValueError, match="cosmic_rays"):
-        population.Population([mol], WINDOWS, params=Params(cosmic_rays=False)).charge_matrix(dark(1e-16))
-    pop = population.Population([mol], WINDOWS, params=Params(cosmic_rays=True))
+        population.Population([mol], WINDOWS, params=Params(cosmic_rays=False), cache_dir=_cache_dir()).charge_matrix(dark(1e-16))
+    pop = population.Population([mol], WINDOWS, params=Params(cosmic_rays=True), cache_dir=_cache_dir())
     zs = np.array(pop.zs, dtype=float)
     zbar = [float(pop.charge_matrix(dark(z))[0] @ zs) for z in (0.0, 1e-16, 1e-15)]
     assert zbar[0] < zbar[1] < zbar[2]
@@ -471,7 +478,7 @@ def test_a_dark_cloud_at_g0_zero_is_the_limit_of_a_dim_one():
 
     assert Params().fission
     mol = next(m for m in _library() if m.nc <= 24)
-    pop = population.Population([mol], WINDOWS, params=Params(cosmic_rays=True))
+    pop = population.Population([mol], WINDOWS, params=Params(cosmic_rays=True), cache_dir=_cache_dir())
     dark = lambda g0: Environment("dark", g0, 1e3, 1e-6, 20.0, None, optical_isrf=0.0, zeta_cr=1e-16)  # noqa: E731
     f = pop.charge_matrix(dark(0.0))
     assert np.isfinite(f).all() and f.sum() == pytest.approx(1.0)
@@ -504,7 +511,7 @@ def test_draine_cells_below_their_old_star_light_get_nodes_about_them():
         shape = population.field_shape(replace(Environment("cell", g0, 1e2, 1e-2, 100.0, None), optical_isrf=optical))
         nodes = population.g0_nodes(shape)
         assert nodes[0] <= g0 <= nodes[-1]
-    pop = population.Population(_library()[:1], WINDOWS)
+    pop = population.Population(_library()[:1], WINDOWS, cache_dir=_cache_dir())
     shape = population.field_shape(Environment("cell", 1e-3, 1e2, 1e-2, 100.0, None))
     nodes = population.g0_nodes(shape)
     tab = np.stack([nodes, nodes ** 2])                               # power laws: log-log exact between nodes
@@ -543,7 +550,7 @@ def test_a_large_pah_in_shielded_gas_with_old_stars_gets_its_basis():
     shape = population.field_shape(Environment("dense", 1e-2, 1e5, 1e-1, 100.0, None))
     b = population.build_state_basis(**population._basis_inputs(mol, 0, shape, 100.0, 21.5 * population.dos.CM_PER_EV,
                                                                  Params()))
-    assert np.isfinite(b.k_h).all() and np.isfinite(b.ladder_h).all()
+    assert np.isfinite(b.ladder_h).all()
 
 
 def test_c2h2_loss_and_proton_emission_open_where_their_physics_allows():
@@ -596,7 +603,7 @@ def test_bare_skeletons_cool_as_calibrated_and_are_destroyed_only_where_stripped
     assert np.array_equal(sp.freqs_cm, st.freqs_cm) and np.allclose(sp.einstein_a, st.einstein_a * a * small.nc ** b)
     assert all(c[0] != "fold" for c in population.bare_channels(small, Params()))
     assert any(c[0] == "fold" for c in population.bare_channels(population.extend_ladder(big), Params())) == (big.nc >= population.BARE_FOLD_MIN_NC)
-    pop = population.Population([small, big], WINDOWS, params=Params(loss_products="cold"))   # the chain of single steps
+    pop = population.Population([small, big], WINDOWS, params=Params(loss_products="cold"), cache_dir=_cache_dir())   # the chain of single steps
     d = {g: pop.destruction_rates(Environment("pdr", g, 1e4, 1.0, 500.0, 40000)) for g in (1e3, 1e5)}
     p0 = {g: [float(c[0]) for c in pop._chain_distributions(Environment("pdr", g, 1e4, 1.0, 500.0, 40000))] for g in d}
     bare = lambda r, s: sum(r[c[0]][s] for c in population.bare_channels(pop.library[s], pop.p))   # noqa: E731
@@ -639,8 +646,8 @@ def test_hot_gas_electrons_ionise_and_strip_only_where_the_gas_is_hot():
     mol = next(m for m in _library() if m.nc <= 24)
     hot = lambda T, ions=(("H+", 1.0),): Environment("hot", 1.0, 1e-4, 1.0, T, None, optical_isrf=0.0,   # noqa: E731
                                                      ions=ions)
-    on = population.Population([mol], WINDOWS, params=Params(hot_gas=True))
-    off = population.Population([mol], WINDOWS, params=Params(hot_gas=False))
+    on = population.Population([mol], WINDOWS, params=Params(hot_gas=True), cache_dir=_cache_dir())
+    off = population.Population([mol], WINDOWS, params=Params(hot_gas=False), cache_dir=_cache_dir())
     zs = np.array(on.zs, dtype=float)
     assert on.charge_matrix(hot(1e6))[0] @ zs > off.charge_matrix(hot(1e6))[0] @ zs + 0.5
     assert on.destruction_rates(hot(1e6))["events"][0] > off.destruction_rates(hot(1e6))["events"][0]
@@ -794,9 +801,9 @@ def test_ions_take_electrons_from_cations_at_the_c60_capture_and_leave_the_exoth
 
     mol = next(m for m in _library() if m.name == "C54H18 (37)")
     env = Environment("hot", 1.0, 1e-4, 1.0, 1e6, None, optical_isrf=0.0, ions=(("H+", 1.0), ("He+", 0.1)))
-    pop = population.Population([mol], WINDOWS, params=Params(hot_gas=True))
+    pop = population.Population([mol], WINDOWS, params=Params(hot_gas=True), cache_dir=_cache_dir())
     heat = pop._ion_heat(env)
-    cold = population.Population([mol], WINDOWS)
+    cold = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     assert heat and set(cold._ion_heat(env)) == {(0, -cold.zmin)}                     # the neutral's only
     assert all(heat[k] == v for k, v in cold._ion_heat(env).items())
     mol = pop.library[0]                                            # its cold-limit ladder
@@ -824,7 +831,7 @@ def test_a_capture_deposits_the_threshold_and_the_electron_s_kinetic_energy():
     kinetic energy (``_capture_energy``), split between the two REC_KE_NODES_EV about it keeping its mean, at the capture
     rate f(z+1) alpha(z+1) n_e; the energy the bases emit (the IP alone, at k_up) is replaced once, on node 0."""
     mol = next(m for m in _library() if m.nc <= 24)
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     env = Environment("t", 2e4, 5e4, 30.0, 1e4, 40000)
     f = pop.charge_matrix(env)
     cap = pop._capture_rates(env.temperature_k) * env.n_e
@@ -859,14 +866,14 @@ def test_past_an_emission_limited_top_a_molecule_emits_rather_than_exploding():
     lib = _library()
     small, big = next(m for m in lib if m.nc <= 24), next(m for m in lib if m.nc >= 130)
     for law in (disruption.PAH, disruption.HOLM11):
-        pop = population.Population([small, big], WINDOWS, params=Params(disruption=law))
+        pop = population.Population([small, big], WINDOWS, params=Params(disruption=law), cache_dir=_cache_dir())
         for m in pop.library:
             assert max(m.charges) == impact.coulomb_limit(m.nc, law)
         assert pop._routed().tolist() == [False, True]
         assert [impact.coulomb_channel(m.nc, law) for m in pop.library] == ["th", "em"]
     assert impact.coulomb_limit(big.nc, disruption.PAH) < impact.coulomb_limit(big.nc, disruption.HOLM11)
-    assert not population.Population([small, big], WINDOWS, params=Params(fission=False))._routed().any()
-    pop = population.Population([small, big], WINDOWS)
+    assert not population.Population([small, big], WINDOWS, params=Params(fission=False), cache_dir=_cache_dir())._routed().any()
+    pop = population.Population([small, big], WINDOWS, cache_dir=_cache_dir())
     env = Environment("hii", 1e6, 1.0, 1e2, 1e4, 40000, field_e_max_ev=100.0)
     r, boom = pop.destruction_rates(env), pop.chain_overflow(env, destruction=True)
     assert boom[1] > 0.0 and r["explosions"][1] == 0.0 and r["Cp"][1] == pytest.approx(boom[1], rel=1e-12)
@@ -881,7 +888,7 @@ def test_the_cosmic_ray_induced_field_charges_pahs_more_as_zeta_rises():
     from pycalima.pahchem.baseline import Params
 
     mol = next(m for m in _library() if m.nc <= 24)
-    pop = population.Population([mol], WINDOWS, params=Params(fission=False))
+    pop = population.Population([mol], WINDOWS, params=Params(fission=False), cache_dir=_cache_dir())
     zs = np.array(pop.zs, dtype=float)
     z = [pop.charge_matrix(cr_uv.environment("dark", zeta, 1.0, 1e-3, 10.0))[0] @ zs for zeta in (1e-17, 1e-15)]
     assert z[1] > z[0]
@@ -894,7 +901,7 @@ def test_photons_below_5ev_detach_anions_and_leave_the_higher_thresholds_alone()
     from pycalima.pahchem import fields, photo
 
     mol = next(m for m in _library() if m.name == "C54H18 (37)")
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     full, cut = ("kurucz", 40000), ("kurucz", 40000, 13.6, 5.0)
     uncut = fields.kurucz(40000, 1.0)
     for z in mol.charges[:-1]:
@@ -923,7 +930,7 @@ def test_recombination_cooling_takes_kt_per_capture_and_grows_with_temperature()
     from pycalima.pahchem import chemistry
 
     mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)        # neutral capture needs the anion
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     for T in (100.0, 8000.0):
         e = pop._capture_energy(T)[0] / (chemistry.KB_EV * T)
         assert 1.0 <= e[1 - pop.zmin] < 1.3 and 1.45 < e[0 - pop.zmin] < 2.0
@@ -958,7 +965,7 @@ def test_ions_neutralise_anions_and_charge_neutrals_above_their_threshold():
     from pycalima.pahchem.baseline import Params
 
     mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     bare = Environment("cnm", 1.7, 30.0, 0.04, 100.0, None)
     cplus = replace(bare, ions=(("C+", 0.04),))
     f0, f1 = pop.charge_matrix(bare)[0], pop.charge_matrix(cplus)[0]
@@ -979,11 +986,11 @@ def test_gas_rates_conserve_charge_in_steady_state():
     from dataclasses import replace
 
     mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     bare = Environment("cnm", 1.7, 30.0, 0.04, 100.0, None)
     x = np.array([3e-7])
     r0 = pop.gas_rates(bare, x)
-    made = float(x @ (r0["f"] * bare.g0 * pop._stack(population.field_shape(bare))[0]).sum(axis=1))
+    made = float(x @ (r0["f"] * bare.g0 * pop._stack(population.field_shape(bare))).sum(axis=1))
     assert abs(r0["electron_source"] - r0["proton_source"]) < 1e-9 * made and r0["alpha_mn"] == {}
     env = replace(bare, ions=(("C+", 0.04), ("H+", 1e-3)))
     r = pop.gas_rates(env, x)
@@ -999,8 +1006,8 @@ def test_double_ionisation_raises_the_charge_and_conserves_electrons():
     from pycalima.pahchem.baseline import Params
 
     mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)
-    one = population.Population([mol], WINDOWS)
-    two = population.Population([mol], WINDOWS, params=Params(double_ionisation="knockout"))
+    one = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
+    two = population.Population([mol], WINDOWS, params=Params(double_ionisation="knockout"), cache_dir=_cache_dir())
     cut = Environment("pdr", 1e4, 1e2, 10.0, 1e3, 40000)
     assert np.allclose(two.charge_matrix(cut), one.charge_matrix(cut), rtol=1e-12, atol=1e-300)
     euv = Environment("hii", 1e4, 1e-3, 1.0, 1e4, 40000, field_e_max_ev=30.0)
@@ -1010,7 +1017,7 @@ def test_double_ionisation_raises_the_charge_and_conserves_electrons():
     r = two.gas_rates(euv, x)
     k2 = euv.g0 * two._double_stack(population.field_shape(euv))
     assert k2.max() > 0.0
-    made = float(x @ (r["f"] * (euv.g0 * two._stack(population.field_shape(euv))[0] + k2)).sum(axis=1))
+    made = float(x @ (r["f"] * (euv.g0 * two._stack(population.field_shape(euv)) + k2)).sum(axis=1))
     assert abs(r["electron_source"] - r["proton_source"]) < 1e-9 * made                 # protons carry charge off too
 
 
@@ -1022,8 +1029,8 @@ def test_kshell_auger_raises_the_charge_in_x_rays_and_conserves_electrons():
     from pycalima.pahchem.baseline import Params
 
     mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)
-    auger = population.Population([mol], WINDOWS)
-    single = population.Population([mol], WINDOWS, params=Params(kshell="single"))
+    auger = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
+    single = population.Population([mol], WINDOWS, params=Params(kshell="single"), cache_dir=_cache_dir())
     euv = Environment("hii", 1e4, 1e-3, 1.0, 1e4, 40000, field_e_max_ev=100.0)
     assert auger._kshell_stack(population.field_shape(euv)) is None
     assert np.array_equal(auger.charge_matrix(euv), single.charge_matrix(euv))
@@ -1034,7 +1041,7 @@ def test_kshell_auger_raises_the_charge_in_x_rays_and_conserves_electrons():
     assert auger.chain_overflow(hot)[0] > single.chain_overflow(hot)[0]
     x = np.array([3e-7])
     r = auger.gas_rates(xray, x)
-    k_up = xray.g0 * auger._stack(population.field_shape(xray))[0]
+    k_up = xray.g0 * auger._stack(population.field_shape(xray))
     assert abs(r["electron_source"]) < 1e-9 * float(x @ (r["f"] * k_up).sum(axis=1))
     assert r["gamma_pe"] > single.gas_rates(xray, x)["gamma_pe"]          # the ~250 eV Auger electrons heat
 
@@ -1154,7 +1161,7 @@ def test_kshell_steps_keep_every_charge_live_so_x_rays_explode_only_past_the_lad
     landed past it as a Coulomb explosion; with n_e = 10 cm^-3 the molecule stays near neutral, far below its cold
     limit, and explodes at a small fraction of its C 1s absorption rate."""
     mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     xray = Environment("xr", 1e3, 1e4, 10.0, 300.0, None, field_powerlaw=0.9, field_e_min_ev=1400.0, field_e_max_ev=1e4)
     shape = population.field_shape(xray)
     own = pop.library[0]
@@ -1244,7 +1251,7 @@ def test_deposit_powers_split_the_deposits_by_the_charge_that_emits_them():
     spectrum's integral, each slot is the integral of ``deposit_spectra`` restricted to that charge, and an anion's
     photodetachment heats the neutral, not the anion."""
     mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     nu = np.linspace(1.0, 5000.0, 49991)           # every mode: a small deposit emits much of its power below 200 cm^-1
     env = Environment("df", 1e3, 3e4, 100.0, 660.0, 40000)          # an anion-rich front (gamma ~ 260)
     dE = pop.deposit_powers(env)[0]
@@ -1266,7 +1273,7 @@ def test_joint_deposit_powers_put_each_deposit_on_the_state_that_emits_it():
     from pycalima.pahchem.baseline import Params
 
     mol = next(m for m in _library() if m.ea_ev is not None and m.nc >= 40)
-    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint", threshold_shifts="none"))
+    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint", threshold_shifts="none"), cache_dir=_cache_dir())
     env = Environment("df", 1e3, 3e4, 100.0, 660.0, 40000)          # an anion-rich front (gamma ~ 260)
     D = pop.joint_deposit_powers(env)[0]
     (charges, F), = pop.joint_fractions(env)
@@ -1279,7 +1286,7 @@ def test_joint_deposit_powers_put_each_deposit_on_the_state_that_emits_it():
     assert np.allclose(got, dE[lo:lo + len(charges)], rtol=1e-10, atol=1e-12 * np.abs(dE).max())
     assert got[list(charges).index(0)] > 0.0
     with pytest.raises(ValueError, match="joint"):
-        population.Population([mol], WINDOWS).joint_deposit_powers(env)
+        population.Population([mol], WINDOWS, cache_dir=_cache_dir()).joint_deposit_powers(env)
 
 
 def test_the_joint_chain_builds_in_fields_reaching_the_c_k_edge():
@@ -1326,7 +1333,7 @@ def test_the_joint_chain_adds_up_over_the_bands_of_a_field():
     mol = min((m for m in _library() if m.ea_ev is not None), key=lambda m: m.nc)
     # every charge live, so that every band's network has the same states (the cosmic-ray flag did that whatever zeta
     # until clean-up topic 7, F-2; now only cells with passages have every charge live)
-    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint"))
+    pop = population.Population([mol], WINDOWS, params=Params(hydrogen_chain="joint"), cache_dir=_cache_dir())
     pop._live = lambda shape: pop.present.copy()
     E = population.E_PH
 
@@ -1372,17 +1379,21 @@ def test_vectorised_charges_equal_the_scalar_chain():
     assert not any(k[0] == "basis" for m in pop.library for k in m._cache if isinstance(k, tuple))
     one = population.Population(lib[:2], WINDOWS, params=pop.p)
     shape = population.field_shape(Environment("a", 2e4, 1e5, 100.0, 700.0, 40000))
-    assert np.array_equal(one._k_up(shape), one._stack(shape)[0])
+    assert np.array_equal(one._k_up(shape), one._stack(shape))
 
 
-def test_k_h_table_interpolates_the_multiphoton_steady_state():
+def test_h_loss_table_interpolates_the_multiphoton_steady_state():
+    """The state's own H-loss table (``StateBasis.ladder_h[0]``) per unit G0 does not fall with G0, and ``_interp_g0`` of
+    the H-only multiphoton steady state on the G0 nodes is the direct steady state at a midpoint within 0.1 % (until
+    clean-up topic 9, C1, this was the basis's own ``k_h`` table, now retired)."""
     from pycalima.pahchem import energy_me, photo, rates
 
     mol = next(m for m in _library() if m.nc <= 24)
-    pop = population.Population([mol], WINDOWS)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     shape = ("kurucz", 40000)
     b = pop.basis(mol, 1, shape)
-    assert np.all(np.diff(b.k_h / population.K_H_G0_GRID) >= -1e-12 * b.k_h[1:] / population.K_H_G0_GRID[1:])
+    kh = b.ladder_h[0]
+    assert np.all(np.diff(kh / population.K_H_G0_GRID) >= -1e-12 * kh[1:] / population.K_H_G0_GRID[1:])
     g0 = np.sqrt(population.K_H_G0_GRID[8] * population.K_H_G0_GRID[9])
     sp = mol.species[1]
     sigma = photo.sigma_uv(mol.nc, 1, population.E_PH)
@@ -1394,8 +1405,11 @@ def test_k_h_table_interpolates_the_multiphoton_steady_state():
     ts = rates.transition_state_for_entropy(sp.freqs_cm, 3050.0, pop.p.h_even[1], n_scaled=5)
     k = rates.rrkm(E, counts, ts, pop.p.h_even[0] * dos.CM_PER_EV, degeneracy=mol.nh)
     k = k[np.rint(cm.energy_cm / (E[1] - E[0])).astype(int)]
+    table = np.array([cm.steady_state(population.E_DEP, g * h, {"H": k}).rates["H"]
+                      for g in population.g0_nodes(shape)])
     direct = cm.steady_state(population.E_DEP, g0 * h, {"H": k}).rates["H"]
-    assert b.k_h_at(g0) == pytest.approx(direct, rel=0.05)
+    # 1e-5 here with PCHIP (clean-up topic 9, F1); 5 % was the log-log chord's tolerance (review R11)
+    assert float(pop._interp_g0(table, g0, shape)) == pytest.approx(direct, rel=1e-3)
 
 
 def test_basis_disk_cache_round_trips(tmp_path):
@@ -1409,6 +1423,40 @@ def test_basis_disk_cache_round_trips(tmp_path):
     F2, _ = second.band_fluxes(env)
     assert np.array_equal(F1, F2)
     assert second.intact_fraction(mol2, env) == first.intact_fraction(mol, env)
+
+
+_TWO_PROCESS_SCRIPT = """
+import sys
+import numpy as np
+from pycalima.pahchem import population
+from pycalima.pahchem.baseline import Environment
+mol = next(m for m in population.library_m20(sys.argv[1]) if m.name == sys.argv[2])
+pop = population.Population([mol], {"all": (1.0, 1e4)}, cache_dir=sys.argv[3])
+env = Environment("test", 1e3, 1e4, 1.0, 500.0, 40000)
+F, _ = pop.band_fluxes(env)
+np.save(sys.argv[4], np.concatenate([F.ravel(), pop.charge_matrix(env).ravel(), pop.energy_budget(env)["absorbed"]]))
+"""
+
+
+def test_two_processes_sharing_a_cache_dir_give_identical_arrays(tmp_path):
+    """Clean-up topic 9, A1: the test suite's buckets share one cache_dir (``v400_records.cache_dir``). Two processes
+    started together on one empty directory (both build, the last rename wins) and a third reading what they stored
+    give bitwise the same charge fractions, bands and absorbed power."""
+    import os
+    import subprocess
+    import sys
+
+    mol = next(m for m in _library() if m.nc <= 24)
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path), CALIMA_WORKERS="1")
+    cache = tmp_path / "cache"
+    runs = [subprocess.Popen([sys.executable, "-c", _TWO_PROCESS_SCRIPT, str(_ascii()), mol.name, str(cache),
+                              str(tmp_path / f"{i}.npy")], env=env) for i in range(2)]
+    assert [p.wait(timeout=1200) for p in runs] == [0, 0]
+    subprocess.run([sys.executable, "-c", _TWO_PROCESS_SCRIPT, str(_ascii()), mol.name, str(cache),
+                    str(tmp_path / "2.npy")], env=env, check=True, timeout=1200)
+    a, b, c = (np.load(tmp_path / f"{i}.npy") for i in range(3))
+    assert np.array_equal(a, b) and np.array_equal(a, c)
+    assert not list(cache.rglob("*.tmp*"))
 
 
 def _ulp(v, direction):
@@ -1469,6 +1517,58 @@ def test_cache_keys_hold_under_one_ulp_changes_of_their_grids_and_inputs(monkeyp
     assert population._escape_key(moved, 2, p) != ref[-3]
 
 
+def test_every_key_takes_the_physics_salt(monkeypatch):
+    """G-keys (clean-up topic 9, B1): each input of ``_keys.physics_salt`` changed alone (a machinery version, the data
+    files' digest, the calibrated shifts, the ladder step fit, the old-star light) changes every disk key: the bases,
+    bare and super-H tables, deep C2H2 and deep-emission tables, sequential tables, deposit and sequential responses,
+    escape tables and the cosmic-ray and hot-gas passages."""
+    from pycalima.pahchem import _keys, fields
+
+    mol, = _v400_parents(("C24H12 (18)",))
+    pop = population.Population([mol], WINDOWS)
+    m, p, shape = pop.library[0], pop.p, ("kurucz", 40000)
+    a = (pop.de_cm, pop.e_max_cm, p)
+
+    def keys():
+        b = population._basis_inputs(m, 1, shape, *a)
+        r = population._response_inputs(m, 1, *a, "rec")
+        return [population._basis_key(b), population._bare_key(population._bare_inputs(m, 1, shape, *a)),
+                population._superh_key(population._superh_inputs(m, 1, shape, *a)), population._deep_key(b),
+                population._deep_emit_key(b), population._seq_key(dict(b, n_solo=0, loss_ker="klots")),
+                population._response_key(r), population._response_seq_key(r), population._escape_key(m, 2, p),
+                population._cr_key(m, 1, p, "L"), population._hot_key(m, 1, p, 1e6, None),
+                population._hot_key(m, 1, p, 1e6, "H+")]
+
+    ref = keys()
+    assert len(set(ref)) == len(ref)
+    changes = [(_keys, "BASIS_VERSION", _keys.BASIS_VERSION + 1), (_keys, "RESPONSE_VERSION", 99),
+               (_keys, "SEQ_VERSION", 99), (_keys, "LOSS_MACHINERY_VERSION", 2), (_keys, "data_digest", lambda: "x"),
+               (population, "CALIBRATED_SHIFTS", {**population.CALIBRATED_SHIFTS, 1: 0.34}),
+               (population, "LADDER_STEP_FIT", (0.5785, 16.0542)), (fields, "MMP83_BREAK_EV", 5.05)]
+    for mod, name, value in changes:
+        with monkeypatch.context() as mp:
+            mp.setattr(mod, name, value)
+            moved = keys()
+        assert all(x != y for x, y in zip(moved, ref, strict=True)), name
+    assert keys() == ref
+
+
+def test_the_salt_does_not_depend_on_where_the_malloci_spectra_are(monkeypatch):
+    """Clean-up topic 9, review R2: whether the Malloci+07 dataset is located changes no key of the default physics,
+    only those of a cross section that reads it ("malloci_*")."""
+    from pycalima.pahchem import _keys
+
+    salts = []
+    for digest in ("absent", "abc123"):
+        with monkeypatch.context() as mp:
+            _keys.malloci_digest.cache_clear()
+            mp.setattr(_keys, "malloci_digest", lambda d=digest: d)
+            salts.append((_keys.physics_salt(), _keys.physics_salt("octopus_library@x"),
+                          _keys.physics_salt("malloci_average")))
+    assert salts[0][0] == salts[1][0] == salts[0][1] == salts[1][1]
+    assert salts[0][2] != salts[1][2] and salts[0][2] != salts[0][0]
+
+
 def test_populations_without_a_cache_share_their_bases():
     """Bases are kept per process by their inputs (``_BASIS_MEMO``): a population differing only in what a basis does not
     read (capture_scale) takes the first one's."""
@@ -1481,11 +1581,17 @@ def test_populations_without_a_cache_share_their_bases():
 
 
 def test_pools_default_to_at_most_eight_workers_unless_calima_workers_says(monkeypatch):
+    """... of the cores the process may run on: its affinity where the OS has one (a taskset; clean-up topic 9, D3),
+    else os.cpu_count."""
     monkeypatch.delenv("CALIMA_WORKERS", raising=False)
+    monkeypatch.delattr(population.os, "sched_getaffinity", raising=False)
     monkeypatch.setattr(population.os, "cpu_count", lambda: 64)
     assert population.default_workers() == population.POOL_WORKERS_MAX == 8 and population.default_workers(3) == 3
     monkeypatch.setattr(population.os, "cpu_count", lambda: 2)
     assert population.default_workers() == 2
+    monkeypatch.setattr(population.os, "cpu_count", lambda: 64)
+    monkeypatch.setattr(population.os, "sched_getaffinity", lambda pid: {160, 161, 162}, raising=False)
+    assert population.default_workers() == 3
     monkeypatch.setenv("CALIMA_WORKERS", "32")
     assert population.default_workers() == 32 and population.default_workers(1) == 1
 
@@ -1566,7 +1672,7 @@ def test_large_compact_pahs_stay_intact_in_the_orion_bar():
     c54 = next(m for m in lib if m.name == "C54H18 (37)")
     c96 = next(m for m in lib if m.name == "C96H24 (108)")
     env = conditions.bracketing_environments("orion_bar", "Atomic")["most ionising"]
-    pop = population.Population([c54, c96], WINDOWS)
+    pop = population.Population([c54, c96], WINDOWS, cache_dir=_cache_dir())
     chain = pop.intact_fractions(env)
     assert chain[1] > 0.9 and chain[0] < chain[1]
 
@@ -1713,12 +1819,12 @@ def test_unit_detachment_leaves_an_anion_nothing_to_emit():
     from pycalima.pahchem.baseline import Params
 
     mol = next(m for m in _all_anions() if m.ea_ev is not None)
-    pop = population.Population([mol], WINDOWS, params=Params(detachment="unity", recombination_heating=False))
+    pop = population.Population([mol], WINDOWS, params=Params(detachment="unity", recombination_heating=False), cache_dir=_cache_dir())
     b = pop.basis(mol, -1, ("kurucz", 40000, 13.6, 5.0))                 # every photon above the EA detaches
     assert b.absorbed == 0.0 and not b.emitted.any() and b.k_up > 0.0
     assert pop.basis(mol, -1, ("kurucz", 40000)).absorbed > 0.0          # 1 eV - EA: absorbed, not detached
     # with recombination heating the anion still emits what electron attachment deposits (EA per event)
-    hot = population.Population([mol], WINDOWS, params=Params(detachment="unity"))
+    hot = population.Population([mol], WINDOWS, params=Params(detachment="unity"), cache_dir=_cache_dir())
     bh = hot.basis(mol, -1, ("kurucz", 40000, 13.6, 5.0))
     assert bh.absorbed == 0.0 and bh.emitted.sum() == pytest.approx(bh.recombination, rel=0.01) and bh.recombination > 0
 
@@ -1824,8 +1930,8 @@ def test_stretch_scale_moves_power_out_of_the_ch_stretch_only():
     mol = next(m for m in _library() if m.name == "C54H18 (37)")
     env = Environment("test", 1e4, 5e4, 10.0, 500.0, 40000)
     wins = {"3.3": (3.2, 3.36), "all": (1.0, 1e4)}
-    base = population.Population([mol], wins)
-    lab = population.Population([mol], wins, params=Params(stretch_scale=population.LAB_STRETCH_SCALE))
+    base = population.Population([mol], wins, cache_dir=_cache_dir())
+    lab = population.Population([mol], wins, params=Params(stretch_scale=population.LAB_STRETCH_SCALE), cache_dir=_cache_dir())
     for z in mol.charges:
         b0, b1 = base.state_band_fluxes(mol, z, env), lab.state_band_fluxes(mol, z, env)
         assert b1[1] == pytest.approx(b0[1], rel=0.01)                      # same total power
@@ -1851,9 +1957,12 @@ def test_chain_reproduces_the_baseline_network_given_its_rates():
     base = BaselineModel("C54", sp[0], Params(uv_cross_section="malloci_average"), anion=sp[-1])
     nc, nh0, n_solo = PARENTS["C54"]
     # recorded with the Malloci average (0.000 and 0.650 with Li & Draine; only the cross section changed), which this test pins: the
-    # library default gives other values (the check is that the chain follows the network for whatever the rates are)
-    for env, expected in ((Environment("Atomic most", 7.1e4, 5e4, 10.0, 722.0, 40000), 0.025),
-                          (Environment("DF3 most", 5e3, 3.5e3, 0.49, 661.0, 40000), 0.880)):
+    # library default gives other values (the check is that the chain follows the network for whatever the rates are).
+    # Since clean-up topic 9 (G2, C19) BaselineModel takes the ladder's thresholds: f_net 0.019 -> 0.032 (atomic) and
+    # 0.875 -> 0.892 (DF3). The charge-averaged chain sits x1.7-1.8 above the network in the atomic cell under both
+    # (0.032 vs 0.019 before, 0.057 vs 0.032 now): its tolerance there is 0.03, 0.02 in DF3
+    for env, expected, tol in ((Environment("Atomic most", 7.1e4, 5e4, 10.0, 722.0, 40000), 0.032, 0.03),
+                               (Environment("DF3 most", 5e3, 3.5e3, 0.49, 661.0, 40000), 0.892, 0.02)):
         pr = base.photo_rates(env)
         net = base.network(pr, env)
         fss = net.steady_state()
@@ -1864,7 +1973,7 @@ def test_chain_reproduces_the_baseline_network_given_its_rates():
         k_add = sum(fz[z] * (1.4e-10 if z > 0 else neutral) * env.n_h for z in base.charges)
         f_net = net.hydrogenation_fractions(fss)[nh0]
         assert f_net == pytest.approx(expected, abs=0.01)
-        assert population._chain_distribution(nh0, n_solo, lh, lh2, k_add)[nh0] == pytest.approx(f_net, abs=0.02)
+        assert population._chain_distribution(nh0, n_solo, lh, lh2, k_add)[nh0] == pytest.approx(f_net, abs=tol)
 
 
 def _hydrogenation_pair():
@@ -2131,7 +2240,7 @@ def test_highly_charged_states_ionise_only_above_their_threshold_and_conserve_en
     from pycalima.pahchem import photo
     from pycalima.pahchem.baseline import Params
 
-    pop = population.Population(_ladder_molecules()[1:], WINDOWS, params=Params(loss_products="cold"))   # sink-free bases
+    pop = population.Population(_ladder_molecules()[1:], WINDOWS, params=Params(loss_products="cold"), cache_dir=_cache_dir())   # sink-free bases
     mol = pop.library[0]
     z = next(z for z in mol.charges[:-1] if mol.ionisation_ev[z] > 25.0)
     th = mol.ionisation_ev[z]
@@ -2248,7 +2357,7 @@ def test_joint_chain_is_the_charge_averaged_one_where_charge_is_fast():
     alone (clean-up topic 5b, B1; 0.555 with their "as_neutral" addition before)."""
     lib = _v400_parents()
     env = Environment("lit", 1e3, 1e3, 3.0, 100.0, None)
-    avg = population.Population(lib, WINDOWS)
+    avg = population.Population(lib, WINDOWS, cache_dir=_cache_dir())
     joint = _joint(lib, superh_levels=0, threshold_shifts="none")
     assert np.allclose(joint.charge_matrix(env), avg.charge_matrix(env), atol=1e-3)
     for pa, pj in zip(avg._chain_distributions(env), joint._chain_distributions(env)):
@@ -2301,7 +2410,7 @@ def test_joint_networks_are_the_joint_chains_own():
             nh = np.arange(F.shape[1])
             assert net.steady_state_closed().sum(axis=0) @ nh > F.sum(axis=0) @ nh
     with pytest.raises(ValueError, match="joint"):
-        population.Population(lib, WINDOWS).joint_networks(env)
+        population.Population(lib, WINDOWS, cache_dir=_cache_dir()).joint_networks(env)
 
 
 def test_anion_super_h_barriers_are_the_neutrals_or_with_the_bracket_the_cations():
@@ -2365,7 +2474,7 @@ def test_joint_state_observables_sum_to_the_steady_state_functions():
             assert gamma[s] / (w["absorbed"] * F).sum() == pytest.approx(eps[s], rel=1e-12)
         assert np.all(ref["carbon"] > 0.0) and np.all(ref["heating"] > 0.0)
     with pytest.raises(ValueError, match="joint"):
-        population.Population(lib, WINDOWS).joint_state_observables(env)
+        population.Population(lib, WINDOWS, cache_dir=_cache_dir()).joint_state_observables(env)
 
 
 def test_joint_observables_follow_the_networks_thresholds_and_deposit_shares():
@@ -2420,7 +2529,7 @@ def test_super_hydrogenated_states_fill_in_shielded_gas_and_empty_under_uv():
     assert np.all(shielded["superh"] > 10.0 * lit["superh"]) and np.all(shielded["x"] > 1.0)
     assert np.all(lit["x"] <= 1.0 + 1e-3) and np.all(lit["superh"] < 1e-2)
     assert np.all(shielded["h2"] > 0.0)
-    avg = population.Population(lib, WINDOWS).hydrogenation_summary(Environment("pdr", 1e4, 1e4, 1.4, 100.0, None))
+    avg = population.Population(lib, WINDOWS, cache_dir=_cache_dir()).hydrogenation_summary(Environment("pdr", 1e4, 1e4, 1.4, 100.0, None))
     assert np.all(np.isfinite(avg["h2"])) and np.all(avg["h2"] >= 0.0)        # photolytic H2 (clean-up topic 5a, E1)
 
 
@@ -2562,7 +2671,7 @@ def test_a_step_out_of_the_live_top_extends_the_live_set_and_books_no_explosion(
                       field_e_max_ev=e_cut)
     shape = population.field_shape(env)
     assert pop._live_charges(own, shape) == (-1, 0, 1, 2)
-    averaged = population.Population([mol], WINDOWS)
+    averaged = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
     assert averaged._live_charges(averaged.library[0], shape) == (-1, 0, 1)
     k = pop.valence_ionisation_rates(shape)[0]
     reach = ip1 + d < e_cut
@@ -2721,3 +2830,250 @@ def test_deep_super_h_chain_holds_fewer_extra_h_and_its_observables_sum():
         for s, (w, (_, F)) in enumerate(zip(pop.joint_state_observables(env), pop.joint_fractions(env))):
             for name, r in ref.items():
                 assert (w[name] * F).sum() == pytest.approx(r[s], rel=1e-12, abs=1e-300), name
+
+
+def test_loss_model_memo_is_bitwise_and_cuts_the_builds(monkeypatch):
+    """Clean-up topic 9, A4: under the default sequential products a deposit response asks for each member's loss
+    cascade twice, for its single-event sinks (``_loss_grid``) and for its products' cascade (``SeqCascade``). Built
+    with ``_loss_model``'s memo, the responses ("rec" and the heat nodes' "heat" to 320 eV) are bitwise those built with
+    every model constructed anew (``deposit_response`` and ``deposit_response_seq``), from fewer constructions; built
+    again (the yields' memos cleared), they take every loss cascade from the memo."""
+    from pycalima.pahchem import energy_me
+
+    mol = next(m for m in _library() if m.nc <= 24)
+    pop = population.Population([mol], WINDOWS)
+
+    class Never(dict):
+        def __contains__(self, key):
+            return False
+
+    builds = []
+    real = energy_me.CascadeModel.__init__
+
+    def counted(self, *a, **k):
+        builds.append(a[3] if len(a) > 3 else k.get("de_cm"))
+        real(self, *a, **k)
+    monkeypatch.setattr(energy_me.CascadeModel, "__init__", counted)
+
+    def build():
+        builds.clear()
+        population._YIELD_MEMO.clear()
+        population._RATE_MEMO.clear()
+        out = []
+        for w in ("rec", "heat"):
+            r = population._build_response(population._response_inputs(mol, 0, pop.de_cm, pop.e_max_cm, pop.p, w))
+            out += [[[x[0] for x in row] for row in r], [[x[1:] for x in row] for row in r], r.budget,
+                    population._build_response_seq(pop._seq_response_inputs(mol, 0, w))]
+        return out, sum(d in (population.LOSS_DE_CM, population.RESPONSE_DE_CM) for d in builds), len(builds)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(population, "_LOSS_MODEL_MEMO", Never())
+        off, loss_off, n_off = build()
+    population._LOSS_MODEL_MEMO.clear()
+    on, loss_on, n_on = build()
+    again, loss_again, _ = build()
+    assert 0 < loss_on < loss_off and n_on - loss_on == n_off - loss_off and loss_again == 0
+    assert _same(off, on) and _same(on, again)
+
+
+def _same(x, y):
+    """x and y bitwise alike: arrays, floats, and dicts, lists and tuples of them."""
+    if isinstance(x, dict):
+        return isinstance(y, dict) and x.keys() == y.keys() and all(_same(x[k], y[k]) for k in x)
+    if isinstance(x, (list, tuple)):
+        return len(x) == len(y) and all(_same(u, v) for u, v in zip(x, y))
+    return np.array_equal(x, y)
+
+
+def test_byte_lru_evicts_and_rebuilds_identically():
+    """Clean-up topic 9, A6: ``_ByteLRU`` keeps the most recently used values within its byte bound (the newest always),
+    and a value evicted and rebuilt is identical."""
+    m = population._ByteLRU(3 * 800)
+    make = lambda i: (np.full(100, float(i)), {"k": np.arange(0)})              # noqa: E731  (800 bytes each)
+    for i in range(3):
+        m[i] = make(i)
+    assert list(m) == [0, 1, 2] and m.nbytes == 2400
+    m[0]                                                                         # 0 is now the most recent
+    m[3] = make(3)
+    assert list(m) == [2, 0, 3] and 1 not in m and m.nbytes == 2400
+    m[1] = make(1)
+    assert np.array_equal(m[1][0], make(1)[0])
+    big = population._ByteLRU(10)
+    big["x"] = make(9)
+    assert list(big) == ["x"]                                                    # past the bound, but the newest
+    del m[1]
+    assert m.nbytes == 1600 and m.pop(3)[0][0] == 3.0 and m.nbytes == 800
+
+
+def test_g0_interpolation_is_a_monotone_cubic_through_the_nodes():
+    """Clean-up topic 9, F1 (the user's D3): ``_interp_g0`` is PCHIP in (ln G0, ln k): through every node to 1e-12; a
+    table rising with G0 (single photons below, a multiphoton k ~ G0^2 above, the crossover that biased the log-log chord
+    high) stays rising on a fine G0 grid and is closer to the exact curve at the midpoints than the chord; G0 = 0 gives
+    0, below the grid the first interval's slope continues, and a rate 0 at both nodes stays 0."""
+    nodes = population.K_H_G0_GRID
+    exact = lambda g: 1e-9 * g + 1e-15 * g ** 2                                 # noqa: E731
+    table = np.array([exact(nodes), np.zeros(nodes.size)])
+    f = lambda g: population.Population._interp_g0(None, table, g)               # noqa: E731
+    assert np.allclose([f(g)[0] for g in nodes], exact(nodes), rtol=1e-12, atol=0.0)
+    fine = np.geomspace(nodes[0], nodes[-1], 2001)
+    k = np.array([f(g)[0] for g in fine])
+    assert np.all(np.diff(k) > 0.0) and all(f(g)[1] == 0.0 for g in fine[::100])
+    mid = np.sqrt(nodes[1:] * nodes[:-1])
+    cubic = np.abs(np.array([f(g)[0] for g in mid]) / exact(mid) - 1.0)
+    chord = np.abs(np.sqrt(exact(nodes[1:]) * exact(nodes[:-1])) / exact(mid) - 1.0)
+    assert np.max(cubic) < 0.25 * np.max(chord)
+    assert np.all(f(0.0) == 0.0)
+    assert f(0.1)[0] == pytest.approx(table[0, 0] * 0.1 ** (np.log(table[0, 1] / table[0, 0]) / np.log(nodes[1])),
+                                      rel=1e-12)
+
+
+def test_response_loss_grids_above_45_ev_take_the_coarser_bin(monkeypatch):
+    """Clean-up topic 9, F2 (the user's D4 b): the deposit responses whose loss grid rises above LOSS_E_MAX_EV ("heat",
+    to 320 eV) take bins of RESPONSE_DE_CM (400 cm^-1), the others LOSS_DE_CM: a "rec" response, of the neutral and of
+    a cation (whose ceiling passes 45 eV: review R3), is bitwise the same under any RESPONSE_DE_CM, and the "heat"
+    response's loss probabilities at 400 are within 1 % (absolute 2e-3) of 200's (the scan: P_H <= 0.6 %)."""
+    from pycalima.pahchem.baseline import Params
+
+    mol = next(m for m in _library() if m.nc <= 24)
+    pop = population.Population([mol], WINDOWS, params=Params(loss_products="cold"))
+    assert population.RESPONSE_DE_CM == 400.0 and population._response_loss_de(45.0, True) == population.LOSS_DE_CM
+    assert population._response_loss_de(55.0) == population.LOSS_DE_CM
+    own = pop.library[0]                                 # its cold-limit ladder: +1 captures at IP(+1 -> +2)
+    rec_in = population._response_inputs(own, 1, pop.de_cm, pop.e_max_cm, pop.p, "rec")
+    assert population._response_loss_ceiling(max(rec_in[6])) > population.LOSS_E_MAX_EV   # the case R3 found
+    assert not population._coarse_response(rec_in)
+    out = {}
+    for de in (200.0, 400.0):
+        monkeypatch.setattr(population, "RESPONSE_DE_CM", de)
+        population._YIELD_MEMO.clear()
+        population._RATE_MEMO.clear()
+        population._LOSS_MODEL_MEMO.clear()
+        out[de] = [population._build_response(population._response_inputs(mol, 0, pop.de_cm, pop.e_max_cm, pop.p, w))
+                   for w in ("rec", "heat")] + [population._build_response(rec_in)]
+    (rec2, heat2, cat2), (rec4, heat4, cat4) = out[200.0], out[400.0]
+    assert _same([[x[1:] for x in row] for row in rec2], [[x[1:] for x in row] for row in rec4])
+    assert _same([[x[1:] for x in row] for row in cat2], [[x[1:] for x in row] for row in cat4])
+    p2, p4 = (np.array([[x[1:] for x in row] for row in r]) for r in (heat2, heat4))
+    assert np.all(np.abs(p4 - p2) <= 1e-2 * p2 + 2e-3)
+
+
+def test_draine_old_star_shapes_are_kept_lru_and_rebuild_bitwise(monkeypatch):
+    """Clean-up topic 9, D4: a population keeps the per-shape arrays of the last DRAINE_SHAPES_KEPT old-star Draine
+    shapes (one per G0); an evicted shape leaves no key in ``_arrays`` or a molecule's ``_cache``, and a cell whose
+    shape comes back gives bitwise what a fresh population gives."""
+    monkeypatch.setattr(population, "DRAINE_SHAPES_KEPT", 1)
+    mol = next(m for m in _library() if m.nc <= 24)
+    cells = [Environment("d", g0, 1e3, 1.0, 100.0, None) for g0 in (10.0, 30.0)]
+    shapes = [population.field_shape(e) for e in cells]
+    assert shapes[0] != shapes[1] and all(sh[0] == "draine" and len(sh) == 2 for sh in shapes)
+    pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
+    first = pop.band_fluxes(cells[0]), pop.charge_matrix(cells[0])
+    pop.band_fluxes(cells[1])
+    assert list(pop._draine_shapes) == [shapes[1]]
+    for d in (pop._arrays, *(m._cache for m in pop.library)):
+        assert not any(isinstance(k, tuple) and any(isinstance(e, tuple) and tuple(e) == shapes[0] for e in k) for k in d)
+    pop._charges.clear(); pop._chains.clear(); pop._charges_deh.clear()
+    again = pop.band_fluxes(cells[0]), pop.charge_matrix(cells[0])
+    fresh = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
+    want = fresh.band_fluxes(cells[0]), fresh.charge_matrix(cells[0])
+    def flat(x):
+        return [np.asarray(v) for v in (x.values() if isinstance(x, dict) else x)]
+    for a, b, c in zip(first, again, want):
+        assert all(np.array_equal(u, v) and np.array_equal(u, w) for u, v, w in zip(flat(a), flat(b), flat(c)))
+
+
+
+def _leaves(x):
+    if isinstance(x, dict):
+        return [v for k in sorted(x, key=repr) for v in [repr(k)] + _leaves(x[k])]
+    if isinstance(x, (tuple, list)):
+        return [v for e in x for v in _leaves(e)]
+    return [np.asarray(x)]
+
+
+@pytest.mark.parametrize("start_method", ["fork", "spawn"])
+def test_map_cells_pool_equals_the_serial_calls_bitwise(start_method):
+    """Clean-up topic 9, D3: ``map_cells`` over 12 cells (2 shapes) in 2 workers of a fresh population (forked: its
+    memos inherited, empty here; spawned: a population rebuilt from the constructor's arguments) gives bitwise what the
+    serial calls give."""
+    import multiprocessing as mp
+
+    if start_method not in mp.get_all_start_methods():
+        pytest.skip(f"no {start_method} start method here")
+    mol = next(m for m in _library() if m.nc <= 24)
+    cells = [Environment(f"c{i}", g0, 1e3, n_e, 100.0, ts) for i, (ts, g0, n_e) in
+             enumerate((ts, g0, n_e) for ts in (None, 40000) for g0 in (10.0, 100.0, 1e3) for n_e in (0.1, 1.0))]
+    serial = population.Population([mol], WINDOWS, cache_dir=_cache_dir()).map_cells(cells, workers=1)
+    pooled = population.Population([mol], WINDOWS, cache_dir=_cache_dir()).map_cells(cells, workers=2,
+                                                                                    start_method=start_method)
+    assert len(pooled) == len(serial) == 12 and all(set(r) == set(population.MAP_CELL_QUANTITIES) for r in pooled)
+    for a, b in zip(serial, pooled):
+        la, lb = _leaves(a), _leaves(b)
+        assert len(la) == len(lb) and all(np.array_equal(u, v) for u, v in zip(la, lb))
+
+
+def test_spectra_rows_are_stored_and_read_bitwise(tmp_path, monkeypatch):
+    """Clean-up topic 9, D1: the rows of ``hydrogenation_state_spectra`` and ``deposit_spectra`` are stored on disk; a
+    fresh population reads them without building any and gives bitwise the spectra built without the store, and a run
+    killed while storing leaves only *.tmp files."""
+    mol = next(m for m in _library() if m.nc <= 24)
+    env = Environment("pdr", 1e3, 1e4, 1.0, 500.0, 40000)
+    nu = np.linspace(500.0, 3300.0, 561)
+    store = tmp_path / "spectra"
+    orig = population.Population._spectra_file
+    monkeypatch.setattr(population.Population, "_spectra_file", lambda self, *a: store / orig(self, *a).name)
+
+    def run():
+        pop = population.Population([mol], WINDOWS, cache_dir=_cache_dir())
+        return pop.spectra(env, nu), pop.deposit_spectra(env, nu)
+
+    built = run()
+    files = sorted(store.glob("*.npy"))
+    assert any(f.name.startswith("hstate-") for f in files) and any(f.name.startswith("deposit-") for f in files)
+    with monkeypatch.context() as m:
+        m.setattr(population, "_spectra_rows", lambda job: pytest.fail("a stored row was rebuilt"))
+        read = run()
+    for f in files:                                    # the store against rows built anew, without it
+        f.unlink()
+    with monkeypatch.context() as m:
+        m.setattr(population.Population, "_spectra_file", lambda self, *a: None)
+        fresh = run()
+    for a, b, c in zip(built, read, fresh):
+        assert np.array_equal(a, b) and np.array_equal(a, c)
+
+    def killed(src, dst):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(population.os, "replace", killed)
+        with pytest.raises(KeyboardInterrupt):
+            run()
+    left = list(store.iterdir())
+    assert left and all(f.name.endswith(".tmp.npy") for f in left)
+
+
+@pytest.mark.parametrize("convention", ["sourced", "sourced_tdep"])
+def test_stored_state_rows_of_a_joint_population_are_its_own(tmp_path, monkeypatch, convention):
+    """Clean-up topic 9, review R1: a charge-averaged and a joint population sharing one spectra store each read their
+    own state-spectra rows (the joint chain's members emit at their shifted thresholds), under a constant and a "tdep"
+    convention: the joint rows read after the charge-averaged ones are stored equal those built without a store."""
+    from pycalima.pahchem.baseline import Params
+
+    mol = next(m for m in _library() if m.nc <= 24)
+    shape = population.field_shape(Environment("pdr", 1e3, 1e4, 1.0, 500.0, 40000))
+    nu = np.linspace(500.0, 3300.0, 561)
+    orig = population.Population._spectra_file
+    monkeypatch.setattr(population.Population, "_spectra_file",
+                        lambda self, *a: None if (f := orig(self, *a)) is None else tmp_path / f.name)
+    joint = Params(hydrogen_chain="joint", superh_levels=0)
+
+    def rows(params):
+        pop = population.Population([mol], WINDOWS, params=params, cache_dir=_cache_dir(), band_convention=convention)
+        return pop, np.asarray(pop.hydrogenation_state_spectra(shape, nu).rows)
+
+    _, ca = rows(Params())
+    pop, shared = rows(joint)
+    assert any(d for z in pop._live_charges(pop.library[0], shape) for d in pop._member_shifts(pop.library[0], z))
+    with monkeypatch.context() as m:
+        m.setattr(population.Population, "_spectra_file", lambda self, *a: None)
+        _, fresh = rows(joint)
+    assert np.array_equal(shared, fresh) and not np.array_equal(shared, ca)

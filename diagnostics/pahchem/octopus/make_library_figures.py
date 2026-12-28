@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The figures of docs/physics/pahchem-uv-absorption.md: the PAH cross-section library, from the final ``pah_sigma_library.npz``
+"""The figures of docs/physics/pah-photophysics/octopus-library.md: the PAH cross-section library, from the final ``pah_sigma_library.npz``
 (``build_library.py``). Six figures are made here; a seventh, ``lin23_compare.png``, comes from ``compare_lin.py`` and is copied.
 
 - ``library_overview.png``: sigma per carbon at 0-20 eV for four molecules, four charges, with TD-LDA's positions for the neutral;

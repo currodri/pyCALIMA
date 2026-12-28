@@ -31,6 +31,13 @@ def _env(g0):
     return Environment("pdr", g0, 1e4, 1.0, 500.0, 40000)
 
 
+def _cache_dir():
+    """The session's shared table cache (``v400_records.cache_dir``, clean-up topic 9, A1)."""
+    import v400_records
+
+    return v400_records.cache_dir()
+
+
 def _raw(names=NAMES):
     if "lib" not in _CACHE:
         import v400_records
@@ -43,7 +50,7 @@ def _raw(names=NAMES):
 def _pop(branch):
     if branch not in _CACHE:
         p = Params() if branch == "charge_averaged" else replace(Params(), hydrogen_chain="joint", superh_levels=0)
-        _CACHE[branch] = P.Population(_raw(), WINDOWS, params=p)
+        _CACHE[branch] = P.Population(_raw(), WINDOWS, params=p, cache_dir=_cache_dir())
     return _CACHE[branch]
 
 
@@ -88,7 +95,7 @@ def test_destruction_books_close_with_passages(branch, routing):
         p = Params(hot_gas=True, passage_multifragmentation=routing)
         if branch == "joint":
             p = replace(p, hydrogen_chain="joint", superh_levels=0)
-        _CACHE[key] = P.Population(_raw(NAMES[1:3]), WINDOWS, params=p)
+        _CACHE[key] = P.Population(_raw(NAMES[1:3]), WINDOWS, params=p, cache_dir=_cache_dir())
     pop = _CACHE[key]
     env = Environment("hot", 1.0, 1.0, 1.0, 1e5, 40000, ions=(("H+", 1.0),), zeta_cr=1e-16)
     d = pop.destruction_rates(env)
@@ -235,7 +242,7 @@ def test_cp_and_explosions_on_the_fractions_of_the_states_that_take_them():
     """G-Cp (clean-up topic 6, C2): in an EUV cell with two charge solves (``_two_solves``), past an emission-limited
     top (C150H30) "Cp" = f(N_H = 0) sum_z f_deh past(z) to 1e-12 and "Cp_atoms" >= "Cp" >= 0; past a thermodynamic top
     (C24H12) "explosions" = sum_z f_mix past(z), f_mix = p(N_H0) f + (1 - p(N_H0)) f_deh, to 1e-12."""
-    pop = P.Population(_raw(("C24H12 (18)", "C150H30 (612)")), WINDOWS)
+    pop = P.Population(_raw(("C24H12 (18)", "C150H30 (612)")), WINDOWS, cache_dir=_cache_dir())
     ne = 1e4 * 100.0 / 1e6
     env = Environment("euv", 1e4, 1.0, ne, 1e4, 40000, field_e_max_ev=100.0, ions=(("H+", ne),))
     assert pop._two_solves(env) and pop._routed().tolist() == [False, True]
@@ -274,7 +281,7 @@ CATA = ("C22H14 (301)", "C32H18 (535)")
 
 def _cata():
     if "cata" not in _CACHE:
-        _CACHE["cata"] = P.Population(_raw(CATA), WINDOWS)
+        _CACHE["cata"] = P.Population(_raw(CATA), WINDOWS, cache_dir=_cache_dir())
     return _CACHE["cata"]
 
 
@@ -558,28 +565,37 @@ def test_pahdb_bare_skeletons_name_the_missing_xml(monkeypatch):
 @pytest.mark.parametrize("name, key", [("C24H12 (18)", "C24"), ("C54H18 (37)", "C54"), ("C96H24 (108)", "C96")])
 def test_baseline_carbon_loss_matches_the_population(name, key):
     """G-BM (i) (F-2, the user's D6): BaselineModel.carbon_loss_rates on PAHdb's bare skeletons by charge, fold included
-    (C96), against the population's bare tables at z 0 and +1 (G0 1e3, Kurucz 40 kK cut at 13.6 eV). With the
-    population's thresholds (``state_threshold``) the two cascades agree within 2 % (measured 0.994-0.998). With
-    BaselineModel's own IPs (C96 6.46 / 9.56 eV against the ladder's 6.01 / 7.86) the neutral differs by the heating
-    those photons give: x1.21 (C24), x1.34 (C54), x1.47 (C96) at z 0, x1.00-1.29 at z +1; within a factor 1.6.
+    (C96), against the population's bare tables at z 0 and +1 (G0 1e3, Kurucz 40 kK cut at 13.6 eV): within 2 %
+    (measured 0.994-0.998 with the population's thresholds). Since clean-up topic 9 (G2, C19) BaselineModel takes the
+    ladder's thresholds itself (``LADDER_THRESHOLDS``, the bare skeleton at the intact one); with Andrews+16's own (C96
+    6.46 / 9.56 eV at N_H = 0 against the ladder's 6.01 / 7.86) the neutral ran x1.21-1.47 high.
     (Compared as ratios: ``pytest.approx``'s default abs tolerance, 1e-12, would pass any rate of 1e-24.)"""
     from pycalima.pahchem.baseline import BaselineModel
     from pycalima.pahchem.export_pah_tables import PARENT_UIDS, pahdb_bare_skeletons
 
     mol = _raw((name,))[0]
-    pop = P.Population([mol], WINDOWS)
+    pop = P.Population([mol], WINDOWS, cache_dir=_cache_dir())
     env = _env(1e3)
     shape = P.field_shape(env)
     stack = {c: pop._interp_g0(t, env.g0, shape) for c, t in pop._bare_stack(shape).items()}
     bare = {z: sp for z, (_, sp) in pahdb_bare_skeletons(PARENT_UIDS[mol.nc], _v400()).items()}
-    own = BaselineModel(key, mol.species[0], Params()).carbon_loss_rates(env, bare)
-    bm = BaselineModel(key, mol.species[0], Params())
-    bm.ionisation_energy = lambda z, nh: float(P.state_threshold(pop.library[0], z))
-    r = bm.carbon_loss_rates(env, bare)
+    r = BaselineModel(key, mol.species[0], Params()).carbon_loss_rates(env, bare)
     channels = P.bare_channels(mol, pop.p)
     assert any(c[0] == "fold" for c in channels) == (mol.nc >= 66)
     for z in (0, 1):
         want = sum(n * stack[c][0, z - pop.zmin] for c, n, *_ in channels)
         assert want > 0.0
         assert abs(r[z] / want - 1.0) < 0.02, (z, r[z], want)
-        assert 1.0 / 1.6 < own[z] / want < 1.6, (z, own[z], want)
+
+
+def test_baseline_thresholds_are_the_population_ladder():
+    """``baseline.LADDER_THRESHOLDS`` (BaselineModel's thresholds at N_H0, clean-up topic 9 G2) are the population's
+    calibrated ladder of the three parents (``state_threshold``, the top one ``top_threshold``) to their 4 decimals."""
+    from pycalima.pahchem.baseline import LADDER_THRESHOLDS, BaselineModel
+
+    for name, key in (("C24H12 (18)", "C24"), ("C54H18 (37)", "C54"), ("C96H24 (108)", "C96")):
+        mol = P.calibrate_thresholds(_raw((name,)))[0]
+        bm = BaselineModel(key, None, Params())
+        for z, ip in LADDER_THRESHOLDS[key].items():
+            assert ip == pytest.approx(float(P.state_threshold(mol, z)), abs=5e-5), (name, z)
+            assert bm.ionisation_energy(z, mol.nh) == ip

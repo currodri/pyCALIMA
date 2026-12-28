@@ -284,9 +284,17 @@ def window_matrix(freqs_cm, windows_um, local, shift_cm, fwhm_cm, eta):
     return M
 
 
+#: the largest (lines x grid points) block ``line_spectrum`` evaluates at once: its temporaries stay <= 8 MiB each
+#: whatever the number of lines (clean-up topic 9 review R4: ``tdep_spectrum``'s one call over every kept bin's lines
+#: took 765 MiB at 6000 points, against 25 MiB for the per-bin calls before D2). A chunk of lines that fits is one block,
+#: as before; a larger one is split over the grid, which changes the BLAS sums by round-off (<= 1.3e-14 relative)
+LINE_BLOCK = 2**20
+
+
 def line_spectrum(freqs_cm, strength, grid_cm, shift_cm, fwhm_cm, eta, chunk=4096):
     """Sum of lines (per-mode shift, FWHM, pseudo-Voigt eta) of ``strength`` per cm^-1 on ``grid_cm``; each line
-    integrates to its strength over an infinite grid."""
+    integrates to its strength over an infinite grid. Lines go in chunks of ``chunk``, each over the grid in blocks of
+    at most LINE_BLOCK (lines x points) (review R4)."""
     f = np.asarray(freqs_cm, dtype=float) + np.asarray(shift_cm, dtype=float)
     s = np.asarray(strength, dtype=float)
     w = np.broadcast_to(np.asarray(fwhm_cm, dtype=float), f.shape)
@@ -297,7 +305,10 @@ def line_spectrum(freqs_cm, strength, grid_cm, shift_cm, fwhm_cm, eta, chunk=409
     f, s, w, e = f[on], s[on], w[on], e[on]
     for i in range(0, f.size, chunk):
         sl = slice(i, i + chunk)
-        out += s[sl] @ _pdf(grid[None, :] - f[sl, None], w[sl, None], e[sl, None])
+        step = grid.size if f[sl].size * grid.size <= LINE_BLOCK else max(1, LINE_BLOCK // f[sl].size)
+        for j in range(0, grid.size, step):
+            cols = slice(j, j + step)
+            out[cols] += s[sl] @ _pdf(grid[None, cols] - f[sl, None], w[sl, None], e[sl, None])
     return out
 
 
@@ -378,7 +389,11 @@ def tdep_spectrum(convention, freqs_cm, strength, nc, z, grid_cm, shares, min_sh
             continue
         ww = np.zeros(keep.size)
         np.add.at(ww, np.abs(np.arange(w.size)[:, None] - keep[None, :]).argmin(axis=1), w)
-        for t, share in zip(keep, ww, strict=True):
-            sh, fw, et = convention.lines_at(f[m], nc, z, T_MID[t], t_cl[t])
-            out += line_spectrum(f[m], share * s[m], grid_cm, sh, fw, et)
+        # every kept bin's lines of the class at once: one line_spectrum over (bins x modes) lines, chunked there
+        # (clean-up topic 9, D2: until then one call per bin, 1.34 M calls in a hot C24H12 cell; round-off only)
+        lines = [convention.lines_at(f[m], nc, z, T_MID[t], t_cl[t]) for t in keep]
+        sh, fw, et = (np.concatenate([np.broadcast_to(np.asarray(x[k], dtype=float), f[m].shape) for x in lines])
+                      for k in range(3))
+        out += line_spectrum(np.tile(f[m], keep.size), np.concatenate([share * s[m] for share in ww]), grid_cm, sh, fw,
+                             et)
     return out

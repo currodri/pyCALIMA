@@ -16,7 +16,8 @@ and their sources are in ``method_cards/pahchem_baseline.toml``.
 - **Absorption.** Li & Draine sigma per charge; Jochims+96 yields, except
   cation -> dication with Wenzel+20 where it applies (N_C >= 32); ionising
   photons deposit nothing.
-- **Charge and H chemistry.** Table A.1 IP/EA of Andrews+16, shifted at
+- **Charge and H chemistry.** the population ladder's IP/EA at N_H0 (``LADDER_THRESHOLDS``;
+  Andrews+16's Table A.1 until clean-up topic 9), shifted at
   N_H != N_H0 by the Delta-SCF ladders of ``threshold_shifts`` (Andrews' 0.1 eV
   per missing H before 2026-11-10); BT94 electron capture with the population's sticking
   (``BaselineModel.capture_coefficients``: the cation factor of
@@ -40,6 +41,16 @@ from pycalima.pahchem.molecule import CH_STRETCH_CM
 from pycalima.pahchem.network import PAHNetwork
 
 E_PH = np.linspace(5.0, 13.6, 345)
+
+#: the thresholds [eV] of z -> z + 1 (z = -1 the EA) of the three parents at N_H0 on the population's ladder: PAHdb v4.00
+#: (C24H12 (18), C54H18 (37), C96H24 (108)) under the default ``threshold_calibration`` "measured" (``population.
+#: calibrate_thresholds``, ``state_threshold``; the top one is ``top_threshold``), for Andrews+16's charges. BaselineModel
+#: takes them since clean-up topic 9 (G2, C19, the user's D2): before, Andrews+16 Table A.1's (C96 IP0 5.68, EA 0.56),
+#: whose shifted bare skeleton put C96's neutral 0.45 eV above the ladder's. Pinned to the population by
+#: test_pahchem_destruction_invariants::test_baseline_thresholds_are_the_population_ladder
+LADDER_THRESHOLDS = {"C24": {-1: 0.4841, 0: 7.3855, 1: 10.9092},
+                     "C54": {-1: 1.5172, 0: 6.5105, 1: 8.9623, 2: 12.0715},
+                     "C96": {-1: 2.1392, 0: 6.0136, 1: 7.8566, 2: 10.3880, 3: 12.6094}}
 
 
 #: CH stretch modes scaled by ``Params.stretch_scale``: ``molecule.CH_STRETCH_CM`` [cm^-1], half-open [2600, 3200),
@@ -234,7 +245,9 @@ class Params:
     # (impact.passage_spectrum of impact.maxwellian_flux, focused by Draine & Sutin 1987's image potential,
     # impact.ds87_cross_section, clean-up topic 7 I1), as cosmic rays do: charge steps, heat, the passages beyond; with
     # Environment.ions, the thermal ions too. Opt-in (hot, shocked gas; 2026-11-04): every charge is live in the cells
-    # with T > 0 and particles (clean-up topic 7, F-2; before, in every cell)
+    # with T > 0 and particles (clean-up topic 7, F-2; before, in every cell). Kept opt-in by the user (clean-up topic 9,
+    # D10, 2026-12-27): in 100-3000 K gas it moves C24 loss events by <= 1.3 % and <Z> by <= 3e-6 at x3.6-10 the cost,
+    # and where it matters (3e4-1e5 K) see UNRESOLVED U52
     hot_gas: bool = False
     # population with hot_gas: the energy an elastic collision of a thermal ion must give a C or H atom to knock it out
     # (impact.thermal_ion_passages' t0_ev): "stockett15" (the default, impact.KNOCKOUT_T0_EV: C 23.3 eV, Stockett+15's
@@ -418,6 +431,13 @@ class Params:
     # thresholds at every N_H, its dehydrogenated charge solve included: at superh_levels 0 the joint chain differs from
     # it by this threshold effect alone (up to 0.16 in f(N_H0); clean-up topic 5b, D-1, the user's D5; U33)
     threshold_shifts: str = "dft_ladder"
+    # population only, the charge-averaged chain: the thresholds of its dehydrogenated charge solve (U33; clean-up topic 9,
+    # H1, the user's D6). "intact" (the default): the intact thresholds at every N_H < N_H0, one solve. "per_k" (opt-in):
+    # the ladder's own thresholds (threshold_shifts' valence IPs, EA and the neutral's attachment) for N_H0-1 ... N_H0-3
+    # in the chain, one solve each; every other dehydrogenated consumer (addition, the bare skeleton, past-top and
+    # protons, deep and fold destruction, the deposit flows, f_mix, emission_weights) at N_H0-1. The C 1s and multiple
+    # electron jumps keep the intact thresholds. An opt-in approximation of the joint chain, which treats it exactly
+    fdeh_thresholds: str = "intact"
     # the rise of a threshold per missing H [eV], 0.1 after Andrews+16 eq. 1, from Malloci+08 (B3LYP Delta-SCF IP1 of
     # coronene's even states, 0.103 eV per H), with threshold_shifts "andrews16"
     ip_shift_per_h: float = 0.1
@@ -426,7 +446,8 @@ class Params:
     # EA +0.37, IP1 +0.60, IP2 +0.33, IP3 and up +0.64, the ladder continued on the DFT step) adds
     # population.CALIBRATED_SHIFTS to the v4.00 molecules not already shifted by the caller; "measured_v1" (a comparison)
     # the calibration before (IP2 +0.64, the ladder continued on the calibrated step, population.CALIBRATED_SHIFTS_V1);
-    # "none" keeps the DFT values. BaselineModel's thresholds are Andrews' Table A.1 and take none
+    # "none" keeps the DFT values. BaselineModel's thresholds are the "measured" ladder's
+    # (LADDER_THRESHOLDS, fixed: they do not follow this option)
     threshold_calibration: str = "measured"
     # carbon loss of the bare skeleton (a key of CARBON_LOSS)
     carbon_loss: str = "leger89"
@@ -599,19 +620,19 @@ class BaselineModel:
     def __init__(self, parent, species, params=Params(), anion=None):
         self.parent, self.species, self.p, self.anion = parent, species, params, anion
         self.nc, self.nh0, self.n_solo = PARENTS[parent]
-        self.charges = tuple(sorted(IONISATION[parent]))            # Z with a Table A.1 IP, plus none above
+        self.charges = tuple(sorted(IONISATION[parent]))            # Andrews+16's charges (Table A.1)
         self.nh_values = tuple(range(0, self.nh0 + 5))
         self._cm = {}
         self._sticking = {}
 
     def attachment_fraction(self):
         """f of the parent: ``population.attachment_fraction`` under ``Params`` (the size logistic by default), as the
-        population gives a molecule of this N_C and Table A.1 EA."""
+        population gives a molecule of this N_C and the ladder's EA (``LADDER_THRESHOLDS``)."""
         from types import SimpleNamespace
 
         from pycalima.pahchem import population
 
-        th = IONISATION[self.parent]
+        th = LADDER_THRESHOLDS[self.parent]
         return population.attachment_fraction(SimpleNamespace(nc=self.nc, ea_ev=th.get(-1), ionisation_ev=th), self.p)
 
     def capture_coefficients(self, temperature_k):
@@ -631,7 +652,7 @@ class BaselineModel:
         A number in ``Params.sticking_neutral`` is used as given. With
         "statistical" it is the parent's ``attachment_fraction`` f times the s_e of
         ``attachment.Attachment`` (with that capture fraction) for the parent and its
-        anion (PAHdb modes, EA of Andrews+16 Table A.1), the neutral's internal
+        anion (PAHdb modes, the ladder's EA, ``LADDER_THRESHOLDS``), the neutral's internal
         energy being its radiative P(E) under the Draine field at G0 = 1. Against the
         ground state (the population's) that P(E) changes s_e by < 10 % for C54 and
         C96 up to G0 = 1e4, but not for C24H12 (0.78x at G0 = 1). Every
@@ -658,7 +679,7 @@ class BaselineModel:
             akey = ("attachment", grid_excess_cm(temperature_k))     # the grid holds the electrons' Maxwellian
             f = self.attachment_fraction()
             if akey not in self._cm:
-                self._cm[akey] = Attachment(self.species, self.anion, IONISATION[self.parent][-1],
+                self._cm[akey] = Attachment(self.species, self.anion, LADDER_THRESHOLDS[self.parent][-1],
                                             chemistry.disc_radius_cm(self.nc), e_excess_cm=akey[1],
                                             capture_fraction=f,
                                             anion_einstein_a=scaled_einstein_a(self.anion, self.p))
@@ -726,8 +747,9 @@ class BaselineModel:
         return ch
 
     def ionisation_energy(self, z, nh):
-        """Threshold z (Z -> Z+1; z = -1 the EA) of state N_H: Table A.1's at N_H0, shifted per ``Params.threshold_shifts``."""
-        ip = IONISATION[self.parent].get(z)
+        """Threshold z (Z -> Z+1; z = -1 the EA) of state N_H: the population ladder's at N_H0 (``LADDER_THRESHOLDS``;
+        Andrews+16 Table A.1's until clean-up topic 9, G2), shifted per ``Params.threshold_shifts``."""
+        ip = LADDER_THRESHOLDS[self.parent].get(z)
         if ip is None:
             return None
         if self.p.threshold_shifts == "dft_ladder":
@@ -804,7 +826,9 @@ class BaselineModel:
                 self._cm[key] = (cm, population._bare_rates(sp.freqs_cm, E, counts, pick, 0.0, channels))
             cm, k = self._cm[key]
             sigma = photo.sigma_uv(self.nc, z, E_PH, photo.uv_model_key(self.p.uv_cross_section, self.p.nir_ions)) * self.p.sigma_scale
-            _, h = self._absorption(field, sigma, z, 0)
+            # the bare skeleton at the intact ladder threshold, as the population's bare tables take it (state_threshold;
+            # clean-up topic 9, G2: before, threshold_shifts' -4 H slope extended to N_H = 0, C96 IP0 6.46 eV)
+            _, h = self._absorption(field, sigma, z, self.nh0)
             r = cm.steady_state(E_PH, h, k).rates
             out[z] = float(sum(n * r[name] for name, n, *_ in channels))
         return out
