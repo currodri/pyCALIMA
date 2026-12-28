@@ -26,9 +26,9 @@ Whatever is left in a molecule that can no longer emit (a floor of the energy gr
 | $F_b$ | Power in the band window $b$ | $\mathrm{cm^{-1}\,s^{-1}}$ |
 | $T_{\rm cl}$, $\chi'_c$ | Classical temperature of equal energy; slope of the position of class $c$ | $\mathrm{K}$, $\mathrm{cm^{-1}\,K^{-1}}$ |
 | $\mathrm{IP}_Z$, $d$ | Ionisation potential of charge $Z$; its shift for hydrogenation state $N_{\rm H}$ | $\mathrm{eV}$ |
+::::
 
 IR powers are in units of $\mathrm{cm^{-1}\,s^{-1}}$ per molecule (energy in wavenumbers, $1\,\mathrm{cm^{-1}} = 1.986\times 10^{-23}\,\mathrm{J}$), the unit of the cascade code.
-::::
 
 ## The choices at a glance
 
