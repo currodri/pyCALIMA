@@ -172,6 +172,63 @@ def field(zeta_h2_s: float, x_h2: float = X_H2_REF, source: str = "heays17", ene
     return fields.RadiationField(E, np.maximum(F, 0.0), f"cr_uv:{source}", lines=True)
 
 
+def group_fluxes(L0, L1, valid=None, zeta_h: float = 0.0, x_h2: float = X_H2_REF,
+                 source: str = "heays17", e_max: float = fields.LYMAN_EV) -> tuple[np.ndarray, np.ndarray]:
+    """(F_cr[G] [photons cm^-2 s^-1], egy_cr[G] [eV]): exact cumulative-table CR-induced UV group fluxes and
+    flux-weighted mean photon energies on arbitrary RT groups ``[L0, L1]``.
+
+    ``zeta_h`` [s^-1 per H] is the primary cosmic-ray ionisation rate (RAMSES-RTZ convention; ``zeta(H2) = 2 * zeta_h``),
+    and ``x_h2 = n(H2) / n_H`` (0 in atomic gas, 0.5 in fully molecular gas). Assumes Milky Way R_V = 3.1 dust
+    absorption per H (Draine 2003; labelled: dust-abundance scaling is a future extension).
+    Splitting the source's cumulative spectrum directly at exact group edges guarantees ``sum(F_cr)`` is independent
+    of the group layout."""
+    L0 = np.asarray(L0, float)
+    L1 = np.asarray(L1, float)
+    if valid is None:
+        valid = np.ones(L0.size, dtype=bool)
+    else:
+        valid = np.asarray(valid, dtype=bool)
+    F_out = np.zeros(L0.size, dtype=float)
+    egy_out = np.sqrt(np.maximum(L0, 1e-30) * np.maximum(L1, 1e-30))
+    if source not in SOURCES:
+        raise ValueError(f"unknown CR-UV source {source!r}; expected one of {tuple(SOURCES)}")
+    zh = float(zeta_h)
+    xh2 = float(x_h2)
+    if zh <= 0.0 or xh2 <= 0.0:
+        return F_out, egy_out
+    lam_tab, _ = SOURCES[source]()
+    e_tab = np.sort(HC_EV_NM / lam_tab)
+    e_lo_tab = float(e_tab[0])
+    e_hi_tab = min(float(e_tab[-1]), float(e_max))
+    zeta_h2 = 2.0 * zh
+    for g in range(L0.size):
+        if not valid[g]:
+            continue
+        lo = max(float(L0[g]), e_lo_tab)
+        hi = min(float(L1[g]), e_hi_tab)
+        if hi <= lo:
+            continue
+        inner = e_tab[(e_tab > lo) & (e_tab < hi)]
+        edges = np.unique(np.concatenate([[lo], inner, [hi]]))
+        dn = photons_per_cell(edges, source)
+        if not np.any(dn > 0.0):
+            continue
+        emid = 0.5 * (edges[:-1] + edges[1:])
+        df = zeta_h2 * xh2 * dn / dust_absorption_per_h(emid)
+        fg = float(np.sum(df))
+        if fg > 0.0:
+            F_out[g] = fg
+            egy_out[g] = float(np.sum(df * emid)) / fg
+    return F_out, egy_out
+
+
+def habing_g0(zeta_h: float, x_h2: float = X_H2_REF, source: str = "heays17") -> float:
+    """Integrated 6.0-13.6 eV Habing G0 (in units of 1.6e-3 erg cm^-2 s^-1) of the CR-induced UV field at primary
+    ``zeta_h`` [s^-1 per H] and ``x_h2 = n(H2) / n_H``."""
+    F_g, egy_g = group_fluxes([6.0], [fields.LYMAN_EV], [True], zeta_h=zeta_h, x_h2=x_h2, source=source)
+    return float(F_g[0] * egy_g[0] * fields.EV_ERG / 1.6e-3)
+
+
 def environment(name, zeta_h, n_h, n_e, temperature_k, x_h2=X_H2_REF, source="heays17", **kw):
     """A ``baseline.Environment`` lit only by the cosmic-ray-induced field of ``source`` at the primary rate ``zeta_h``
     [s^-1 per H]: g0 = ``scale(zeta_h)``, field shape "cr_uv". ``n_h`` is the atomic H density (re-hydrogenation), as

@@ -329,8 +329,10 @@ class CellInputs:
     T_cmb: float | None = 2.725
     photo_active: object = None
     elements: dict | None = None
-    G0_cr: float = 1.0e-4
+    G0_cr: float | None = None
     zeta_cr: float | None = None
+    cr_uv_source: str | None = "heays17"
+    x_h2: float | None = None
     o_sticking: bool = True
     B: float | None = None
     V_AD: float = 0.0
@@ -487,6 +489,104 @@ def _with_photo_mask(compositions, inputs):
     return dataclasses.replace(inputs, photo_active=photo_active(compositions, inputs.photons.L1))
 
 
+def _effective_x_h2(inputs) -> float:
+    """Molecular hydrogen fraction x(H2) = n(H2)/n_H in [0, 0.5] for CR-UV fluorescence (0 in atomic gas)."""
+    if inputs.x_h2 is None:
+        return 0.0
+    return float(np.clip(inputs.x_h2, 0.0, 0.5))
+
+
+def _cr_uv_active(inputs) -> bool:
+    """True when local CR-induced UV group fluxes are active in ``inputs``."""
+    return (inputs.zeta_cr is not None and float(inputs.zeta_cr) > 0.0
+            and inputs.cr_uv_source not in (None, "none") and _effective_x_h2(inputs) > 0.0)
+
+
+def resolve_cr_uv_g0(inputs) -> float:
+    """Final effective CR-induced FUV floor G0_cr_eff [Habing] for grain ice photodesorption (UNRESOLVED U61).
+
+    - Explicit float ``inputs.G0_cr``: interpreted as reference value at ``H09_ZETA_CR_REF = 1e-16 s^-1``, scaled by
+      ``inputs.zeta_cr / 1e-16`` when ``zeta_cr`` is given (backwards-compatible).
+    - ``inputs.G0_cr is None`` and ``inputs.zeta_cr is None``: legacy ``H09_G0_CR_REF = 1e-4`` Habing floor.
+    - ``inputs.G0_cr is None`` and ``inputs.zeta_cr`` given: derived from ``pahchem.cr_uv.habing_g0`` using
+      ``inputs.cr_uv_source`` and ``inputs.x_h2`` (0 when ``cr_uv_source`` is None/\"none\" or ``x_h2 <= 0``).
+
+    Callers MUST pass ``zeta_cr=None`` alongside the returned value so zeta is never applied twice."""
+    from .exchange import H09_G0_CR_REF, H09_ZETA_CR_REF
+
+    if inputs.G0_cr is not None:
+        base = max(float(inputs.G0_cr), 0.0)
+        if inputs.zeta_cr is not None:
+            return base * (max(float(inputs.zeta_cr), 0.0) / H09_ZETA_CR_REF)
+        return base
+    if inputs.zeta_cr is None:
+        return H09_G0_CR_REF
+    if not _cr_uv_active(inputs):
+        return 0.0
+    from pycalima.pahchem import cr_uv
+
+    return cr_uv.habing_g0(float(inputs.zeta_cr), x_h2=_effective_x_h2(inputs), source=str(inputs.cr_uv_source))
+
+
+def _cr_uv_photon_groups(L0, L1, inputs):
+    """Standalone ``PhotonGroups`` holding only local CR-UV flux ``N_cr = F_cr / c_photons``, or None if inactive."""
+    if not _cr_uv_active(inputs):
+        return None
+    from .charging import PhotonGroups
+    from pycalima.pahchem import cr_uv
+
+    L0 = np.asarray(L0, float)
+    L1 = np.asarray(L1, float)
+    F_cr, e_cr = cr_uv.group_fluxes(L0, L1, np.ones(L0.size, dtype=bool), zeta_h=float(inputs.zeta_cr),
+                                    x_h2=_effective_x_h2(inputs), source=str(inputs.cr_uv_source))
+    return PhotonGroups(L0, L1, F_cr / float(inputs.c_photons), e_cr)
+
+
+def _with_cr_uv_photons(photons, L0, L1, inputs, *, zero_external: bool = False):
+    """Merge local CR-induced UV group fluxes into ``photons`` as ``N_cr = F_cr / c_photons`` so a reduced speed of
+    light never rescales a local CR-UV source. Validates group bounds against ``(L0, L1)`` whenever ``photons`` is
+    provided."""
+    from .charging import PhotonGroups
+
+    L0 = np.asarray(L0, float)
+    L1 = np.asarray(L1, float)
+    if photons is not None:
+        pL0 = np.asarray(photons.L0, float)
+        pL1 = np.asarray(photons.L1, float)
+        if pL0.shape != L0.shape or not (np.allclose(pL0, L0, rtol=1e-6, atol=0.0)
+                                         and np.allclose(pL1, L1, rtol=1e-6, atol=0.0)):
+            raise ValueError(f"photon groups [{pL0}, {pL1}] do not match model groups [{L0}, {L1}]")
+    if photons is None or zero_external:
+        N_ext = np.zeros(L0.size, float)
+        e_ext = np.sqrt(L0 * L1) if photons is None else np.asarray(photons.egy, float)
+    else:
+        N_ext = np.asarray(photons.N, float)
+        e_ext = np.asarray(photons.egy, float)
+    if not _cr_uv_active(inputs):
+        return PhotonGroups(L0, L1, N_ext, e_ext)
+    ph_cr = _cr_uv_photon_groups(L0, L1, inputs)
+    N_cr, e_cr = np.asarray(ph_cr.N, float), np.asarray(ph_cr.egy, float)
+    N_tot = N_ext + N_cr
+    e_tot = np.where(N_tot > 0.0, (N_ext * e_ext + N_cr * e_cr) / np.where(N_tot > 0.0, N_tot, 1.0), e_ext)
+    return PhotonGroups(L0, L1, N_tot, e_tot)
+
+
+def _ice_cr_photons(inputs, compositions=()):
+    """CR-UV ``PhotonGroups`` for ice thermal spikes (even when ``inputs.photons`` is None or ``dark=True``)."""
+    if not _cr_uv_active(inputs):
+        return None
+    if inputs.photons is not None:
+        return _cr_uv_photon_groups(inputs.photons.L0, inputs.photons.L1, inputs)
+    for c in compositions:
+        if c.charging is not None:
+            return _cr_uv_photon_groups(c.charging.L0, c.charging.L1, inputs)
+        if c.optics is not None:
+            return _cr_uv_photon_groups(c.optics.L0, c.optics.L1, inputs)
+    from .pah_kernels import standard_groups
+
+    return _cr_uv_photon_groups(*standard_groups(), inputs)
+
+
 def precool(compositions, inputs: CellInputs, recombination: bool = False, grain_energy: bool = False,
             growth=None) -> Precool:
     """The dust at the substep's start, for the gas and the update (module doc).
@@ -541,16 +641,14 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
         t_d, kap, gap = (None, None, None) if parts is None else (parts["t_d"], parts["kappa"], parts["gap"])
         heat, cool = np.zeros(c.grid.n_bins), np.zeros(c.grid.n_bins)
         if c.charging is not None or c.isrf_table is not None:
-            isrf_res = _try_isrf_precool(c, a_star, w, inputs, recombination, gap)
+            bypass_isrf = (_cr_uv_active(inputs) and c.charging is not None
+                           and (float(inputs.G0_bg) <= 0.0 or resolve_cr_uv_g0(inputs) > 1e-3 * float(inputs.G0_bg)))
+            isrf_res = None if bypass_isrf else _try_isrf_precool(c, a_star, w, inputs, recombination, gap)
             if isrf_res is not None:
                 st, expl, heat, cool, rec, focus = isrf_res
             elif c.charging is not None:
-                ph = inputs.photons
-                if ph is None:
-                    L0, L1 = c.charging.L0, c.charging.L1
-                    ph = PhotonGroups(L0, L1, np.zeros(L0.size), np.sqrt(L0 * L1))
-                elif inputs.photon_free:
-                    ph = PhotonGroups(ph.L0, ph.L1, np.zeros(np.asarray(ph.L0).size), ph.egy)
+                ph = _with_cr_uv_photons(inputs.photons, c.charging.L0, c.charging.L1, inputs,
+                                         zero_external=inputs.photon_free)
                 gaps = None
                 if gap is not None and c.charging.gap_bins.size:
                     if not np.array_equal(c.charging.gap_bins, c.optics.gap_bins):
@@ -577,6 +675,7 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
                 c.N, c.M, inputs.photons, inputs.T, inputs.n_e, n_HI=inputs.n_HI, ions=inputs.ions,
                 G0_bg=inputs.G0_bg, c_red=inputs.c_photons, photon_free=inputs.photon_free,
                 zeta_cr=0.0 if inputs.zeta_cr is None else float(inputs.zeta_cr),
+                cr_uv_source=inputs.cr_uv_source, cr_uv_x_h2=_effective_x_h2(inputs),
             )
             N_mol = np.asarray(c.N, float)[:mb]
             heat[:mb] = N_mol * pah_st.heating
@@ -606,10 +705,13 @@ def precool(compositions, inputs: CellInputs, recombination: bool = False, grain
             raise ValueError("Composition.ice_model requires inputs.o_sticking=True (HM79 sticking)")
         n_O = max(float(inputs.gas.get("O", 0.0)) - float(inputs.n_CO or 0.0), 0.0)
         G0 = inputs.G0_bg if inputs.G0 is None else inputs.G0
+        g0_cr_eff = resolve_cr_uv_g0(inputs)
+        ph_cr_ice = _ice_cr_photons(inputs, [staged[i][0] for i in icy_idx])
         ice_states = equilibrium_ice_multi(
             [(staged[i][1], staged[i][14], staged[i][13], staged[i][0].ice_model) for i in icy_idx],
             n_O, float(inputs.T), float(G0), photons=inputs.photons, G0_bg=float(inputs.G0_bg),
-            c_red=float(inputs.c_photons), dark=inputs.photon_free, G0_cr=inputs.G0_cr, zeta_cr=inputs.zeta_cr,
+            c_red=float(inputs.c_photons), dark=inputs.photon_free, G0_cr=g0_cr_eff, zeta_cr=None,
+            photons_cr=ph_cr_ice,
         )
         for i, ist in zip(icy_idx, ice_states):
             f_bare_map[i] = ist.f_bare
@@ -726,18 +828,20 @@ def bare_fraction(c, inputs, t_d, a_bins=None, area_bins=None):
 
     n_O = max(float(inputs.gas.get("O", 0.0)) - float(inputs.n_CO or 0.0), 0.0)
     G0 = inputs.G0_bg if inputs.G0 is None else inputs.G0
+    g0_cr_eff = resolve_cr_uv_g0(inputs)
     if c.ice_model is not None:
         if not inputs.o_sticking:
             raise ValueError("Composition.ice_model requires inputs.o_sticking=True (HM79 sticking)")
         a = c.grid.a_centres if a_bins is None else np.asarray(a_bins, float)
+        ph_cr_ice = _ice_cr_photons(inputs, (c,))
         return np.asarray(c.ice_model.bare_fraction(
             a, np.asarray(t_d, float), n_O, float(inputs.T), float(G0), area_bins=area_bins,
             photons=inputs.photons, G0_bg=float(inputs.G0_bg), c_red=float(inputs.c_photons),
-            dark=inputs.photon_free, G0_cr=inputs.G0_cr, zeta_cr=inputs.zeta_cr,
+            dark=inputs.photon_free, G0_cr=g0_cr_eff, zeta_cr=None, photons_cr=ph_cr_ice,
         ), float)
     return np.asarray(bare_fraction_h09(n_O, float(inputs.T), float(G0), np.asarray(t_d, float),
-                                        dark=inputs.photon_free, G0_cr=inputs.G0_cr,
-                                        zeta_cr=inputs.zeta_cr, o_sticking=inputs.o_sticking), float)
+                                        dark=inputs.photon_free, G0_cr=g0_cr_eff,
+                                        zeta_cr=None, o_sticking=inputs.o_sticking), float)
 
 
 K_EXPLODE_MIN = 1e-20     # [s^-1]: an explosion rate below this (once per 3 Gyr) is negligible (``_explosion_samples``)
@@ -1489,16 +1593,20 @@ def _optics_parts(c, inputs):
     po = c.optics
     s = state_s(c.grid, c.N, c.M)
     gap = None
+    ph_opt = inputs.photons
+    if _cr_uv_active(inputs):
+        ph_opt = _with_cr_uv_photons(inputs.photons, po.L0, po.L1, inputs, zero_external=False)
     if po.gap is not None:
         if c.hydrogen is None or len(c.hydrogen) != po.gap_bins.size:
             raise ValueError("a composition with covalent bins needs their BinHydrogen (Composition.hydrogen)")
-        # (F22: a cell without photons has no UV, so no photo-dehydrogenation)
-        uv = po.uv_photons(s, None if inputs.photon_free else inputs.photons, inputs.G0_bg,
-                           inputs.c_photons) * _M_CARBON   # photons per C per s
+        # (F22: a cell without external photons has no external UV, but local CR-UV still acts when active)
+        ph_uv = (_with_cr_uv_photons(inputs.photons, po.L0, po.L1, inputs, zero_external=inputs.photon_free)
+                 if _cr_uv_active(inputs) else (None if inputs.photon_free else inputs.photons))
+        uv = po.uv_photons(s, ph_uv, inputs.G0_bg, inputs.c_photons) * _M_CARBON   # photons per C per s
         kh = k_h(inputs.n_H if inputs.n_HI is None else inputs.n_HI, inputs.T)
         gap = np.array([equilibrium_gap(bh, Y_CH * np.interp(bh.e_grid, po.gap_nodes, uv[j]), kh)[1]
                         for j, bh in enumerate(c.hydrogen)])
-    kg, power, _ = po.absorption(s, inputs.photons, inputs.G0_bg, gap, inputs.c_photons)
+    kg, power, _ = po.absorption(s, ph_opt, inputs.G0_bg, gap, inputs.c_photons)
     return dict(s=s, power=power, gap=gap, t_d=po.dust_temperature(s, power, gap, T_cmb=inputs.T_cmb), kappa=c.M @ kg)
 
 

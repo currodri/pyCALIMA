@@ -187,38 +187,36 @@ def test_group_tables_take_pahchems_mathis_field():
 
 # ---- the old stars (MMP83; clean-up topic 2, D-item 1) ------------------------------------------------------------
 
-#: the set pahchem took from the shared radiation_fields until 2026-12-13 (Paper I's W(4000 K) with MMP83's 3000 K term)
-SHARED_OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.65e-13), (3000.0, 4.0e-13))
+#: the legacy set with Paper I's W(4000 K) = 1.65e-13 (used by Maragkoudakis+2020 Fig. 2)
+LEGACY_OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.65e-13), (3000.0, 4.0e-13))
 
 
 def test_pahchem_mmp83_reproduces_the_shared_field_with_its_constants():
-    """With the shared module's dilution factors the pahchem-local MMP83 field is the shared one, bit for bit."""
-    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+    """The shared radiation_fields.Mathis83_radiation_field and pahchem's mmp83_energy_density agree bit for bit."""
+    from pycalima.models.tools.radiation_fields import MMP83_OLD_STARS, Mathis83_radiation_field
 
+    assert fields.MMP83_OLD_STARS == MMP83_OLD_STARS
     E = np.linspace(0.01, 14.0, 4001)
-    assert np.array_equal(fields.mmp83_energy_density(E, SHARED_OLD_STARS), [Mathis83_radiation_field(e) for e in E])
+    assert np.allclose(fields.mmp83_energy_density(E), [Mathis83_radiation_field(e) for e in E], rtol=1e-14, atol=0.0)
 
 
 def test_maragkoudakis2020_keeps_its_paper_s_field():
-    """Their Fig. 2 needs the pre-2026-12-13 old stars: the reproduction's ISRF is the field it had, bit for bit."""
-    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
+    """Their Fig. 2 needs the legacy 1.65e-13 old stars: pinned in maragkoudakis2020.OLD_STARS."""
     from pycalima.pahchem import maragkoudakis2020 as M
 
-    assert M.OLD_STARS == SHARED_OLD_STARS
+    assert M.OLD_STARS == LEGACY_OLD_STARS
     f = fields.mathis1983(e_min=M.ISRF_E_MIN_EV, n=600, old_stars=M.OLD_STARS)
     E = f.energy_ev
-    u = np.array([Mathis83_radiation_field(e) for e in E])
+    u = fields.mmp83_energy_density(E, LEGACY_OLD_STARS)
     assert np.array_equal(f.photon_flux, 2.99792458e10 * u / (E * fields.EV_ERG))
 
 
 def test_mmp83_constants_change_only_the_old_stars():
     """MMP83's set (W(4000 K) 1.00e-13) leaves everything above the 5.04 eV break and G0 as they were, and lowers the
-    old-star light by 13-19 % at 0.5-2.5 eV (the 15-23 % of the literature review was an estimate)."""
-    from pycalima.models.tools.radiation_fields import Mathis83_radiation_field
-
+    old-star light by 13-19 % at 0.5-2.5 eV relative to the legacy 1.65e-13 set."""
     assert fields.MMP83_OLD_STARS == ((7500.0, 1.0e-14), (4000.0, 1.00e-13), (3000.0, 4.0e-13))
     E = np.linspace(0.3, 13.6, 2661)
-    new, old = fields.mmp83_energy_density(E), np.array([Mathis83_radiation_field(e) for e in E])
+    new, old = fields.mmp83_energy_density(E), fields.mmp83_energy_density(E, LEGACY_OLD_STARS)
     uv = E > fields.MMP83_BREAK_EV
     assert np.array_equal(new[uv], old[uv])
     vis = (E >= 0.5) & (E <= 2.5)

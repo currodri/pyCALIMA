@@ -55,7 +55,7 @@ def equilibrium_ice(a_bins, T_d, n_O: float, T_gas: float, G0: float, area_bins=
                     photons=None, G0_bg: float = 0.0, c_red: float = C_L, dark: bool = False,
                     G0_cr: float | None = None, zeta_cr: float | None = None,
                     spikes: SpikeYieldTable | None = None, params: IceParams = IceParams(),
-                    close_o_budget: bool = True, q_abs_fn=None) -> IceState:
+                    close_o_budget: bool = True, q_abs_fn=None, photons_cr=None) -> IceState:
     """Per-bin equilibrium ice coverage (ICE-I2) in consistent total-area units.
 
     When ``close_o_budget=True`` and ``area_bins`` (grain surface area per cm^3, ``4 pi a^2 N``) is given,
@@ -80,6 +80,10 @@ def equilibrium_ice(a_bins, T_d, n_O: float, T_gas: float, G0: float, area_bins=
         G0_sp = 0.0 if dark else (float(G0) if photons is None else float(G0_bg))
         F_des_spike = spikes.desorption_flux(a, photons=photons, G0_bg=G0_sp, c_red=c_red,
                                              dark=dark, q_abs_fn=q_abs_fn)
+        if photons_cr is not None:
+            F_des_spike = F_des_spike + spikes.desorption_flux(
+                a, photons=photons_cr, G0_bg=0.0, c_red=c_red, dark=False, q_abs_fn=q_abs_fn
+            )
     else:
         F_des_spike = np.zeros_like(a)
     F_des = F_des_phot + F_des_th + F_des_spike
@@ -235,17 +239,18 @@ class EffectiveIceModel:
 
     def bare_fraction(self, a_bins, T_d, n_O: float, T_gas: float, G0: float, area_bins=None,
                       photons=None, G0_bg: float = 0.0, c_red: float = C_L, dark: bool = False,
-                      G0_cr: float | None = None, zeta_cr: float | None = None) -> np.ndarray:
+                      G0_cr: float | None = None, zeta_cr: float | None = None, photons_cr=None) -> np.ndarray:
         """Compute per-bin ``f_bare`` in ``[0, 1]``."""
         st = equilibrium_ice(a_bins, T_d, n_O, T_gas, G0, area_bins=area_bins, photons=photons,
                              G0_bg=G0_bg, c_red=c_red, dark=dark, G0_cr=G0_cr, zeta_cr=zeta_cr,
-                             spikes=self.spikes, params=self.params, close_o_budget=self.close_o_budget)
+                             spikes=self.spikes, params=self.params, close_o_budget=self.close_o_budget,
+                             photons_cr=photons_cr)
         return st.f_bare
 
 
 def equilibrium_ice_multi(chains, n_O: float, T_gas: float, G0: float, photons=None, G0_bg: float = 0.0,
                           c_red: float = C_L, dark: bool = False, G0_cr: float | None = None,
-                          zeta_cr: float | None = None) -> list[IceState]:
+                          zeta_cr: float | None = None, photons_cr=None) -> list[IceState]:
     """Close the oxygen budget simultaneously across multiple icy compositions sharing one cell's gas O.
 
     ``chains`` is a sequence of ``(a_bins, area_bins, T_d, ice_model)`` tuples. Guarantees
@@ -259,7 +264,7 @@ def equilibrium_ice_multi(chains, n_O: float, T_gas: float, G0: float, photons=N
         st0 = equilibrium_ice(
             a_bins, T_d, 1.0, T_gas, G0, area_bins=None, photons=photons, G0_bg=G0_bg, c_red=c_red,
             dark=dark, G0_cr=G0_cr, zeta_cr=zeta_cr, spikes=model.spikes, params=model.params,
-            close_o_budget=False,
+            close_o_budget=False, photons_cr=photons_cr,
         )
         A = np.broadcast_to(np.asarray(area_bins, float), st0.F_acc.shape).copy()
         F_des = st0.F_des_phot + st0.F_des_th + st0.F_des_spike

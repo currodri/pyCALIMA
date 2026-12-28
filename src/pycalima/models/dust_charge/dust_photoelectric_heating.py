@@ -2893,7 +2893,7 @@ def compare_Mathis_WD01(savefile=None, E_min=0.1, E_max=13.6, nE=1000, norm_band
 def diagnose_Mathis_blackbody_models(E_min=0.01, E_max=13.6, nE=2000):
     """Diagnose the WD01 composite blackbody scaling.
 
-    Compares two interpretations of the coefficients 1e-14, 1.65e-13, 4e-13:
+    Compares two interpretations of the MMP83 coefficients 1e-14, 1.0e-13, 4e-13:
       A) coefficients multiply B_nu (current implementation)
       B) coefficients multiply B_lambda; convert to B_nu before forming I_nu
 
@@ -2913,7 +2913,7 @@ def diagnose_Mathis_blackbody_models(E_min=0.01, E_max=13.6, nE=2000):
     B_nu_3000 = Planck_function(3000, nu)
 
     # Model A: coefficients multiply B_nu
-    I_nu_A = 1e-14 * B_nu_7500 + 1.65e-13 * B_nu_4000 + 4e-13 * B_nu_3000
+    I_nu_A = 1e-14 * B_nu_7500 + 1.0e-13 * B_nu_4000 + 4e-13 * B_nu_3000
     u_nu_A = (4.0 * np.pi * I_nu_A) / c_SI
     dnu_dE = eV2J / h_SI
     u_E_A = u_nu_A * dnu_dE
@@ -2943,7 +2943,7 @@ def diagnose_Mathis_blackbody_models(E_min=0.01, E_max=13.6, nE=2000):
     B_nu_from_l_3000 = B_l_3000_cgs * (lam_m ** 2) / c_SI
 
     # Now apply coefficients
-    I_nu_B = 1e-14 * B_nu_from_l_7500 + 1.65e-13 * B_nu_from_l_4000 + 4e-13 * B_nu_from_l_3000
+    I_nu_B = 1e-14 * B_nu_from_l_7500 + 1.0e-13 * B_nu_from_l_4000 + 4e-13 * B_nu_from_l_3000
     u_nu_B = (4.0 * np.pi * I_nu_B) / c_SI
     u_E_B = u_nu_B * dnu_dE
     total_u_B = np.trapezoid(u_E_B, E)
