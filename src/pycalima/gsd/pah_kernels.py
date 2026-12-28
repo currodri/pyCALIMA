@@ -12,6 +12,7 @@ re-implemented here.
 - **Photon kernels,** per RT group g = [L0, L1] and in-group slope alpha (``ALPHAS``): each jump's rate and each
   observable per unit group photon flux F [cm^-2 s^-1], kappa = k / F. They come from pahchem's band-limited power law
   (``Environment.field_powerlaw``, F_nu ~ nu^-alpha) at G0 = ``G0_LIN``.
+
   - Single-photon processes are linear in the field, so their kappa holds at any flux: photoionisation, detachment and
     the H loss of their products.
   - The multiphoton ones (H, H2, proton and C2H2 loss and the bare skeleton's channels, ``population.K_H_G0_GRID``)
@@ -28,8 +29,10 @@ re-implemented here.
   rate overstated H2 and H uptake by 28-120 % halfway between nodes in CNM and translucent gas: the super-H addition
   barriers make those rates steep in T. In log rate the error there is 3-8 % (P2's V1, case d).
 - **Observables** (``OBSERVABLES``), per molecule in each state (Z, N_H), so that O = sum W F for any state F:
+
   - "heating" [erg s^-1]: the photoelectric heating of the gas;
   - "pah_heating" [erg s^-1]: the PAH's own heating, the IR power it emits (``_pah_heating``):
+
     - the bases' photon and recombination heating of each state (``Population.state_powers``), on the member
       pahchem's emission takes for its N_H: N_H0 ... N_H0 - 3 their own, the super-hydrogenated states the parent's,
       the deeper states none (``Population.emission_weights``);
@@ -51,6 +54,7 @@ re-implemented here.
   - "h2" [s^-1]: the H2 released, the processes with ``h2_released``;
   - "h_uptake" [s^-1]: the H atoms taken from the gas, dN_H times the rate of the processes with dN_H > 0;
   - "e_source" [s^-1]: the free electrons made (``electrons_per_event``):
+
     - "ionisation (dZ +j)" (also past the top) and "deposit dZ d" with d > 0 free j or d (+2 and +3 with C 1s);
     - captures and "deposit dZ -1" take one;
     - associative detachment frees one;
@@ -62,6 +66,7 @@ has none. The rates add up across inputs, so the difference holds the basis's in
 photon bases' temperature (no photon rate depends on T).
 
 **Params (R7).** ``KERNEL_PARAMS`` over pahchem's defaults:
+
 - the joint chain (opt-in in pahchem);
 - ``all_charges_live=True``, so that every charge is live in every basis. It adds no process and changes no rate.
   Without it pahchem's live set depends on the field shape, and a group's basis would hold no rates out of the charges

@@ -855,8 +855,16 @@ class _ByteLRU(OrderedDict):
         self._sizes.pop(key, None)
 
     def pop(self, key, *default):
+        if len(default) > 1:
+            raise TypeError(f"pop expected at most 2 arguments, got {1 + len(default)}")
+        if key not in self:
+            if default:
+                return default[0]
+            raise KeyError(key)
+        value = dict.__getitem__(self, key)
+        super().__delitem__(key)
         self._sizes.pop(key, None)
-        return super().pop(key, *default)
+        return value
 
     def popitem(self, last=True):
         if not self:

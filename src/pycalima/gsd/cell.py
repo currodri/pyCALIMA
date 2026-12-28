@@ -1,11 +1,13 @@
 """The per-cell GSD operator: the two calls RAMSES-CALIMA makes per cooling substep.
 
 RAMSES calls the dust twice per cooling substep (``calima/dust_interface.f90``):
+
 - ``precool`` mirrors ``compute_dust_precool``. At the substep's starting state it gives what the gas needs and what
   the dust update uses, per bin: the charge state at the bin's area node, the photoelectric heating, the
   recombination cooling, the grain area and the Coulomb-explosion rate.
 - ``update`` mirrors ``compute_dust_update``. It advances the dust over the substep with the precool charges, in
   this operator splitting:
+
   1. collisions (``collisions.collide``), with the precool charges in the Coulomb factors and, for carbon, the
      pair rule of its molecules (``pairs``);
   2. Coulomb explosion, a size-dependent sink applied per moment (``sinks.sink_per_moment``); the exploded grains go
@@ -109,9 +111,11 @@ class Composition:
     - ``pair_rule``: carbon's ``pairs.PairRule`` (what molecules do in collisions), or None: every pair as grains.
     - ``molecular_bins``: how many of the lowest bins are molecules (carbon's PAH bins, N_C up to 400; 4 on
       ``CarbonLayout``). Two grain processes skip them:
+
       - the grain Coulomb explosion, since a molecule's charge and fission follow pahchem's routing in the PAH
         operator (R1);
       - accretion, since molecular growth is off (decided 2026-11-23).
+
       Fragments of exploding grains still land in them, and collisions treat them by the pair rule.
     - ``a_frag_min``: the smallest fragment radius [cm]; default the grid's lowest edge.
     - ``disruption``: the disruption law (a ``disruption.DisruptionLaw``) that sets the grains' top charge and what a
@@ -391,6 +395,7 @@ class Options:
 @dataclass
 class Precool:
     """What precool gives the gas and the update, per composition (lists in the order of the compositions):
+
     - heating and cooling [erg s^-1 cm^-3] per bin;
     - the charge state on the area nodes (``charging.ChargeState``, or None for neutral grains);
     - the bins' weights w = int a^2 dN / a*^2 [cm^-3];
@@ -432,6 +437,7 @@ class Precool:
 @dataclass
 class UpdateResult:
     """The update's bookkeeping:
+
     - ``gas``: the key elements' gas densities after the substep;
     - ``duu``: the update's share of RTZ's dUU, as RAMSES computes it (gsd_dust_update): the largest of the key
       elements' relative changes in the gas, and of each composition's grain mass (the bins above
