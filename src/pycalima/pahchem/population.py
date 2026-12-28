@@ -2710,7 +2710,7 @@ def g0_nodes(shape):
 class StateBasis:
     """One charge state under one field shape; rates at G0 = 1, except the ladder's loss tables on ``g0_nodes``. The
     first-H-loss table k_h (and ``k_h_at``) is gone since clean-up topic 9 (C1, BASIS_VERSION 18): nothing read it after
-    topic 5a G1; ladder_h[0] is the state's own H loss."""
+    topic 5a G1 but the G4 gate, which takes it from ``first_h_loss_rate``; ladder_h[0] is the state's own H loss."""
 
     freqs_cm: np.ndarray
     emitted: np.ndarray          # IR power per mode at G0 = 1 [cm^-1 s^-1]
@@ -3922,6 +3922,23 @@ def _basis_ceiling(freqs, einstein_a, nh, h_even, e_dep, h, shape, rf_levels=())
         if _loss_converged(top, e_loss):
             return cl, E, counts, beta, pick, k, e_loss
         e_loss = min(e_loss + LOSS_STEP_EV, LOSS_E_CAP_EV)
+
+
+def first_h_loss_rate(inp, g0):
+    """k_H [s^-1] at ``g0`` of the state of ``inp`` (``_basis_inputs``): the H-only multiphoton steady state on the
+    state's own loss grid, what the retired ``StateBasis.k_h`` tabulated on the G0 nodes (clean-up topic 9, C1). Solved
+    on demand and not stored; nothing in the model reads it (``ladder_h`` is the H loss that competes with H2 and C2H2
+    loss). Its one reader is the G4 gate against Andrews+16."""
+    opt = {"recomb_ev": 0.0, "threshold_ev": 0.0, "ionising_heat": False, "electron_ev": None, "uv_cross_section": None,
+           "detach_ea": None, "rf_levels": ()}                                    # build_state_basis's defaults
+    h, _, _, cm, _, e_dep = _cascade_start(*(inp[n] for n in ("freqs", "einstein_a", "nc", "z", "yield_", "shape",
+                                                              "de_cm", "e_max_cm", "sigma_scale")),
+                                           *(inp.get(n, d) for n, d in opt.items()))
+    if cm is None or not np.any(h > 0.0):
+        return 0.0
+    cl, _, _, _, _, k, _ = _basis_ceiling(inp["freqs"], inp["einstein_a"], inp["nh"], inp["h_even"], e_dep, h,
+                                          inp["shape"], inp.get("rf_levels", ()))
+    return float(cl.steady_state(e_dep, float(g0) * h, {"H": k}).rates["H"])
 
 
 def _ladder_grid(i, f_, a_, n_, freqs, einstein_a, nh, grid, pick, k, h_even, h_odd, parent_odd):
