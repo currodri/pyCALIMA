@@ -46,7 +46,7 @@ where $G_{0,j}$ are the nodes, $k_j$ the tabulated rate and $\mathcal{P}$ the PC
 Error of the $G_0$ interpolation at the midpoint of each pair of nodes, against the directly computed rate, over 160 loss tables ($\mathrm{C_{24}H_{12}}$ and $\mathrm{C_{54}H_{18}}$, charges $-1$ to $+2$, H, $\mathrm{H_2}$, $\mathrm{C_2H_2}$ and proton loss, Kurucz $40\,\mathrm{kK}$ and Draine fields). Solid: the largest error over the tables; dashed: the median. Red: log-log linear interpolation; blue: PCHIP as used. Vertical lines mark the nodes; the dotted line is 1 %.
 ::::
 
-At the midpoints, the worst of the 160 tables is off by 0.92 % with PCHIP (median $8.7\times10^{-5}$), against 4.89 % with log-log linear interpolation (median $7.2\times10^{-4}$) ({numref}`fig-num-g0-interp`). The midpoint is where a smooth interpolant is worst, so these are bounds for the in-between $G_0$ values.
+At the midpoints, the worst of the 160 tables is off by 0.92 % with PCHIP (median $8.7\times10^{-5}$), against 4.89 % with log-log linear interpolation (median $7.2\times10^{-4}$) ({numref}`fig-num-g0-interp`). The midpoint is where an interpolant between two nodes usually errs most, so these figures stand for the in-between $G_0$ values.
 
 Outside the nodes:
 
@@ -58,7 +58,7 @@ Outside the nodes:
 
 The multiphoton loss cascades run on an energy grid in $200\,\mathrm{cm^{-1}}$ bins up to 45 eV, which holds three 13.6 eV photons. The ceiling rises in 15 eV steps for a large molecule while the jumps clamped at the top still add more than 1 % to the loss rate, up to 150 eV; a state that absorbs harder photons without ionising starts with the same headroom above its hardest deposit. The loss rates are converged in the ceiling to round-off (moving it from 45 to 60 and 75 eV changes them by $\le 10^{-15}$) and in the bin to about 0.3 % ($200\to100\,\mathrm{cm^{-1}}$: $\le 1.9\times10^{-3}$ in $k_{\rm H}$).
 
-Hot-gas and cosmic-ray collisions deposit up to 335 eV, and the cost of a cascade grows as the square of the number of bins. The *deposit responses* of those collisions (the "heat" responses, whose deposits are a fixed set of nodes) therefore use $400\,\mathrm{cm^{-1}}$ bins above 45 eV (`RESPONSE_DE_CM`), and only those. Against the $200\,\mathrm{cm^{-1}}$ grid this changes $k_{\rm H}$ by $\le 2.8\times10^{-3}$, the hydrogen-loss probability at 10 eV by $\le 0.6$ %, and at 20 and 40 eV by $\le 5\times10^{-4}$, and it makes each table 3 to 4 times cheaper. Every grid that a photon-only cell reads, including the stellar-photon bases, their sinks, the captures and the sequential products, stays at $200\,\mathrm{cm^{-1}}$, so a PDR cell does not feel the coarser grid. Cells with cosmic-ray or hot-gas deposits move by $\lesssim 10^{-4}$ in band fluxes and $\lesssim 10^{-6}$ in the carbon-loss rate.
+Hot-gas and cosmic-ray collisions deposit up to 335 eV, and the cost of a cascade grows as the square of the number of bins. The *deposit responses* of those collisions (the "heat" responses, whose deposits are a fixed set of nodes) therefore use $400\,\mathrm{cm^{-1}}$ bins above 45 eV (`RESPONSE_DE_CM`), and only those. Against the $200\,\mathrm{cm^{-1}}$ grid this changes $k_{\rm H}$ by $\le 2.8\times10^{-3}$, the hydrogen-loss probability at 10 eV by $\le 0.6$ %, and at 20 and 40 eV by $\le 5\times10^{-4}$, and it makes each table 3 to 4 times cheaper. Every grid that a photon-only cell reads, including the stellar-photon bases, their sinks, the captures and the sequential products, stays at $200\,\mathrm{cm^{-1}}$, so a PDR cell does not feel the coarser grid. Cells with cosmic-ray or hot-gas deposits move by up to about $5\times10^{-4}$ in band fluxes and in the carbon-loss channels.
 
 ## Solvers
 
@@ -135,7 +135,7 @@ The times are for the band fluxes plus the state and deposit spectra on 2801 fre
 - **Warm cost** would be dominated by the line spectra, which a new process must otherwise rebuild. Stored rows cut the warm state and deposit spectra by two orders of magnitude ({numref}`fig-num-cost`) and leave the band fluxes as the floor.
 - **Hot gas** (opt-in) costs about 3.6 times as much for a cold build and 5 to 10 times as much per warm cell as the same cell without it.
 - **The test suite** shares one cache directory between its tests, which cuts its pahchem part to about a third of its core-hours: about 25 core-hours against about 85.
-- **Other machines.** These are laptop numbers. A heavily loaded server can be several times slower per core (we have seen 8 to 20 times on a shared 256-core machine, in memory-bound NumPy kernels and not in the BLAS library), so time a run on your own hardware before planning a scan.
+- **Other machines.** These are laptop numbers. A heavily loaded shared server can be several times slower per core (8 to 20 times has been measured, in memory-bound NumPy kernels and not in the BLAS library), so time a run on your own hardware before planning a scan.
 
 ::::{figure} ../../_static/pah_photophysics/09-numerics/cost.png
 :name: fig-num-cost
