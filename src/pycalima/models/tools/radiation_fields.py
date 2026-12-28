@@ -42,6 +42,11 @@ def _planck_nu_cgs(T, nu):
     return B_nu_SI * 1e3
 
 
+#: Mathis, Mezger & Panagia (1983, Table B1) old-star blackbody (T [K], dilution W) components below 5.04 eV.
+#: Shared single source of truth imported by ``pycalima.pahchem.fields`` (UNRESOLVED C1).
+MMP83_OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.00e-13), (3000.0, 4.0e-13))
+
+
 def Mathis83_radiation_field(E):
     """Mathis et al. (1983) ISRF energy density per unit energy.
 
@@ -74,10 +79,7 @@ def Mathis83_radiation_field(E):
     if 5.04 < E <= 9.26:
         return float(2.055e-14 * E**0.6678 / nu * dnu_dE)
 
-    B1 = _planck_nu_cgs(7500.0, nu)
-    B2 = _planck_nu_cgs(4000.0, nu)
-    B3 = _planck_nu_cgs(3000.0, nu)
-    I_nu = 1e-14 * B1 + 1.65e-13 * B2 + 4e-13 * B3
+    I_nu = sum(W * _planck_nu_cgs(T, nu) for T, W in MMP83_OLD_STARS)
     c_cgs = 2.99792458e10
     u_nu = (4.0 * np.pi * I_nu) / c_cgs
     u_E = u_nu * dnu_dE

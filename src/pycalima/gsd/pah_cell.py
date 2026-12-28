@@ -129,13 +129,16 @@ class PAHCellModel:
         return F1 * float(G0_bg), egy1
 
     def solve(self, N, M, photons, T, n_e, n_HI=None, ions=None, G0_bg=0.0, c_red=C_CGS,
-              photon_free=False, zeta_cr: float = 0.0) -> PAHCellState:
+              photon_free=False, zeta_cr: float = 0.0, cr_uv_source: str | None = None,
+              cr_uv_x_h2: float = 0.0) -> PAHCellState:
         """Solve equilibrium ``(Z, N_H)`` for every PAH bin in one cell.
 
         ``zeta_cr`` [s^-1 per H] is the primary cosmic-ray ionisation rate (RAMSES-RTZ convention,
-        ``zeta(H2) = 2 * zeta_cr``). Direct cosmic-ray passages stay active when ``photon_free=True`` (dark cores);
-        CR-induced UV photons are separate and must be supplied via ``photons`` / ``G0_bg`` when desired. In
-        ``cell.precool``, ``CellInputs.zeta_cr=None`` maps to ``0.0`` for PAHs (labelled).
+        ``zeta(H2) = 2 * zeta_cr``). Direct cosmic-ray passages stay active when ``photon_free=True`` (dark cores).
+        When ``zeta_cr > 0``, ``cr_uv_source`` is set (e.g. ``"heays17"`` or ``"crispy"``), and ``cr_uv_x_h2 > 0``,
+        CR-induced UV group fluxes from ``pahchem.cr_uv.group_fluxes`` are added into the group radiation field even
+        when ``photon_free=True`` (matching ``pahchem.population.Population`` with ``cosmic_rays=True`` without
+        double-counting, since ``cr_L``/``cr_H`` hold direct passages only; UNRESOLVED U61).
         """
         mb = self.n_pah_bins
         N_pah = np.asarray(N, float)[:mb]
@@ -146,6 +149,9 @@ class PAHCellModel:
         a_pah = self.grid.radius(m_bar)
         nc_pah = m_bar / M_C
         n_h = 0.0 if n_HI is None else float(n_HI)
+        cr_uv_active = (float(zeta_cr) > 0.0 and cr_uv_source not in (None, "none") and float(cr_uv_x_h2) > 0.0)
+        if cr_uv_active:
+            from pycalima.pahchem import cr_uv
 
         # Solve each distinct anchor at most once per cell
         solved = {}
@@ -170,6 +176,13 @@ class PAHCellModel:
                     egy_tot = np.where(F_new > 0.0, (F_tot * egy_tot + F_bg * e_bg) / np.where(F_new > 0.0, F_new, 1.0),
                                        egy_tot)
                     F_tot = F_new
+            if cr_uv_active:
+                F_cr, e_cr = cr_uv.group_fluxes(anc.L0, anc.L1, anc.valid, zeta_h=float(zeta_cr),
+                                                x_h2=float(cr_uv_x_h2), source=str(cr_uv_source))
+                F_new = F_tot + F_cr
+                egy_tot = np.where(F_new > 0.0, (F_tot * egy_tot + F_cr * e_cr) / np.where(F_new > 0.0, F_new, 1.0),
+                                   egy_tot)
+                F_tot = F_new
             ion_list = _map_ions_for_anchor(anc, n_e, ions)
             F_state, out = anc.solve(F_tot, float(T), float(n_e), n_h, ion_list, egy=egy_tot, zeta_cr=float(zeta_cr))
             fz = F_state.sum(axis=1)

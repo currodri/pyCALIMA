@@ -1214,12 +1214,14 @@ def modified_mmp83_radiation_field(wavelength):
     u_lambda : float or numpy array
         Radiation field energy density in erg/cm^3.
     """
+    scalar = np.ndim(wavelength) == 0
+    wav = np.atleast_1d(np.asarray(wavelength, dtype=float))
     # Convert wavelength to microns and angstroms for convenience
-    wavelength_micron = wavelength * 1e4  # cm to micron conversion
-    wavelength_angstrom = wavelength * 1e8  # cm to Å conversion
+    wavelength_micron = wav * 1e4  # cm to micron conversion
+    wavelength_angstrom = wav * 1e8  # cm to Å conversion
 
     # Initialize u_lambda
-    u_lambda_uv = np.zeros_like(wavelength)
+    u_lambda_uv = np.zeros_like(wav)
 
     # UV component (equation 10 in the screenshot)
     mask1 = (1340 < wavelength_angstrom) & (wavelength_angstrom <= 2460)
@@ -1231,24 +1233,27 @@ def modified_mmp83_radiation_field(wavelength):
     mask3 = (912 < wavelength_angstrom) & (wavelength_angstrom <= 1100)
     u_lambda_uv[mask3] = 1.287e-9 * (wavelength_micron[mask3])**4.4172
 
-    # Optical component: sum of three blackbody radiation terms
+    # Optical/NIR component (Draine 2011, Table 12.1 modified MMP83; applies above 2460 Å only so it does not
+    # overlap the 912-2460 Å UV power laws)
     T_values = [3000, 4000, 7500]  # Temperatures in K
-    W_values = [7e-13, 1.65e-13, 1e-14]  # Dilution factors
+    W_values = [7e-13, 1.65e-13, 1e-14]  # Draine (2011) dilution factors
 
-    u_lambda_optical = np.zeros_like(wavelength)
-    for T, W in zip(T_values, W_values):
-        B_lambda = planck_function(wavelength, T)
-        u_lambda_optical += (4 * np.pi / c) * W * B_lambda
+    u_lambda_optical = np.zeros_like(wav)
+    opt_mask = wavelength_angstrom > 2460
+    if np.any(opt_mask):
+        for T, W in zip(T_values, W_values):
+            B_lambda = planck_function(wav[opt_mask], T)
+            u_lambda_optical[opt_mask] += (4 * np.pi / c) * W * B_lambda
 
     # CMB component
     T_CMB = 2.725  # CMB temperature in K
-    B_lambda_CMB = planck_function(wavelength, T_CMB)
+    B_lambda_CMB = planck_function(wav, T_CMB)
     u_lambda_CMB = (4 * np.pi / c) * B_lambda_CMB
 
     # Total radiation field energy density u_lambda
-    u_lambda = (u_lambda_uv + wavelength * u_lambda_optical) + wavelength * u_lambda_CMB
+    u_lambda = (u_lambda_uv + wav * u_lambda_optical) + wav * u_lambda_CMB
 
-    return u_lambda
+    return float(u_lambda[0]) if scalar else u_lambda
 
 def plot_compare_radiation_fields():
     # This function compares the radiation fields from Mathis 1983, the modified MMP83 radiation field and the Draine 2011 radiation field

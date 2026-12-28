@@ -106,12 +106,14 @@ def test_multichain_ice_oxygen_budget_closure():
     comps = _build_3chains(with_ice=True, with_pah=False)
     n_O_tot = 1e-3
     inp = cell.CellInputs(T=15.0, T_d=12.0, n_H=1e4, n_e=1e-6, gas={"C": 1e-3, "O": n_O_tot, "Mg": 1e-4, "Si": 1e-4, "Fe": 1e-4},
-                          G0=0.0, G0_bg=0.0, zeta_cr=1e-16)
+                          G0=0.0, G0_bg=0.0, zeta_cr=1e-16, x_h2=0.5)
     pre = cell.precool(comps, inp)
     # Verify equilibrium_ice_multi conserves O globally
     chains = [(c.grid.a_centres, 4.0 * pre.area[k], np.full(c.grid.n_bins, 12.0), c.ice_model)
               for k, c in enumerate(comps)]
-    states = ice.equilibrium_ice_multi(chains, n_O_tot, 15.0, 0.0, dark=True, G0_cr=inp.G0_cr, zeta_cr=inp.zeta_cr)
+    states = ice.equilibrium_ice_multi(chains, n_O_tot, 15.0, 0.0, dark=True,
+                                       G0_cr=cell.resolve_cr_uv_g0(inp), zeta_cr=None,
+                                       photons_cr=cell._ice_cr_photons(inp, comps))
     ice_O = sum(float(np.sum(4.0 * pre.area[k] * ice.IceParams().N_s * st.n_h2o)) for k, st in enumerate(states))
     assert math.isclose(states[0].n_O_gas + ice_O, n_O_tot, rel_tol=1e-12)
     assert ice_O <= n_O_tot * (1.0 + 1e-12)

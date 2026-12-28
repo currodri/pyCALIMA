@@ -44,13 +44,9 @@ LYMAN_EV = 13.6
 DRAINE_E_MIN_EV = 5.0
 #: Mathis, Mezger & Panagia (1983): power laws above this energy, diluted blackbodies (old stars) below [eV]
 MMP83_BREAK_EV = 5.04
-#: the old-star light of Mathis, Mezger & Panagia (1983, A&A 128, 212; p. 213, section 2.1): ((T [K], W), ...), the
-#: dilution factors W of their three blackbodies, I_nu = sum W B_nu(T). MMP83's final set adds the 3000 K component to
-#: that of their Paper I and lowers the 4000 K one from W = 1.65e-13 to 1.00e-13. pahchem took the shared
-#: ``models.tools.radiation_fields.Mathis83_radiation_field`` until clean-up topic 2 (2026-12-13), which keeps Paper I's
-#: 1.65e-13 with MMP83's 3000 K term (a mix matching no source; it is left as it is there, other modules use it):
-#: 0.61x its 4000 K term, 13-19 % less flux at 0.5-2.5 eV, nothing above 5.04 eV changes
-MMP83_OLD_STARS = ((7500.0, 1.0e-14), (4000.0, 1.00e-13), (3000.0, 4.0e-13))
+#: the old-star light of Mathis, Mezger & Panagia (1983, A&A 128, 212; Table B1): ((T [K], W), ...),
+#: imported from ``pycalima.models.tools.radiation_fields`` as the single source of truth across CALIMA (C1).
+from pycalima.models.tools.radiation_fields import MMP83_OLD_STARS
 
 
 @dataclass(frozen=True, eq=False)
