@@ -6,7 +6,7 @@ photophysics module (`pycalima.pahchem`), the physical prescriptions that still
 rest on extrapolations beyond laboratory or quantum-chemical data, and the
 measurements or calculations that would settle them. Each revised chapter
 documents the quantitative sensitivity and implementation details (note that
-{doc}`emission`, {doc}`numerics`, and {doc}`validation` are pending pages).
+{doc}`numerics` is a pending page).
 
 :::{table} High-leverage open decisions across CALIMA's PAH photophysics chapters.
 :name: tbl-oq-summary
@@ -211,7 +211,12 @@ $\mathrm{C_2H_2^+}$ charge separation ({doc}`destruction`, {doc}`energetic-parti
   $N_{\rm C} \ge 50$ is the authors' conjecture. It lies below {cite:t}`oq-Verstraete1990`'s
   coronene ($0.40$ vs. $0.625$ at $11\,\mathrm{eV}$) and below {cite:t}`oq-Hrodmarsson2025`'s
   total ion yield divided by a cross section (indicative, as it depends on the cross-section
-  shape). ({doc}`photoionisation`)
+  shape). Combining the ramp with the default cross section, and normalising both at $17\,\mathrm{eV}$,
+  the default ionisation cross section of a neutral is $0.43\text{–}0.84$ of the measured total
+  ion yields of eight $\mathrm{C_{13}}\text{–}\mathrm{C_{20}}$ neutrals at $9\text{–}15\,\mathrm{eV}$,
+  while its absolute value at $17\,\mathrm{eV}$ agrees with the scale the authors adopt.
+  Whether the ramp or the cross-section shape is responsible is not yet separated.
+  ({doc}`photoionisation`, {doc}`validation`)
 - **Photoelectron partition above $21.9\,\mathrm{eV}$.** Above $21.9\,\mathrm{eV}$ the ion
   keeps its $21.9\,\mathrm{eV}$ hole energy (about $6\,\mathrm{eV}$) and the electron takes
   the remainder. No PAH photoelectron spectrum resolves the partition above $22\,\mathrm{eV}$.
@@ -244,7 +249,15 @@ $\mathrm{C_2H_2^+}$ charge separation ({doc}`destruction`, {doc}`energetic-parti
   $3$ (adding charge-transfer ions shifts $s(24)$ by $0.03$, and counting one naphthalene
   value as cold shifts it by $0.17$). {cite:t}`oq-Gatchell2024`'s model of $\mathrm{C_{60}^+}$
   lies at $0.44$ of the curve. The same $s$ is applied to every positive charge, and the
-  temperature dependence of $s$ is unmeasured. ({doc}`charge-balance`)
+  temperature dependence of $s$ is unmeasured. At $300\,\mathrm{K}$ the default recombination
+  rate is $0.16\times$ the measured one for benzene⁺ (below the fitted sizes) and $2.85\times$
+  for acenaphthene⁺ (the fit's largest residual); six other cations lie within $2\sigma$.
+  ({doc}`charge-balance`, {doc}`validation`)
+- **Charge at high $\psi$ against {cite:t}`oq-WeingartnerDraine2001`.** The default
+  $\langle Z\rangle$ of $\mathrm{C_{54}H_{18}}$ is $0.20$ at $\psi = 10^4$, where their
+  model gives $0.82$ ($\mathrm{C_{24}H_{12}}$: $-0.44$ below it); at $\psi \le 10^3$ the two
+  agree within $0.35$. Both are models, so data on PAH charge in high-$\psi$ gas would settle
+  it. ({doc}`charge-balance`, {doc}`validation`)
 - **Attachment share between $N_{\rm C} = 24$ and $60$, and size vs. $\mathrm{EA}_1$.**
   The logistic in $N_{\rm C}$ rests on two ends: anthracene ($f_{\rm att} \approx 0.002\text{–}0.005$),
   coronene (constraining $f_{\rm att} s_e \approx 0.005$ within a factor $10$, vs.
@@ -347,7 +360,9 @@ $\mathrm{C_2H_2^+}$ charge separation ({doc}`destruction`, {doc}`energetic-parti
   $\mathrm{C_{54}H_{18}}$ intact in NGC 7023 where {cite:t}`oq-Andrews2016` find partial
   dehydrogenation. {cite:t}`oq-Ekern1997` and {cite:t}`oq-Ekern1998` measured no critical
   size (cations up to $N_{\rm C} = 24$ dehydrogenate fully in multiphoton lamp experiments).
-  ({doc}`hydrogenation`)
+  The default H-loss rate of the neutral parent is also $1.1\text{–}1.3\,\mathrm{dex}$ below an
+  emulation of {cite:t}`oq-Andrews2016`'s network rate in five of six cells.
+  ({doc}`hydrogenation`, {doc}`validation`)
 - **H on intact and super-hydrogenated anions.** Nothing is measured. {cite:t}`oq-Demarais2012`
   saw associative detachment on dehydrogenated anions only, with no association product. The
   joint chain therefore sets `anion_h_addition = "none"`; `"as_neutral"` or `"scaled"`
@@ -472,7 +487,7 @@ $\mathrm{C_2H_2^+}$ charge separation ({doc}`destruction`, {doc}`energetic-parti
 
 - **Unmodelled spectral carriers:** aliphatic side groups for the $3.4\,\mu\mathrm{m}$
   complex, PAH clusters for the $11.25\,\mu\mathrm{m}$ component, and species responsible for
-  the blue shift of the C–C bands. ({doc}`emission`, pending)
+  the blue shift of the C–C bands. ({doc}`emission`)
 
 ## Data wanted
 
