@@ -859,7 +859,11 @@ class _ByteLRU(OrderedDict):
         return super().pop(key, *default)
 
     def popitem(self, last=True):
-        key, value = super().popitem(last)
+        if not self:
+            raise KeyError("dictionary is empty")
+        key = next(reversed(self) if last else iter(self))
+        value = dict.__getitem__(self, key)
+        super().__delitem__(key)
         self._sizes.pop(key, None)
         return key, value
 

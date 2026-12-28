@@ -345,10 +345,15 @@ def test_shoulders_conserve_the_band_strength(nc, structure):
 
 
 def test_uvlib_levels_take_the_shoulders_and_malloci_levels_do_not():
-    assert photo.rf_levels(24, 1, "malloci07", "coronene") == tuple(
-        (e * photo._CM_PER_EV, f) for e, f in photo.malloci_rf_levels("coronene", 1))
+    from pycalima._datasets import DatasetUnavailable
+
     levels = photo.rf_levels(24, 1, "uvlib", structure="compact")
     assert any(abs(e / photo._CM_PER_EV - 1.31) <= 0.25 and f >= 1e-3 for e, f in levels)   # coronene+ D1
+    try:
+        m_levels = photo.rf_levels(24, 1, "malloci07", "coronene")
+    except DatasetUnavailable:
+        pytest.skip("malloci2007-spectra dataset not available")
+    assert m_levels == tuple((e * photo._CM_PER_EV, f) for e, f in photo.malloci_rf_levels("coronene", 1))
 
 
 # ---- uvlib RF levels from the library's molecules (``uvlib.rf_levels``; C2) ---------------------------------------
