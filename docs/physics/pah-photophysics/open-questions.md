@@ -5,8 +5,7 @@ This page collects the modelling decisions that remain open across CALIMA's PAH
 photophysics module (`pycalima.pahchem`), the physical prescriptions that still
 rest on extrapolations beyond laboratory or quantum-chemical data, and the
 measurements or calculations that would settle them. Each revised chapter
-documents the quantitative sensitivity and implementation details (note that
-{doc}`numerics` is a pending page).
+documents the quantitative sensitivity and implementation details.
 
 :::{table} High-leverage open decisions across CALIMA's PAH photophysics chapters.
 :name: tbl-oq-summary
