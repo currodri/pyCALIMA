@@ -6356,6 +6356,43 @@ class Population:
             self._arrays[key] = E
         return self._arrays[key]
 
+    def joint_state_powers(self, shape):
+        """[E_s[slot, N_H] per molecule]: total photon-driven IR power at G0 = 1 [cm^-1 s^-1] for every state (Z, N_H)
+        of the joint chain, covering the intact/dehydrogenated ladder (``state_powers``), super-hydrogenated states at
+        shifted thresholds (``_superh_shifts`` / ``_superh_modes``; UNRESOLVED C20), and deep/ch_split states
+        (``_deep_states`` IR column only, never RF; UNRESOLVED U54)."""
+        key = ("joint_hpower", shape, self._deep_on(), self.p.superh_emission)
+        if key not in self._arrays:
+            base = self.state_powers(shape)
+            out = []
+            for s, mol in enumerate(self.library):
+                nh0 = mol.nh
+                nn = nh0 + self.p.superh_levels + 1
+                E = np.zeros((len(self.zs), nn))
+                if not self.dehydrogenated_emission:
+                    E[:, :] = base[s, :, 0:1]
+                else:
+                    kmax = min(N_EMITTING, nh0 + 1)
+                    for k in range(kmax):
+                        E[:, nh0 - k] = base[s, :, k]
+                    if self.p.superh_levels > 0:
+                        E[:, nh0 + 1:] = base[s, :, 0:1]
+                    for z in self._live_charges(mol, shape):
+                        slot = z - self.zmin
+                        for j, d in enumerate(self._superh_shifts(mol, z), start=1):
+                            if d and nh0 + j < nn:
+                                E[slot, nh0 + j] = sum(float(np.sum(e_)) for _, e_ in self._superh_modes(mol, z, shape, d))
+                out.append(E)
+            if self._deep_on() or self.p.superh_emission == "ch_split":
+                for s, z, members, results in self._deep_states(shape):
+                    slot = z - self.zmin
+                    E = out[s]
+                    for (_, _, nh), (e_ir, _rf) in zip(members, results):
+                        if 0 <= nh < E.shape[1]:
+                            E[slot, nh] = float(np.sum(e_ir))
+            self._arrays[key] = out
+        return self._arrays[key]
+
     def _ladders(self, shape):
         """H, H2, C2H2-loss and proton-emission tables of the ladders N_H0 ... N_H0-3, each (s, slot, 4, K_H_G0_GRID); 0 where
         absent."""
