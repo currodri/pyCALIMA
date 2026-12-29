@@ -337,6 +337,34 @@ def export_v2(bins, output_dir, axes=None, params=None, library=None, cache_dir=
     return written
 
 
+def export_v2_from_config(config_path=None, output_dir=None, axes=None, params=None, library=None, cache_dir=None,
+                          progress=print):
+    """Export ``pahchem-nd v2`` tables for all free-PAH bins in the active grain-size config (Draine+21 ``N_C``
+    edges from each bin's ``amin``/``amax`` in ``get_lognormal_parameters``, sharing rounded interior boundaries
+    between neighbouring bins so no molecules fall in gaps). Returns the summary dict expected by
+    ``export_all_grain_data``."""
+    if config_path:
+        set_config_path(config_path)
+    out_dir = Path(output_dir) if output_dir else get_model_data_dir(create=True) / "PAH_dissociation_data"
+    pah_bins = sorted(get_bins(is_pah=True), key=lambda b: (b["composition"], b["bin_rank"], b["index"]))
+    raw = []
+    for b in pah_bins:
+        lp = get_lognormal_parameters(b["id"], model_name="basic")
+        amin_um = float(lp["amin"]) if "amin" in lp and lp["amin"] is not None else float(lp["a0"]) / 1.5**(1.0 / 3.0)
+        amax_um = float(lp["amax"]) if "amax" in lp and lp["amax"] is not None else float(lp["a0"]) * 1.5**(1.0 / 3.0)
+        nc_lo = max(1, int(round(418.0 * (amin_um * 1e4 / 10.0) ** 3)))
+        nc_hi = max(nc_lo + 1, int(round(418.0 * (amax_um * 1e4 / 10.0) ** 3)))
+        raw.append([b["id"], b["composition"], nc_lo, nc_hi])
+    # Share exact integer interior boundaries between adjacent bins of the same composition
+    for i in range(len(raw) - 1):
+        if raw[i][1] == raw[i + 1][1] and abs(raw[i][3] - raw[i + 1][2]) <= 2:
+            raw[i + 1][2] = raw[i][3]
+    nc_bins = [(bid, lo, hi) for bid, _comp, lo, hi in raw]
+    written = export_v2(nc_bins, out_dir, axes=axes, params=params, library=library, cache_dir=cache_dir,
+                        progress=progress)
+    return {"output_dir": str(out_dir), "file_count": len(written), "tables_generated": len(written)}
+
+
 def main(config_path=None, output_dir=None, axes=None, states_dir=None, params=None, workers=None, records=None):
     """Write the tables of every free-PAH bin; bins run in parallel.
 

@@ -255,6 +255,24 @@ def _load_pah_photolysis_table(bin_id: str, data_dir: Path, model: str = "RM2026
         None if the file does not exist.
     """
     if model == "pahchem":
+        fname_v2 = _resolve_table(data_dir, f"pahchem_v2_{bin_id}.dat")
+        if fname_v2.exists():
+            from scipy.interpolate import RegularGridInterpolator
+            from pycalima.solvers.table_io import read_pah_nd_table_v2
+
+            axes_v2, cols_v2 = read_pah_nd_table_v2(fname_v2)
+            # Slice at zeta_cr = 0 (index 0, ZETA_OFF) for the 4-D (log_g0, log_nh, log_t, log_xe) solver interface
+            grid_4d = tuple(axes_v2[:4])
+            vals_4d = np.asarray(cols_v2["log_k_carbon"][..., 0], dtype=float)
+            interp = RegularGridInterpolator(grid_4d, vals_4d, method="linear", bounds_error=False, fill_value=None)
+            lo = np.array([ax[0] for ax in grid_4d], dtype=float)
+            hi = np.array([ax[-1] for ax in grid_4d], dtype=float)
+
+            def _eval_v2(log_g0, log_nh, log_t, log_xe):
+                pt = np.clip(np.array([log_g0, log_nh, log_t, log_xe], dtype=float), lo, hi)
+                return float(interp(pt)[0])
+
+            return _eval_v2, 4
         fname = _resolve_table(data_dir, f"pahchem_dissociation_{bin_id}.dat")
         if not fname.exists():
             return None, 4

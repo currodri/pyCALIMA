@@ -105,15 +105,16 @@ import numpy as np
 #: 4 (2026-12-28): shifted super-H & deep-state pah_heating (C20/U54), 0.5 eV full-group normalisation (B1), physics_stamp (C14)
 FORMAT_VERSION = 4
 #: manual bump when kernel-side or unversioned joint-chain physics changes (part of ``physics_stamp``)
-KERNEL_PHYSICS_VERSION = 1
+#: 2 (2026-12-28): hot_gas=True default (U52), coll_cooling, fold observable (U45), and uncontaminated ion_recomb
+KERNEL_PHYSICS_VERSION = 2
 #: default ``Population(..., deep_emission=...)`` for v4 GSD kernels (U54: photon-driven IR upper bound for deep/bare states)
 DEFAULT_DEEP_EMISSION = True
 #: default G0 nodes for multiphoton kappa_mp(G0) tables (matches pahchem's 13-point half-decade K_H_G0_GRID)
 G0_MP_NODES = np.geomspace(1.0, 1e6, 13)
 #: relative threshold above G0_LIN to classify a photon jump/observable column as multiphoton
 MP_REL_TOL = 1e-6
-#: pahchem Params beyond its defaults (R7; module docstring)
-KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True, "all_charges_live": True}
+#: pahchem Params beyond its defaults (R7; module docstring; U52 hot_gas baked into LT collision columns)
+KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True, "hot_gas": True, "all_charges_live": True}
 #: in-group slopes of the photon bases (F_nu ~ nu^-alpha, photon flux per eV ~ E^-(alpha + 1)): from a rising E^2 (a
 #: hot star's Rayleigh-Jeans side) to a Wien-like E^-13 (a 10 kK star across 5.6-11.2 eV). The PAHrt-Lean guidelines'
 #: four (the frozen kernels had seven)
@@ -128,11 +129,11 @@ N_REG = 1.0
 T_PHOTON_K = 100.0
 #: log10 T [K] of the collision columns (3 K - 1e8 K; hot gas and cosmic rays are P6's)
 LT = np.round(np.arange(0.5, 8.0 + 1e-9, 0.1), 6)
-OBSERVABLES = ("heating", "pah_heating", "cooling", "absorbed", "carbon_erode", "carbon_cat", "h2", "h_uptake",
-               "e_source")
+OBSERVABLES = ("heating", "pah_heating", "cooling", "coll_cooling", "absorbed", "carbon_erode", "carbon_cat", "fold",
+               "h2", "h_uptake", "e_source", "ion_recomb")
 #: the bare skeleton's destruction keys of ``joint_state_observables`` that are not channels
 _NOT_CHANNELS = {"C2H2", "explosions", "Cp", "Cp_atoms", "cr_beyond", "hot_beyond", "knockout", "events", "carbon",
-                 "h2", "heating", "cooling", "absorbed"}
+                 "h2", "heating", "cooling", "coll_cooling", "absorbed"}
 
 
 def standard_groups():
@@ -228,12 +229,17 @@ def band_photons(env, full_lo=None):
 
 def kernel_params(params_kw=None):
     """pahchem ``Params`` of the kernels: ``KERNEL_PARAMS`` and ``params_kw`` over its defaults (the joint chain
-    always)."""
+    always). Rejects non-``'grid_top'`` ``passage_multifragmentation`` fast before building (UNRESOLVED U49:
+    ``carbon_split`` books ``N_C`` per beyond passage)."""
     from pycalima.pahchem import population as P
 
     kw = {**KERNEL_PARAMS, **(params_kw or {})}
     if kw["hydrogen_chain"] != "joint":
         raise ValueError("the kernels read the joint (Z, N_H) chain: hydrogen_chain must be 'joint'")
+    pm = kw.get("passage_multifragmentation", "grid_top")
+    if pm != "grid_top":
+        raise ValueError(f"AnchorKernels.carbon_split currently requires passage_multifragmentation='grid_top' "
+                         f"(UNRESOLVED U49), got {pm!r}")
     return P.Params(**kw)
 
 
@@ -371,12 +377,21 @@ def _read(pop, env):
         key = (p.name, int(p.dz), int(p.dnh), int(p.h2_released))
         procs[key] = procs.get(key, 0.0) + p.rate
     obs = {k: np.asarray(W[k], float) for k in ("heating", "cooling", "absorbed")}
+    obs["coll_cooling"] = np.asarray(W.get("coll_cooling", np.zeros_like(obs["cooling"])), float)
     obs["pah_heating"] = _pah_heating(pop, env, net)
     channels = {name: n for name, n, *_ in P.bare_channels(mol, pop.p)}
     extra = set(W) - _NOT_CHANNELS - set(channels)
     if extra:
         raise ValueError(f"{mol.name}: unknown destruction keys {sorted(extra)} in joint_state_observables")
     obs["carbon_erode"], obs["carbon_cat"] = carbon_split(W, float(mol.nc), channels)
+    obs["fold"] = np.asarray(W.get("fold", np.zeros_like(obs["carbon_erode"])), float)
+    if getattr(env, "ions", ()):
+        ion_up = pop._ion_up(env)[0]
+        lo = net.charges[0] - pop.zmin
+        nz, nn = net.shape
+        obs["ion_recomb"] = np.repeat(np.asarray(ion_up[lo:lo + nz], float)[:, None], nn, axis=1)
+    else:
+        obs["ion_recomb"] = np.zeros_like(obs["cooling"])
     return net.charges, net.nh_values, procs, obs
 
 
@@ -677,7 +692,7 @@ class AnchorKernels:
         return K, W
 
     def ion_rates(self, T):
-        """{ion: K[J, Z, N]} [cm^3 s^-1]: each ion's steps per unit density at T (its recombination on the molecule)."""
+        """{ion: K[J, Z, N]} [cm^3 s^-1]: each ion's jump columns per unit density at T."""
         j, u = self._t_weights(T)
         out = {}
         for p, (kind, block, i) in enumerate(self.coll_cols):
@@ -686,6 +701,22 @@ class AnchorKernels:
             K = out.setdefault(kind, np.zeros((len(self.jumps), *self.shape)))
             K[i] += self._interp_t(p, j, u)
         return out
+
+    def ion_recomb_rates(self, T):
+        """{ion: R[Z, N]} [cm^3 s^-1]: each ion's neutralisation (recombination / charge-transfer / mutual-neutralisation)
+        rate per unit density at T, excluding hot-gas knockouts and friction-heat H/H2 loss. Falls back to summing
+        ``ion_rates(T)`` on older or synthetic kernels that do not store ``ion_recomb`` columns."""
+        if "ion_recomb" in self.observables:
+            idx_ir = self.observables.index("ion_recomb")
+            j, u = self._t_weights(T)
+            out = {}
+            for p, (kind, block, i) in enumerate(self.coll_cols):
+                if kind in ("e", "H") or block != "obs" or i != idx_ir:
+                    continue
+                out[kind] = out.get(kind, np.zeros(self.shape)) + self._interp_t(p, j, u)
+            if out:
+                return out
+        return {ion: K.sum(axis=0) for ion, K in self.ion_rates(T).items()}
 
     def rates(self, F, T, n_e, n_h, ions=(), egy=None, zeta_cr: float = 0.0):
         """(K[J, Z, N], W[O, Z, N]) of a cell: ``photon_rates`` + ``collision_rates`` + ``cr_rates(zeta_cr)``."""
@@ -720,11 +751,14 @@ class AnchorKernels:
         out["z_width"] = float(np.sqrt(max(fz @ z**2 - out["z_mean"] ** 2, 0.0)))
         for o, k in enumerate(self.observables):
             out[k] = float((W[o] * F).sum())
+        out.setdefault("coll_cooling", 0.0)
+        out.setdefault("fold", 0.0)
+        out.setdefault("ion_recomb", 0.0)
         out["carbon"] = out["carbon_erode"] + out["carbon_cat"]
         if ions:
-            Ki = self.ion_rates(T)
+            Ki = self.ion_recomb_rates(T)
             for ion, _ in ions:
-                out[f"alpha({ion})"] = float((Ki[ion] * F[None]).sum()) if ion in Ki else 0.0
+                out[f"alpha({ion})"] = float((Ki[ion] * F).sum()) if ion in Ki else 0.0
         fn = F.sum(axis=0)
         out["bare"] = float(fn[nh == 0].sum())
         out["dehydrogenated"] = float(fn[(nh > 0) & (nh < self.nh0)].sum())
@@ -835,7 +869,7 @@ def _diff(on, reg, scale, ion=False):
 
 
 def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_kw=None, cache_dir=None,
-                 mp_g0=G0_MP_NODES, include_cr=None, deep_emission=DEFAULT_DEEP_EMISSION):
+                 mp_g0=G0_MP_NODES, include_cr=None, deep_emission=DEFAULT_DEEP_EMISSION, hot_workers=None):
     """``AnchorKernels`` (FORMAT_VERSION = 4) of the pahchem molecule ``mol`` on groups [L0, L1] (default
     ``standard_groups``), with in-group slopes ``alphas``, collision columns on ``lt``, multiphoton ``kappa_mp(G0)``
     tables on ``mp_g0`` (set ``mp_g0=None`` to skip), exact 2-basis Padovani+18 L/H cosmic-ray columns
@@ -872,6 +906,10 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
             raise ValueError(f"{mol.name}: the joint network's states differ between bases ({r[0]} x {len(r[1])})")
         return r
 
+    if pop.p.hot_gas:
+        # Prepare electron hot passages at T_PHOTON_K once before photon bases so build_molecules(workers>1) never
+        # spawns a nested ProcessPoolExecutor inside the photon loop.
+        pop.prepare_hot(T_PHOTON_K, workers=hot_workers, ions=())
     photon = {}
     photon_mp = {}
     for g in np.nonzero(valid)[0]:
@@ -894,7 +932,11 @@ def build_anchor(mol, L0=None, L1=None, alphas=ALPHAS, lt=LT, ions=None, params_
     kinds = ("e", "H", *ions)
     coll = {}
     for t, lgt in enumerate(lt):
-        env0 = photon_environment(G0_TINY, a_b, lo_b, hi_b, T=10.0**lgt)
+        T_k = 10.0**lgt
+        if pop.p.hot_gas:
+            # Batch-prepare electrons + all ions once per T node to avoid spawning per-ion pools inside _hot_rates
+            pop.prepare_hot(T_k, workers=hot_workers, ions=ions)
+        env0 = photon_environment(G0_TINY, a_b, lo_b, hi_b, T=T_k)
         reg = read(env0)
         for kind in kinds:
             env = (replace(env0, n_e=N_REG + 1.0) if kind == "e" else replace(env0, n_h=N_REG + 1.0) if kind == "H"
@@ -1031,7 +1073,7 @@ def _build_job(job):
     import time
     import zipfile
 
-    mol, L0, L1, params_kw, cache_dir, out, deep_emission, force = job
+    mol, L0, L1, params_kw, cache_dir, out, deep_emission, force, hot_workers = job
     path = Path(out) / f"{slug(mol.name)}.npz"
     t = time.time()
     need = bool(force)
@@ -1048,7 +1090,7 @@ def _build_job(job):
         need = True
     if need:
         build_anchor(mol, L0, L1, params_kw=params_kw, cache_dir=cache_dir,
-                     deep_emission=deep_emission).save(path)
+                     deep_emission=deep_emission, hot_workers=hot_workers).save(path)
     return mol.name, str(path), time.time() - t
 
 
@@ -1059,7 +1101,9 @@ def build_molecules(mols, out, L0=None, L1=None, params_kw=None, cache_dir=None,
     molecule per process, the largest first; yields (name, path, seconds)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    jobs = sorted(((m, L0, L1, params_kw, cache_dir, out, deep_emission, force) for m in mols), key=lambda j: -j[0].nc)
+    hw = 1 if workers > 1 else None
+    jobs = sorted(((m, L0, L1, params_kw, cache_dir, out, deep_emission, force, hw) for m in mols),
+                  key=lambda j: -j[0].nc)
     if workers > 1:
         with ProcessPoolExecutor(workers) as ex:
             yield from ex.map(_build_job, jobs)

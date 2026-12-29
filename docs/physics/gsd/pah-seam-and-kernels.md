@@ -30,23 +30,26 @@ Mean charge $\langle Z\rangle$ (left) and photoelectric heating per carbon atom 
 (gsd-pah-kernels-v3)=
 ## Per-Anchor Kernels (`AnchorKernels`, Format v4)
 
-`pah_kernels.py` compresses each compact anchor molecule's full `pahchem` joint $(Z, N_{\rm H})$ network (`KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True, "all_charges_live": True}`, `deep_emission=True`) into a portable `.npz` archive (`FORMAT_VERSION = 4`, carrying a top-level `physics_stamp` digest of `pahchem._keys` versions, `params_hash`, and build inputs; `AnchorKernels.load` remains backwards-compatible with v2 and v3 while warning on missing or stale stamps). Nothing of `pahchem`'s microphysics is re-implemented: a photon-only network has no steady state, so each basis is extracted by differencing an active `pahchem` environment against a regularised reference (`G0_TINY = 1e-30`, `N_REG = 1.0` $\mathrm{cm}^{-3}$, `T_PHOTON_K = 100.0` K). Because reaction rates are additive across inputs, the difference isolates that basis alone, with negative round-off clipped within `DIFF_RTOL = 1e-10` and `DIFF_FLOOR = 1e-14`.
+`pah_kernels.py` compresses each compact anchor molecule's full `pahchem` joint $(Z, N_{\rm H})$ network (`KERNEL_PARAMS = {"hydrogen_chain": "joint", "cosmic_rays": True, "hot_gas": True, "all_charges_live": True}`, `deep_emission=True`) into a portable `.npz` archive (`FORMAT_VERSION = 4`, `KERNEL_PHYSICS_VERSION = 2`, carrying a top-level `physics_stamp` digest of `pahchem._keys` versions, `params_hash`, and build inputs; `AnchorKernels.load` remains backwards-compatible with v2 and v3 while warning on missing or stale stamps). Nothing of `pahchem`'s microphysics is re-implemented: a photon-only network has no steady state, so each basis is extracted by differencing an active `pahchem` environment against a regularised reference (`G0_TINY = 1e-30`, `N_REG = 1.0` $\mathrm{cm}^{-3}$, `T_PHOTON_K = 100.0` K). Because reaction rates are additive across inputs, the difference isolates that basis alone, with negative round-off clipped within `DIFF_RTOL = 1e-10` and `DIFF_FLOOR = 1e-14`.
 
-### Merged Jumps, Collisions, and the 9 Observables
+### Merged Jumps, Collisions, and the 12 Observables
 
-Every transition in the anchor's joint network is summed into its unique $(\Delta Z, \Delta N_{\rm H})$ vector (`AnchorKernels.jumps`). Process-specific quantities that depend on reaction identity rather than jump vector are accumulated into nine state-resolved observable weights $W_o(Z, N_{\rm H})$ (`OBSERVABLES`), so that any steady-state population $F(Z, N_{\rm H})$ yields $O_o = \sum_{Z,N_{\rm H}} W_o(Z, N_{\rm H})\, F(Z, N_{\rm H})$:
+Every transition in the anchor's joint network is summed into its unique $(\Delta Z, \Delta N_{\rm H})$ vector (`AnchorKernels.jumps`). Process-specific quantities that depend on reaction identity rather than jump vector are accumulated into twelve state-resolved observable weights $W_o(Z, N_{\rm H})$ (`OBSERVABLES`), so that any steady-state population $F(Z, N_{\rm H})$ yields $O_o = \sum_{Z,N_{\rm H}} W_o(Z, N_{\rm H})\, F(Z, N_{\rm H})$:
 
 | Observable | Units | Meaning |
 |---|---|---|
 | `heating` | $\mathrm{erg\,s^{-1}}$ | Photoelectric heating of the gas. |
 | `pah_heating` | $\mathrm{erg\,s^{-1}}$ | IR power emitted by the PAH (`_pah_heating`): base `state_powers` plus `joint_deposit_powers` summed over emitting charges.[^pah-heat] |
 | `cooling` | $\mathrm{erg\,s^{-1}}$ | Gas cooling via electron recombination. |
+| `coll_cooling` | $\mathrm{erg\,s^{-1}}$ | Hot-gas collisional cooling ($\lambda_{\rm coll}$ when `hot_gas=True`: thermal electron/ion passages, ionisation work, and endothermic transfer deficits). |
 | `absorbed` | $\mathrm{erg\,s^{-1}}$ | Total photon power absorbed by the molecule. |
 | `carbon_erode` | $\mathrm{C\,s^{-1}}$ | Sequential carbon loss: bare-skeleton $\mathrm{C}/\mathrm{C}_2/\mathrm{C}_3$ channels, $2\times \mathrm{C}_2\mathrm{H}_2$, hot-ion knock-outs, and bare-skeleton $\mathrm{C}^+$ ion field emission (`Cp_atoms`) past an emission-limited top. |
 | `carbon_cat` | $\mathrm{C\,s^{-1}}$ | Catastrophic whole-molecule loss ($N_{\rm C}$ per event): Coulomb explosions (including steps past a thermodynamic top), CR passages beyond the chain (`cr_beyond`), and hot-ion passages beyond it (`hot_beyond`). Checked at build time against `carbon_erode + carbon_cat == carbon`. |
+| `fold` | $\mathrm{s}^{-1}$ | Cage-folding rate (PAH $\to$ cage, $\Delta N_{\rm C} = 0$, $N_{\rm C} \ge 66$; UNRESOLVED U45). Sunk out of the PAH bin into `Composition.cage_N`/`cage_M` without returning carbon to the gas. |
 | `h2` | $\mathrm{s}^{-1}$ | $\mathrm{H}_2$ formation rate from processes with `h2_released > 0`. |
 | `h_uptake` | $\mathrm{s}^{-1}$ | Atomic H added from the gas (H addition; $\Delta N_{\rm H} \cdot r$ for $\Delta N_{\rm H} > 0$). |
 | `e_source` | $\mathrm{s}^{-1}$ | Net free electrons released (`electrons_per_event`: $+j$ for ionisation/positive deposits, $-1$ for captures/negative deposits, $+1$ for associative detachment, $0$ for ion charge exchange). |
+| `ion_recomb` | $\mathrm{s}^{-1}$ | Ion neutralisation rate (`Population._ion_up`: mutual neutralisation and charge transfer only, excluding hot-gas H-knockouts and friction-heat H/$\mathrm{H}_2$ loss). |
 
 [^pah-heat]: `_pah_heating` evaluates `Population.joint_state_powers` across the intact/dehydrogenated ladder ($N_{{\rm H},0}$ through $N_{{\rm H},0}-3$), super-hydrogenated states at their shifted thresholds (`_superh_modes`, UNRESOLVED C20), and deep/bare states ($N_{\rm H} < N_{{\rm H},0}-3$ via `_deep_states` IR power when `deep_emission=True`, UNRESOLVED U54—matching `pahchem.energy_budget`, where deep photon bases carry `k_up * recomb_ev` while `joint_deposit_powers` is zero on deep states) and sums `joint_deposit_powers` over emitting charges in the source state's share.
 

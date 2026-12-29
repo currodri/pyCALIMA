@@ -8673,13 +8673,19 @@ class Population:
         p, K = self.p, int(self.p.superh_levels)
         T, n_h, g0 = env.temperature_k, env.n_h, env.g0
         k_up = self._k_up(shape)
-        up = g0 * k_up
-        if getattr(env, "ions", ()):
-            up = up + self._ion_up(env)
+        ion_up = self._ion_up(env) if getattr(env, "ions", ()) else np.zeros_like(k_up)
+        up = g0 * k_up + ion_up
         steps = self._jump_rates(env, up)
         steps = [up] if steps is None else steps
         ks = self._kshell_stack(shape)
         vps = np.maximum(g0 * (k_up - (ks["over"] if ks is not None else 0.0) - self._double_stack(shape)), 0.0)
+        # Non-valence part of the dZ=+1 step (ion transfer + K-shell +1 + passages +1): summed directly with zero
+        # subtraction so replacing vps -> r_ip * vps at r_ip = 0 neither cancels tiny ion_up rates nor double-counts
+        # C 1s / double-ionisation channels above 282 eV.
+        ps = self._passages(env)
+        ks_1 = g0 * ks["k"][0] if ks is not None else np.zeros_like(k_up)
+        ps_1 = ps["k"][0] if ps is not None else np.zeros_like(k_up)
+        non_vps_1 = ion_up + ks_1 + ps_1
         down = self._capture_rates(T) * env.n_e
         tab_h, tab_h2, _, tab_hp = self._ladders(shape)
         lh, lh2, lhp = (self._interp_g0(t, g0, shape) for t in (tab_h, tab_h2, tab_hp))
@@ -8733,7 +8739,7 @@ class Population:
 
             # charge steps, per dZ, before the deposits move their shares
             C = {j: np.repeat(k[s, sl][:, None], nn, axis=1) for j, k in enumerate(steps, start=1)}
-            C[1] = np.maximum(C[1] + (r_ip[s][sl] - 1.0) * vps[s, sl][:, None] + g0 * a_ip[s][sl], 0.0)
+            C[1] = np.maximum(non_vps_1[s, sl][:, None] + r_ip[s][sl] * vps[s, sl][:, None] + g0 * a_ip[s][sl], 0.0)
             C[-1] = np.repeat(down[s, sl][:, None], nn, axis=1)
             a0 = -self.zmin - lo                                 # the neutral's slot: its attachment shifts with the EA
             r_cap = r_att.get(s) if 1 <= a0 < nz else None
@@ -9204,12 +9210,14 @@ class Population:
 
     @_in_cell
     def _joint_charge_weights(self, env):
-        """[{"heating", "absorbed", "cooling": W[slot - lo, N_H]}] [erg s^-1 per molecule in the state] of every molecule at
-        ``env`` (``joint_state_observables``): the photoelectron and absorbed powers of ``_joint_pe``, and n_e alpha <E> of
-        each capture (``recombination_cooling``), the neutral's attachment scaled per N_H (``_attachment_factors``)."""
+        """[{"heating", "absorbed", "cooling", "coll_cooling": W[slot - lo, N_H]}] [erg s^-1 per molecule in the state]
+        of every molecule at ``env`` (``joint_state_observables``): the photoelectron and absorbed powers of
+        ``_joint_pe``, n_e alpha <E> of each capture (``recombination_cooling``), the neutral's attachment scaled per
+        N_H (``_attachment_factors``), and hot-gas collisional cooling (``lambda_coll`` when ``Params.hot_gas``)."""
         pe = self._joint_pe(self._shape(env))
         cool = env.n_e * self._capture_rates(env.temperature_k) * self._capture_energy(env.temperature_k) * chemistry.EV_ERG
         r_att = self._attachment_factors(env.temperature_k)
+        hot = self._hot_rates(env)
         out = []
         for s, (lo, F, *_) in enumerate(self._joint_distributions(env)):
             nz, nn = F.shape
@@ -9219,8 +9227,18 @@ class Population:
             a0 = -self.zmin - lo                              # the neutral's slot, as in _joint_build
             if s in r_att and 1 <= a0 < nz:
                 c[a0] *= r_att[s]
+            cc = np.zeros((nz, nn), float)
+            if hot is not None:
+                mol = self.library[s]
+                for z in mol.charges:
+                    i = z - self.zmin
+                    if lo <= i < lo + nz:
+                        cum = np.cumsum([_ladder_ip(mol, z + q) for q in range(hot["gas_k"].shape[0] - 1)])
+                        work = float(hot["k"][:, s, i] @ cum[:hot["k"].shape[0]] + hot["gas_k"][1:, s, i] @ cum)
+                        tc = float(transfer_cooling(mol, z, env, self.p))
+                        cc[i - lo, :] = (float(hot["power"][s, i]) + float(hot["gas_heat"][s, i]) + work + tc) * chemistry.EV_ERG
             out.append({"heating": env.g0 * G[sl] * chemistry.EV_ERG, "absorbed": env.g0 * A[sl] * chemistry.EV_ERG,
-                        "cooling": c})
+                        "cooling": c, "coll_cooling": cc})
         return out
 
     @_in_cell

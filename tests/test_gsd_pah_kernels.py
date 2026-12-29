@@ -121,12 +121,13 @@ def test_kernels_state_their_params_and_hold_every_charge(anchor):
 
 
 def _ion_column_violations(k, ions):
-    """The ions' collision columns that break charge transfer: every rate and observable finite and >= 0, every jump
-    dZ = +1 and dN_H <= 0, and dN_H < 0 only out of the neutral. Charge transfer onto the neutral deposits IP(X) - IP0 in
-    PAH+ (pahchem clean-up topic 4 D-1, an upper bound: UNRESOLVED U23/C17), which can shed H or H2 and heats the
-    PAH; out of every other charge the only jump is (1, 0). Each column is c[T, Z, N_H], so its source Z is its row."""
+    """The ions' collision columns that break ion-PAH physics: every rate and observable finite and >= 0; without
+    ``hot_gas``, every jump is dZ = +1 and dN_H <= 0 with dN_H < 0 only out of the neutral; with ``hot_gas=True``
+    (U52), thermal-ion friction heating / H knockouts also produce dZ = 0, dN_H < 0 jumps and ion-cation transfers
+    produce dZ = +1, dN_H <= 0 out of Z >= 1. Each column is c[T, Z, N_H], so its source Z is its row."""
     bad = []
     z0 = k.charges.index(0)
+    hot = bool(k.params.get("hot_gas", False))
     for (kind, block, i), c in zip(k.coll_cols, k.coll, strict=True):
         if kind not in ions:
             continue
@@ -135,10 +136,14 @@ def _ion_column_violations(k, ions):
         if block != "jump":
             continue
         dz, dnh = k.jumps[i]
-        if dz != 1 or dnh > 0:
-            bad.append((kind, block, i, f"jump ({dz}, {dnh})"))
-        elif dnh < 0 and np.any(np.delete(c, z0, axis=1) != 0.0):
-            bad.append((kind, block, i, f"jump ({dz}, {dnh}) out of Z != 0"))
+        if hot:
+            if dnh > 0 or dz not in (0, 1) or (dz == 0 and dnh == 0):
+                bad.append((kind, block, i, f"jump ({dz}, {dnh})"))
+        else:
+            if dz != 1 or dnh > 0:
+                bad.append((kind, block, i, f"jump ({dz}, {dnh})"))
+            elif dnh < 0 and np.any(np.delete(c, z0, axis=1) != 0.0):
+                bad.append((kind, block, i, f"jump ({dz}, {dnh}) out of Z != 0"))
     return bad
 
 
