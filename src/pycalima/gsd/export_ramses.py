@@ -47,6 +47,7 @@ The groups are RAMSES's 8 (``rt_group_charging.DEFAULT_GROUP_L0/L1``) unless ``-
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import tempfile
@@ -249,7 +250,7 @@ def export_tdust(out, ichain, chain, groups, n=5, n_nodes=64, allow_unsupported_
     return [name], po
 
 
-def export(out, chains, groups=None, u_grid=None, n=5, n_nodes=64, cache=True):
+def export(out, chains, groups=None, u_grid=None, n=5, n_nodes=64, cache=True, allow_unsupported_material=False):
     """Every chain's tables (module doc), in ``out``. Returns {file: description}."""
     from pycalima.models.dust_charge import rt_group_charging as rg
     from pycalima._provenance import provenance_string
@@ -263,9 +264,11 @@ def export(out, chains, groups=None, u_grid=None, n=5, n_nodes=64, cache=True):
         radii, _ = ch.radii()
         for f in export_charging(out, ic, ch, groups, u_grid, cache):
             files[f] = "charging radius"
-        for f in export_optics(out, first, ch, n, n_nodes):
+        for f in export_optics(out, first, ch, n, n_nodes,
+                               allow_unsupported_material=allow_unsupported_material):
             files[f] = "pseudo-bin optics"
-        for f in export_tdust(out, ic, ch, groups, n, n_nodes)[0]:
+        for f in export_tdust(out, ic, ch, groups, n, n_nodes,
+                              allow_unsupported_material=allow_unsupported_material)[0]:
             files[f] = "dust temperature"
         lines.append(f"Chain {ic:02d}: {ch.material}, rho {ch.rho}, DustBin_{first:02d}-{first + len(ch.a_edges) - 2:02d}, "
                      f"edges {list(map(float, ch.a_edges))} cm, radii per bin {ch.counts().tolist()}, "
@@ -273,6 +276,197 @@ def export(out, chains, groups=None, u_grid=None, n=5, n_nodes=64, cache=True):
         first += len(ch.a_edges) - 1
     Path(out, "VERSION_gsd_p5.txt").write_text("\n".join(lines) + "\n")
     return files
+
+
+#: version of ``VERSION_gsd_freeze.json`` written by ``export_freeze``
+FREEZE_VERSION = 1
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def export_freeze(out, chains, *, groups=None, u_grid=None, n=5, n_nodes=64, cache=True,
+                  allow_unsupported_material=False, include_isrf=True, include_exchange=True,
+                  pah_anchors=None, pah_cache_dir=None, workers=1, force_pah=False, allow_dirty=False):
+    """Export a self-consistent, physics-stamped RAMSES GSD table bundle and ``VERSION_gsd_freeze.json`` manifest.
+
+    Writes Process 5 tables (``export``), optional compact ISRF tables (``isrf_table.AreaNodeISRF``), optional
+    growth/sublimation tables (``export_exchange.write_chain``, preserving original 1-based chain indices), and
+    optional ``FORMAT_VERSION = 4`` PAH ``AnchorKernels`` (``.npz``). Refuses a ``-dirty`` git tree unless
+    ``allow_dirty=True``, and refuses custom ``groups`` when ``include_isrf=True`` (ISRF tables are fixed to the
+    standard 8 groups). Writes ``VERSION_gsd_freeze.json`` atomically last with per-file SHA-256 digests.
+    """
+    from pycalima._provenance import provenance_string
+    from pycalima.models.dust_charge import rt_group_charging as rg
+    from pycalima.pahchem._keys import table_stamp
+
+    from . import charging as _ch
+    from . import export_exchange as _ee
+    from . import isrf_table as _it
+    from . import materials as _mat
+    from . import pah_kernels as _pk
+
+    prov = provenance_string()
+    if not allow_dirty and "-dirty" in prov:
+        raise ValueError(f"Refusing to freeze tables from a dirty git tree ({prov}); commit changes or pass "
+                         "allow_dirty=True")
+    def_groups = (tuple(float(x) for x in rg.DEFAULT_GROUP_L0), tuple(float(x) for x in rg.DEFAULT_GROUP_L1))
+    use_groups = def_groups if groups is None else (tuple(float(x) for x in groups[0]),
+                                                    tuple(float(x) for x in groups[1]))
+    if include_isrf and (not np.allclose(use_groups[0], def_groups[0]) or not np.allclose(use_groups[1], def_groups[1])):
+        raise ValueError("include_isrf=True requires the default 8 RT groups (AreaNodeISRF is fixed to DEFAULT_GROUP_L0/L1)")
+
+    out_dir = Path(out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = dict(export(out_dir, chains, use_groups, u_grid, n, n_nodes, cache,
+                        allow_unsupported_material=allow_unsupported_material))
+    files["VERSION_gsd_p5.txt"] = "process 5 summary"
+
+    if include_isrf:
+        seen_wmat = []
+        for ch in chains:
+            wmat = _ch.charging_material(ch.material)
+            if wmat not in seen_wmat:
+                seen_wmat.append(wmat)
+        for wmat in seen_wmat:
+            t_isrf = _it.AreaNodeISRF.build(wmat, alpha=True, workers=workers, cache=cache)
+            fname = f"gsd_isrf_{wmat}.dat"
+            t_isrf.write(out_dir / fname, prov)
+            files[fname] = "compact ISRF charging"
+
+    if include_exchange:
+        for ic, ch in enumerate(chains, start=1):
+            try:
+                rec = _mat.get_material(ch.material)
+            except (KeyError, ValueError):
+                rec = None
+            if rec is not None and rec.growth is not None:
+                fname = f"gsd_exchange_Chain_{ic:02d}.dat"
+                _ee.write_chain(ch.material, out_dir / fname, rho=ch.rho)
+                files[fname] = "growth/sublimation constants"
+
+    if pah_anchors:
+        pah_dir = out_dir / "pah_kernels"
+        for _name, path_str, _sec in _pk.build_molecules(
+            pah_anchors, pah_dir, L0=use_groups[0], L1=use_groups[1],
+            cache_dir=pah_cache_dir, workers=workers, force=force_pah,
+        ):
+            rel = str(Path(path_str).relative_to(out_dir))
+            files[rel] = "PAH anchor kernel"
+
+    chain_meta = []
+    first = 1
+    for ic, ch in enumerate(chains, start=1):
+        nb = len(ch.a_edges) - 1
+        chain_meta.append({
+            "index": ic,
+            "material": ch.material,
+            "charging_material": _ch.charging_material(ch.material),
+            "rho": float(ch.rho),
+            "a_edges": [float(x) for x in ch.a_edges],
+            "radii_per_bin": ch.counts().tolist(),
+            "first_bin": first,
+            "n_bins": nb,
+            "ramses_readable": ch.material in RAMSES_CONTRACT_MATERIALS,
+        })
+        first += nb
+
+    file_records = {}
+    for rel in sorted(files):
+        p = out_dir / rel
+        file_records[rel] = {"role": files[rel], "sha256": _sha256(p), "bytes": int(p.stat().st_size)}
+
+    manifest = {
+        "freeze_version": FREEZE_VERSION,
+        "provenance": prov,
+        "charging_physics_hash": _ch.physics_hash(),
+        "pah_kernel_format_version": int(_pk.FORMAT_VERSION),
+        "pah_kernel_physics_version": int(_pk.KERNEL_PHYSICS_VERSION),
+        "pah_table_stamp": table_stamp(_pk.kernel_params()),
+        "groups": {"L0": list(use_groups[0]), "L1": list(use_groups[1])},
+        "u_grid": None if u_grid is None else {"n": int(np.asarray(u_grid).size), "min": float(np.min(u_grid)),
+                                               "max": float(np.max(u_grid))},
+        "n_pseudo": int(n),
+        "n_nodes": int(n_nodes),
+        "chains": chain_meta,
+        "files": file_records,
+    }
+    mpath = out_dir / "VERSION_gsd_freeze.json"
+    tmp = out_dir / f".VERSION_gsd_freeze.tmp.{os.getpid()}.json"
+    try:
+        tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp, mpath)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return manifest
+
+
+def verify_freeze(out_dir, *, allow_extra_files=False, check_pah_stamps=True):
+    """Verify a frozen RAMSES table directory against its ``VERSION_gsd_freeze.json`` manifest.
+
+    Checks manifest integrity, per-file SHA-256 digests, absence of unlisted files (unless ``allow_extra_files``),
+    optics/tdust ``#@`` contract consistency, and PAH kernel format/stamps. Returns the manifest dict or raises
+    ``ValueError`` listing every discrepancy.
+    """
+    from . import pah_kernels as _pk
+
+    root = Path(out_dir)
+    mpath = root / "VERSION_gsd_freeze.json"
+    if not mpath.exists():
+        raise ValueError(f"Missing freeze manifest: {mpath}")
+    manifest = json.loads(mpath.read_text())
+    errors = []
+    if manifest.get("freeze_version") != FREEZE_VERSION:
+        errors.append(f"freeze_version {manifest.get('freeze_version')} != {FREEZE_VERSION}")
+
+    listed = set(manifest.get("files", {}).keys())
+    for rel, rec in sorted(manifest.get("files", {}).items()):
+        p = root / rel
+        if not p.exists():
+            errors.append(f"missing file: {rel}")
+            continue
+        if int(p.stat().st_size) != int(rec["bytes"]):
+            errors.append(f"size mismatch for {rel}: {p.stat().st_size} != {rec['bytes']}")
+        digest = _sha256(p)
+        if digest != rec["sha256"]:
+            errors.append(f"sha256 mismatch for {rel}")
+        if rec["role"] == "dust temperature":
+            c = read_contract(p)
+            if not c or c.get("gsd_contract") != [str(CONTRACT_VERSION)]:
+                errors.append(f"invalid contract in {rel}")
+        elif rec["role"] == "pseudo-bin optics":
+            c = read_contract(p)
+            if not c or c.get("gsd_contract") != [str(CONTRACT_VERSION)]:
+                errors.append(f"invalid contract in {rel}")
+        elif rec["role"] == "PAH anchor kernel" and check_pah_stamps:
+            try:
+                anc = _pk.AnchorKernels.load(p, check_stamp=False)
+                if anc.physics_stamp is None:
+                    errors.append(f"{rel}: missing physics_stamp")
+                else:
+                    if anc.physics_stamp.get("kernel_physics_version") != manifest.get("pah_kernel_physics_version"):
+                        errors.append(f"{rel}: kernel_physics_version mismatch")
+                    if anc.physics_stamp.get("table_stamp") != manifest.get("pah_table_stamp"):
+                        errors.append(f"{rel}: pah_table_stamp mismatch")
+            except Exception as exc:
+                errors.append(f"{rel}: failed to load AnchorKernels ({exc})")
+
+    if not allow_extra_files:
+        actual = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
+        actual.discard("VERSION_gsd_freeze.json")
+        extra = sorted(actual - listed)
+        if extra:
+            errors.append(f"unlisted files present: {extra}")
+
+    if errors:
+        raise ValueError("Freeze verification failed:\n  - " + "\n  - ".join(errors))
+    return manifest
 
 
 def _parse_chain(text):
@@ -305,6 +499,14 @@ def main(argv=None):
     ap.add_argument("--groups", default=None, help="JSON [L0, L1] [eV]")
     ap.add_argument("--n-pseudo", type=int, default=5)
     ap.add_argument("--n-nodes", type=int, default=64)
+    ap.add_argument("--allow-unsupported-material", action="store_true",
+                    help="allow materials outside RAMSES_CONTRACT_MATERIALS ('graphite', 'silicate')")
+    ap.add_argument("--freeze", action="store_true",
+                    help="write full frozen bundle (Process 5 + ISRF + exchange + VERSION_gsd_freeze.json)")
+    ap.add_argument("--no-isrf", action="store_true", help="with --freeze, skip gsd_isrf_*.dat")
+    ap.add_argument("--no-exchange", action="store_true", help="with --freeze, skip gsd_exchange_Chain_*.dat")
+    ap.add_argument("--allow-dirty", action="store_true", help="with --freeze, allow exporting from a dirty git tree")
+    ap.add_argument("--workers", type=int, default=1)
     a = ap.parse_args(argv)
     parsed = [_parse_chain(c) for c in a.chain]
     chains = [ch for ch, _ in parsed]
@@ -322,8 +524,19 @@ def main(argv=None):
         for ch in rest:
             ch.radii_per_bin = counts[0]
     groups = None if a.groups is None else tuple(json.loads(a.groups))
-    files = export(a.out, chains, groups, RAMSES_U_GRID if a.u_grid == "ramses" else U_GRID, a.n_pseudo, a.n_nodes)
-    print(f"wrote {len(files)} files to {a.out}")
+    u_grid = RAMSES_U_GRID if a.u_grid == "ramses" else U_GRID
+    if a.freeze:
+        manifest = export_freeze(
+            a.out, chains, groups=groups, u_grid=u_grid, n=a.n_pseudo, n_nodes=a.n_nodes,
+            allow_unsupported_material=a.allow_unsupported_material,
+            include_isrf=not a.no_isrf, include_exchange=not a.no_exchange,
+            workers=a.workers, allow_dirty=a.allow_dirty,
+        )
+        print(f"froze {len(manifest['files'])} files to {a.out}")
+    else:
+        files = export(a.out, chains, groups, u_grid, a.n_pseudo, a.n_nodes,
+                       allow_unsupported_material=a.allow_unsupported_material)
+        print(f"wrote {len(files)} files to {a.out}")
 
 
 if __name__ == "__main__":

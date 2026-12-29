@@ -63,24 +63,38 @@ def _mathis_fuv_flux_per_g0() -> float:
     return _MATHIS_FUV_PER_G0
 
 
-def fuv_flux_photolysis(photons=None, G0_bg: float = 0.0, c_red: float = C_L, dark: bool = False) -> float:
-    """Optically thin 6.8-13.6 eV photon flux [photons cm^-2 s^-1] driving a-C(:H) skin photolysis."""
-    if dark:
-        return 0.0
+def fuv_flux_photolysis(photons=None, G0_bg: float = 0.0, c_red: float = C_L, dark: bool = False,
+                        photons_cr=None) -> float:
+    """Optically thin 6.8-13.6 eV photon flux [photons cm^-2 s^-1] driving a-C(:H) skin photolysis.
+
+    ``photons_cr`` (optional ``PhotonGroups`` built with ``N = F_cr / c_red`` by ``cell._cr_uv_photon_groups``) is
+    added even when ``dark=True``, multiplied by ``c_red`` so the resulting flux is ``c_red``-invariant (UNRESOLVED U61).
+    """
     F_tot = 0.0
     e_lo, e_hi = UV_RANGE_EV
-    if photons is not None:
-        L0 = np.asarray(photons.L0, float)
-        L1 = np.asarray(photons.L1, float)
-        N_p = np.asarray(photons.N, float)
+    if not dark:
+        if photons is not None:
+            L0 = np.asarray(photons.L0, float)
+            L1 = np.asarray(photons.L1, float)
+            N_p = np.asarray(photons.N, float)
+            for lo, hi, ng in zip(L0, L1, N_p):
+                if ng <= 0.0 or hi <= lo:
+                    continue
+                ov = max(0.0, min(float(hi), e_hi) - max(float(lo), e_lo))
+                if ov > 0.0:
+                    F_tot += float(c_red) * float(ng) * (ov / (float(hi) - float(lo)))
+        if G0_bg > 0.0:
+            F_tot += float(G0_bg) * _mathis_fuv_flux_per_g0()
+    if photons_cr is not None:
+        L0 = np.asarray(photons_cr.L0, float)
+        L1 = np.asarray(photons_cr.L1, float)
+        N_p = np.asarray(photons_cr.N, float)
         for lo, hi, ng in zip(L0, L1, N_p):
             if ng <= 0.0 or hi <= lo:
                 continue
             ov = max(0.0, min(float(hi), e_hi) - max(float(lo), e_lo))
             if ov > 0.0:
                 F_tot += float(c_red) * float(ng) * (ov / (float(hi) - float(lo)))
-    if G0_bg > 0.0:
-        F_tot += float(G0_bg) * _mathis_fuv_flux_per_g0()
     return float(F_tot)
 
 
@@ -119,7 +133,8 @@ class ACProcessingModel:
     allow_effective: bool = False
 
     def erosion_speed(self, a_cm, n_HI: float, T_gas: float, f_bare=1.0, photons=None, G0_bg: float = 0.0,
-                      c_red: float = C_L, dark: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                      c_red: float = C_L, dark: bool = False,
+                      photons_cr=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return ``(E_tot, E_phot, E_chem)`` radial erosion speeds [cm s^-1] (all >= 0) at radii ``a_cm``."""
         a = np.asarray(a_cm, float)
         fb = np.clip(np.broadcast_to(np.asarray(f_bare, float), a.shape), 0.0, 1.0)
@@ -128,7 +143,7 @@ class ACProcessingModel:
         n_h = max(float(n_HI), 0.0)
 
         # 1. Optically thin skin UV photolysis (Alata+14/15)
-        F_uv = fuv_flux_photolysis(photons=photons, G0_bg=G0_bg, c_red=c_red, dark=dark)
+        F_uv = fuv_flux_photolysis(photons=photons, G0_bg=G0_bg, c_red=c_red, dark=dark, photons_cr=photons_cr)
         k_uv_skin = p.Y_CH * p.sigma_c_uv * F_uv
         k_h_skin = float(k_h(n_h, T_f))
         _, r_h_loss = skin_equilibrium_h(k_uv_skin, k_h_skin, p.x_min, p.x_max)
@@ -147,7 +162,7 @@ class ACProcessingModel:
         return E_phot + E_chem, E_phot, E_chem
 
     def make_callable(self, a_nodes, f_bare, n_HI: float, T_gas: float, photons=None, G0_bg: float = 0.0,
-                      c_red: float = C_L, dark: bool = False):
+                      c_red: float = C_L, dark: bool = False, photons_cr=None):
         """Return a vectorized ``E_extra(a)`` [cm s^-1] callable for ``exchange.CellLaw``."""
         la_n = np.log(np.maximum(np.asarray(a_nodes, float), 1e-30))
         fb_n = np.clip(np.broadcast_to(np.asarray(f_bare, float), la_n.shape), 0.0, 1.0)
@@ -156,6 +171,6 @@ class ACProcessingModel:
             a = np.asarray(a_arr, float)
             fb = np.interp(np.log(np.maximum(a, 1e-30)), la_n, fb_n)
             return self.erosion_speed(a, n_HI=n_HI, T_gas=T_gas, f_bare=fb, photons=photons,
-                                      G0_bg=G0_bg, c_red=c_red, dark=dark)[0]
+                                      G0_bg=G0_bg, c_red=c_red, dark=dark, photons_cr=photons_cr)[0]
 
         return _e_extra

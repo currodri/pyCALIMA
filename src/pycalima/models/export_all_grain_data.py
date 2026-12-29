@@ -907,15 +907,15 @@ def export_pah_dissociation_tables_wrapper(config_path=None):
 
 
 def export_pahchem_dissociation_tables_wrapper(config_path=None):
-    """Wrapper for the pahchem N-D PAH carbon-loss tables (photolysis_model = "pahchem")."""
-    from pycalima.pahchem.export_pah_tables import main as export_pahchem
+    """Wrapper for the pahchem-nd v2 PAH destruction/folding/state tables (``export_v2``)."""
+    from pycalima.pahchem.export_pah_tables import export_v2_from_config
 
     timestamp_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     try:
         print("\n" + "="*80)
-        print("EXPORTING PAHCHEM PAH CARBON-LOSS TABLES")
+        print("EXPORTING PAHCHEM-ND V2 PAH TABLES")
         print("="*80)
-        result = export_pahchem(config_path=config_path)
+        result = export_v2_from_config(config_path=config_path)
         return {'status': 'Success', 'timestamp': timestamp_str, 'dir': result['output_dir'],
                 'file_count': result['file_count'], 'tables_generated': result['tables_generated']}
     except Exception as e:

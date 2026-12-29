@@ -33,6 +33,8 @@ from .pah_kernels import AnchorKernels
 
 H_CGS = 6.62607015e-27
 EV_ERG = 1.602176634e-12
+#: minimum PAH carbon count for bare-skeleton folding into cages (matches ``pahchem.population.BARE_FOLD_MIN_NC``)
+FOLD_MIN_NC = 66
 
 
 @dataclass
@@ -45,16 +47,24 @@ class PAHCellState:
     Zsigma: np.ndarray                # [n_pah] charge width sigma
     P_Z: list                         # list of (Z_arr, P_arr) discrete marginal P(Z) per PAH bin
     heating: np.ndarray               # [n_pah] photoelectric heating [erg s^-1 per molecule]
-    cooling: np.ndarray               # [n_pah] recombination cooling [erg s^-1 per molecule]
+    cooling: np.ndarray               # [n_pah] recombination + hot-gas collisional cooling [erg s^-1 per molecule]
     alpha: np.ndarray                 # [n_pah, len(RECOMB_IONS)] recombination [cm^3 s^-1 per molecule]
     carbon_erode: np.ndarray          # [n_pah] sequential C loss [C atoms s^-1 per molecule]
     carbon_cat: np.ndarray            # [n_pah] catastrophic C loss [C atoms s^-1 per molecule]
     outputs: list                     # full AnchorKernels.outputs dicts per PAH bin
+    fold: np.ndarray | None = None    # [n_pah] cage-folding rate [s^-1 per molecule] (U45; N_C >= 66)
 
     @property
     def k_cat(self) -> np.ndarray:
         """Catastrophic destruction rate [s^-1 per molecule] = carbon_cat / N_C."""
         return np.maximum(self.carbon_cat / np.maximum(self.nc, 1.0), 0.0)
+
+    @property
+    def k_fold(self) -> np.ndarray:
+        """Cage-folding rate [s^-1 per molecule] (0 where ``fold`` is None)."""
+        if self.fold is None:
+            return np.zeros_like(self.nc, dtype=float)
+        return np.maximum(np.asarray(self.fold, float), 0.0)
 
 
 def _mathis_group_fluxes(L0, L1, valid, G0_bg):
@@ -89,18 +99,47 @@ def _mathis_group_fluxes(L0, L1, valid, G0_bg):
 
 
 def _map_ions_for_anchor(anchor: AnchorKernels, n_e, ions):
-    """Map ``CellInputs.ions`` (3-tuples, 4-tuples, or None) to ``[(ion_name, n)]`` supported by ``anchor``."""
-    avail = set(anchor.coll_kinds)
+    """Map ``CellInputs.ions`` (3-tuples, 4-tuples, or None) to ``[(ion_name, n)]`` supported by ``anchor``.
+
+    For 4-tuples ``(n, z, m, tag)`` with string ``tag`` and ``z == 1`` (codebase element tags like ``"H"``, ``"He"``,
+    ``"C"``, ``"O"``), maps directly to ``f"{tag}+"`` when present in ``anchor.coll_kinds - {"e", "H"}`` (never
+    matching neutral ``"H"``). Untagged 3-tuples, numeric tags, and unrepresented ions are folded into ``"H+"`` via
+    ``effective_ions``.
+    """
+    ion_kinds = set(anchor.coll_kinds) - {"e", "H"}
     if not ions:
-        return [("H+", float(n_e))] if "H+" in avail else []
+        return [("H+", float(n_e))] if "H+" in ion_kinds else []
     # Support already-named (name, n) pairs as well as CellInputs (n, z, m[, tag]) tuples
     if len(ions) > 0 and isinstance(ions[0][0], str):
-        return [(name, float(n)) for name, n in ions if name in avail]
-    eff = effective_ions(ions)
-    n_eff = float(eff[0][0]) if eff else 0.0
-    if n_eff > 0.0 and "H+" in avail:
-        return [("H+", n_eff)]
-    return []
+        return [(name, float(n)) for name, n in ions if name in ion_kinds and float(n) > 0.0]
+    named: dict[str, float] = {}
+    leftover = []
+    for item in ions:
+        n_i = float(item[0])
+        if n_i <= 0.0:
+            continue
+        z_i = int(round(float(item[1])))
+        tag = item[3] if len(item) >= 4 else None
+        if isinstance(tag, str) and z_i >= 1:
+            # Map singly-charged tags (e.g. "H", "He", "C", "O") directly to "<tag>+" in ion_kinds.
+            # Multiply-charged tagged ions (e.g. He2+ in hot gas) proxy onto their singly-charged "<tag>+" column
+            # rather than being dropped by effective_ions (which only combines z == 1 ions).
+            cand = tag if tag.endswith("+") else f"{tag}+"
+            if cand in ion_kinds:
+                named[cand] = named.get(cand, 0.0) + n_i
+                continue
+        leftover.append(item)
+    if leftover and "H+" in ion_kinds:
+        m_p = rg.RECOMB_IONS[0][1]
+        eff = effective_ions(leftover)
+        n_eff = 0.0
+        for row in eff:
+            # effective_ions returns singly-charged combined first, plus any z != 1 entries separately;
+            # fold all leftover entries into H+ weighted by thermal speed sqrt(m_p / m_i) so none are dropped.
+            n_eff += float(row[0]) * math.sqrt(m_p / max(float(row[2]), 1e-40))
+        if n_eff > 0.0:
+            named["H+"] = named.get("H+", 0.0) + n_eff
+    return list(named.items())
 
 
 class PAHCellModel:
@@ -192,13 +231,13 @@ class PAHCellModel:
                 fz /= s_fz
             # Map anchor recombination rates onto rt_group_charging.RECOMB_IONS order;
             # ions without an explicit kernel column inherit thermal-speed scaling from H+ (matching effective_ions)
-            Ki = anc.ion_rates(float(T))
+            Ki = anc.ion_recomb_rates(float(T))
             al = np.zeros(len(rg.RECOMB_IONS))
-            al_h = float((Ki["H+"] * F_state[None]).sum()) if "H+" in Ki else 0.0
+            al_h = float((Ki["H+"] * F_state).sum()) if "H+" in Ki else 0.0
             m_h = rg.RECOMB_IONS[0][1]
             for r_idx, (rname, (_nm, m_i, _ip)) in enumerate(zip(recomb_names, rg.RECOMB_IONS)):
                 if rname in Ki:
-                    al[r_idx] = float((Ki[rname] * F_state[None]).sum())
+                    al[r_idx] = float((Ki[rname] * F_state).sum())
                 elif al_h > 0.0:
                     al[r_idx] = al_h * math.sqrt(m_h / m_i)
             solved[idx] = (out, (np.asarray(anc.charges, float), fz), al, float(anc.nc))
@@ -211,6 +250,7 @@ class PAHCellModel:
         alpha = np.zeros((mb, len(rg.RECOMB_IONS)))
         c_erode = np.empty(mb)
         c_cat = np.empty(mb)
+        fold = np.empty(mb)
         outs = []
         for k in range(mb):
             out, pz, al, anc_nc = solved[self.bin_anchor_idx[k]]
@@ -218,23 +258,28 @@ class PAHCellModel:
             Zmean[k] = out["z_mean"]
             Zsigma[k] = out["z_width"]
             P_Z.append(pz)
-            # Absorption/destruction rates scale linearly with N_C; collisional capture rates scale with area ~ N_C^(2/3)
+            # Absorption/destruction/collisional-passage rates scale with N_C; capture rates scale with area ~ N_C^(2/3)
             area_scale = scale ** (2.0 / 3.0)
             heating[k] = out["heating"] * scale
-            cooling[k] = out["cooling"] * area_scale
+            cooling[k] = out["cooling"] * area_scale + float(out.get("coll_cooling", 0.0)) * scale
             alpha[k] = al * area_scale
             c_erode[k] = out["carbon_erode"] * scale
             c_cat[k] = out["carbon_cat"] * scale
+            # Folding is an event rate [s^-1] gated on N_C >= FOLD_MIN_NC (unscaled by N_C; U45)
+            fold[k] = float(out.get("fold", 0.0)) if nc_pah[k] >= FOLD_MIN_NC else 0.0
             outs.append(out)
-        return PAHCellState(a_pah, nc_pah, Zmean, Zsigma, P_Z, heating, cooling, alpha, c_erode, c_cat, outs)
+        return PAHCellState(a_pah, nc_pah, Zmean, Zsigma, P_Z, heating, cooling, alpha, c_erode, c_cat, outs, fold)
 
-    def advance(self, N, M, state: PAHCellState, dt: float, source_N=None, source_M=None, method=None):
+    def advance(self, N, M, state: PAHCellState, dt: float, source_N=None, source_M=None, method=None,
+                return_folded: bool = False):
         """Advance PAH bins ``(N, M)`` over ``dt`` [s] with CODE D17 analytic stiff fragment source + erosion remap.
 
         ``(N, M)`` are the starting PAH-bin moments *before* adding the substep's fragment source ``(source_N, source_M)``
         (rate per second, [cm^-3 s^-1, g cm^-3 s^-1]), avoiding double counting with Pass 1a/1b deposits.
-        Returns ``(N_new, M_new, destroyed_M, jump_M)`` with exact carbon conservation
-        ``M_new.sum() + destroyed_M == M.sum() + source_M.sum() * dt``."""
+        Folding (``state.k_fold``, U45) removes molecules from the PAH bin into a separate cage counter without
+        returning carbon to the gas (``M_new.sum() + destroyed_M + folded_M == M.sum() + source_M.sum() * dt``).
+        Returns ``(N_new, M_new, destroyed_M, jump_M)`` by default, or
+        ``(N_new, M_new, destroyed_M, jump_M, folded_N, folded_M)`` when ``return_folded=True``."""
         from .sputtering import sputter
 
         mb = self.n_pah_bins
@@ -243,14 +288,16 @@ class PAHCellModel:
         sN = np.zeros(mb) if source_N is None else np.asarray(source_N, float)
         sM = np.zeros(mb) if source_M is None else np.asarray(source_M, float)
         k_cat = state.k_cat
-        # 1. CODE D17: exact analytic integration of dX/dt = S - k_cat X (handles arbitrarily stiff k_cat * dt >> 1)
+        k_fold = state.k_fold
+        k_tot = k_cat + k_fold
+        # 1. CODE D17: exact analytic integration of dX/dt = S - (k_cat + k_fold) X (stiff k * dt >> 1 safe)
         dt_f = float(dt)
-        pos_k = k_cat > 0.0
-        x = np.where(pos_k, k_cat * dt_f, 0.0)
+        pos_k = k_tot > 0.0
+        x = np.where(pos_k, k_tot * dt_f, 0.0)
         surv = np.exp(-np.minimum(x, 745.0))
-        # (1 - exp(-x)) / k_cat = dt * (1 - exp(-x)) / x, exact at x -> 0 via -expm1(-x)/x
+        # (1 - exp(-x)) / k_tot = dt * (1 - exp(-x)) / x, exact at x -> 0 via -expm1(-x)/x
         with np.errstate(divide="ignore", invalid="ignore"):
-            fac_pos = np.where(x > 1e-8, -np.expm1(-np.minimum(x, 745.0)) / np.where(pos_k, k_cat, 1.0),
+            fac_pos = np.where(x > 1e-8, -np.expm1(-np.minimum(x, 745.0)) / np.where(pos_k, k_tot, 1.0),
                                dt_f * (1.0 - 0.5 * x + x * x / 6.0))
         fac = np.where(pos_k, fac_pos, dt_f)
         N1 = N0 * surv + sN * fac
@@ -258,7 +305,12 @@ class PAHCellModel:
         # Enforce bin mean-mass realizability after analytic source/sink
         m_lo, m_hi = self.grid.m_edges[:mb], self.grid.m_edges[1:mb + 1]
         N1 = np.where(M1 > 0.0, np.clip(N1, M1 / m_hi, M1 / m_lo), 0.0)
-        destroyed_cat = float(M0.sum() + sM.sum() * dt_f - M1.sum())
+        rem_M = np.maximum(M0 + sM * dt_f - M1, 0.0)
+        rem_N = np.maximum(N0 + sN * dt_f - N1, 0.0)
+        f_fold = np.where(pos_k, k_fold / np.where(pos_k, k_tot, 1.0), 0.0)
+        folded_M = float(np.sum(rem_M * f_fold))
+        folded_N = float(np.sum(rem_N * f_fold))
+        destroyed_cat = float(M0.sum() + sM.sum() * dt_f - M1.sum()) - folded_M
 
         # 2. Sequential C erosion (carbon_erode [C/s]) via RAMSES sputtering remap on PAH sub-grid
         destroyed_erode = 0.0
@@ -274,6 +326,8 @@ class PAHCellModel:
 
             N1, M1, destroyed_erode = sputter(pah_grid, N1, M1, adot, dt_f,
                                               method=method, with_jump=False)
+        if return_folded:
+            return N1, M1, destroyed_cat + float(destroyed_erode), 0.0, folded_N, folded_M
         return N1, M1, destroyed_cat + float(destroyed_erode), 0.0
 
 

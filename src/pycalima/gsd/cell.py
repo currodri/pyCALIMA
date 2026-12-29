@@ -169,6 +169,8 @@ class Composition:
     charge_cap: str | None = "law"
     explosion_refine: bool = True
     overflow_M: float = 0.0
+    cage_N: float = 0.0
+    cage_M: float = 0.0
     grain: object = None
     collisional_heating: Callable | None = None
     focus: str = "exact"
@@ -461,6 +463,7 @@ class UpdateResult:
     overflow_share: list
     d_stages: dict = field(default_factory=dict)
     keys: list = field(default_factory=list)
+    folded_M: list = field(default_factory=list)
 
 
 def photo_active(compositions, L1) -> np.ndarray:
@@ -1194,8 +1197,8 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
         if missing:
             raise ValueError(f"the cell's gas lacks {missing}, which composition {c.key!r} exchanges")
     before = _element_totals(compositions, gas)
-    snapshot = [(c.N, c.M, c.overflow_M) for c in compositions]
-    duu, shares, keys, d_st = 0.0, [], [], {}
+    snapshot = [(c.N, c.M, c.overflow_M, c.cage_N, c.cage_M) for c in compositions]
+    duu, shares, keys, folded_m_list, d_st = 0.0, [], [], [], {}
     jump_el = {}                                            # the spikes' jumps per element (RAMSES gsd_jump_el)
     try:
         # Pass 1a: collisions (coupled lockstep collide_multi when cross_shattering=True, else per-chain collide)
@@ -1211,7 +1214,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             mol0, grain0 = c.M[:mb].copy(), float(np.sum(c.M[mb:])) + c.overflow_M
             deposit = opt.top_deposit and not c.grid.overflow
             state = None if pre is None else pre.states[k]
-            work.append([g, N, M, mb, mol0, grain0, 0.0, 0.0, deposit, 0.0, state, passive, None])
+            work.append([g, N, M, mb, mol0, grain0, 0.0, 0.0, deposit, 0.0, state, passive, None, 0.0, 0.0])
 
         if opt.processes & {"shattering", "coagulation"}:
             if opt.cross_shattering and nc > 1 and "shattering" in opt.processes:
@@ -1271,7 +1274,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
 
         # Pass 1b: explosion, sputtering/emission, and PAH evolution (CODE D17) per chain
         for k, c in enumerate(compositions):
-            g, N, M, mb, mol0, grain0, over_N, over_M, deposit, jump, state, passive, _ = work[k]
+            g, N, M, mb, mol0, grain0, over_N, over_M, deposit, jump, state, passive, _, _fN, _fM = work[k]
             N_mol0 = np.asarray(c.N, float)[:mb].copy() if mb else None
             M_mol0 = np.asarray(c.M, float)[:mb].copy() if mb else None
             expl = None if pre is None else pre.explosion[k]
@@ -1314,11 +1317,14 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                 M_base = np.where(dM_src < 0.0, M[:mb], M_mol0)
                 sN = np.maximum(dN_src, 0.0) / float(dt)
                 sM = np.maximum(dM_src, 0.0) / float(dt)
-                N_pah, M_pah, dM_pah, _jp_pah = c.pah_operator.advance(
+                N_pah, M_pah, dM_pah, _jp_pah, fN_pah, fM_pah = c.pah_operator.advance(
                     N_base, M_base, pre.pah_states[k], dt, source_N=sN, source_M=sM, method=c.method,
+                    return_folded=True,
                 )
                 N = np.concatenate([N_pah, N[mb:]])
                 M = np.concatenate([M_pah, M[mb:]])
+                work[k][13] += fN_pah
+                work[k][14] += fM_pah
                 _to_gas(gas, d_st, c, dM_pah, inputs)
             work[k][1], work[k][2], work[k][9] = N, M, jump
 
@@ -1334,7 +1340,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                 exchanged_els = set()
                 for k in ex_idx:
                     c = compositions[k]
-                    g, N, M, _mb, _mol0, _g0, _oN, _oM, _dep, _jp, state, _pas, _key = work[k]
+                    g, N, M, _mb, _mol0, _g0, _oN, _oM, _dep, _jp, state, _pas, _key, _fN, _fM = work[k]
                     gas_unchanged = all(
                         np.isclose(gas[e], inputs.gas[e], rtol=1e-12, atol=0.0)
                         for e in c.atoms_per_gram()
@@ -1370,13 +1376,16 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
 
         # Pass 3: commit updated states and compute bookkeeping (duu, overflow shares)
         for k, c in enumerate(compositions):
-            g, N, M, mb, mol0, grain0, over_N, over_M, _dep, jump, _st, passive, key = work[k]
+            g, N, M, mb, mol0, grain0, over_N, over_M, _dep, jump, _st, passive, key, fold_N, fold_M = work[k]
             keys.append(key)
+            folded_m_list.append(float(fold_M))
             if passive:                                     # the passive overflow bin takes what grew past g
                 c.N, c.M = np.append(N, c.N[-1] + over_N), np.append(M, c.M[-1] + over_M)
             else:
                 c.N, c.M = N, M
                 c.overflow_M += over_M
+            c.cage_N += float(fold_N)
+            c.cage_M += float(fold_M)
             floor = X_TRACE * min(before[e] / pg for e, pg in c.atoms_per_gram().items()) + 1e-60
             grain1 = float(np.sum(c.M[mb:])) + c.overflow_M
             # without the spikes' jumps, as RAMSES (gsd_chain_duu, the elements' term below; merged audit CODE B1)
@@ -1386,7 +1395,7 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
             if mb:
                 pah_st_k = None if pre is None or k >= len(pre.pah_states) else pre.pah_states[k]
                 if pah_st_k is not None:
-                    non_stiff = pah_st_k.k_cat * float(dt) <= 1.0
+                    non_stiff = (pah_st_k.k_cat + pah_st_k.k_fold) * float(dt) <= 1.0
                     if np.any(non_stiff):
                         duu = max(duu, float(np.max(np.abs(c.M[:mb][non_stiff] - mol0[non_stiff])
                                                     / (mol0[non_stiff] + floor))))
@@ -1400,14 +1409,14 @@ def update(compositions, inputs: CellInputs, pre: Precool | None, dt: float, opt
                     raise RuntimeError(msg)
                 warnings.warn(msg, stacklevel=2)
     except StepRejected:
-        for c, (N0, M0_, o0) in zip(compositions, snapshot):
-            c.N, c.M, c.overflow_M = N0, M0_, o0
+        for c, (N0, M0_, o0, cN0, cM0) in zip(compositions, snapshot):
+            c.N, c.M, c.overflow_M, c.cage_N, c.cage_M = N0, M0_, o0, cN0, cM0
         raise
     for e, v in gas.items():
         duu = max(duu, abs(v - jump_el.get(e, 0.0) - inputs.gas.get(e, 0.0)) / max(inputs.gas.get(e, 0.0), 1e-300))
     after = _element_totals(compositions, gas)
     cons = {e: (after[e] - before[e]) / before[e] if before[e] > 0 else 0.0 for e in before}
-    return UpdateResult(gas, duu, cons, shares, d_st, keys)
+    return UpdateResult(gas, duu, cons, shares, d_st, keys, folded_m_list)
 
 
 def _top_deposit(g, N, M, oN, oM):
@@ -1491,10 +1500,12 @@ def _prepare_exchange(c, g, N, M, inputs, pre, k, state, gopt, avail_all, use_pr
             n_hi = inputs.n_H if inputs.n_HI is None else inputs.n_HI
             G0_ac = inputs.G0_bg if inputs.G0 is None else inputs.G0
             dark_ac = (inputs.photons is None and float(G0_ac) <= 0.0) or (inputs.photons is not None and inputs.photon_free)
+            photons_cr_ac = (_cr_uv_photon_groups(np.array([6.8]), np.array([13.6]), inputs)
+                             if _cr_uv_active(inputs) else None)
             E_extra = c.ac_processing.make_callable(
                 a_nodes, f_bare, n_HI=float(n_hi), T_gas=float(inputs.T), photons=inputs.photons,
                 G0_bg=float(G0_ac if inputs.photons is None else inputs.G0_bg),
-                c_red=float(inputs.c_photons), dark=dark_ac,
+                c_red=float(inputs.c_photons), dark=dark_ac, photons_cr=photons_cr_ac,
             )
             allow_eff = bool(getattr(c.ac_processing, "allow_effective", False))
         law = CellLaw(c.grain, gg, gopt, inputs.T, T_d, avail, stages, area, a_nodes, D=D, f_bare=f_bare,
@@ -1749,5 +1760,5 @@ def _element_totals(compositions, gas):
     tot = {e: float(v) for e, v in gas.items()}
     for c in compositions:
         for e, pg in c.atoms_per_gram().items():
-            tot[e] = tot.get(e, 0.0) + (float(np.sum(c.M)) + c.overflow_M) * pg
+            tot[e] = tot.get(e, 0.0) + (float(np.sum(c.M)) + c.overflow_M + c.cage_M) * pg
     return tot
