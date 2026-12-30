@@ -16,6 +16,7 @@ workflows
 solvers
 post-processing
 galaxysam
+calima-gsd-architecture
 ramses-coupling
 extending
 ```
