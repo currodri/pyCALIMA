@@ -110,8 +110,9 @@ together with `dust_accretion`.
 ### `nucleation`
 
 Only read with `dust_nucleation` on: a list with one entry per nucleating
-composition (`target_bin`, `key_element` and the GD89 constants), described in
-{doc}`/physics/dust-growth-destruction`.
+composition (`target_bin`, `key_element` and the GD89 constants); see
+{doc}`/physics/gsd/growth-and-composition` for the modern two-moment GSD
+growth model.
 
 ### `turbulence`
 

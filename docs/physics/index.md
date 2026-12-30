@@ -1,90 +1,71 @@
 (physics)=
 # Physics
 
-pyCALIMA follows the mass of interstellar dust and PAHs through a set of
-**bins**, each with a composition (carbonaceous or silicate) and a
-representative grain size, plus the gas-phase abundance of every element the
-grains are made of. Mass moves between the gas and the bins, and between bins,
-through the processes on these pages.
+CALIMA models the microphysics and size-distribution evolution of interstellar
+dust grains and polycyclic aromatic hydrocarbons (PAHs), mirroring the Fortran
+implementation coupled to RAMSES-RTZ. The physics documentation is organised
+into **three pillars**:
 
-The work is split in two, mirroring the RAMSES-CALIMA Fortran:
-
-- **Offline microphysics** (`pycalima.models`): optical properties, grain
-  charge, heating and cooling, sputtering yields, PAH dissociation. These are
-  expensive, so they are computed once by `calima-export` and written to
-  lookup tables in `model_data/`.
-- **The mass-exchange network** (`pycalima.solvers`): cheap rate kernels,
-  evaluated every step, that read those tables and move mass between the gas
-  and the bins. {doc}`/guide/solvers` describes how the network is integrated.
-
-```{mermaid}
-%%{init: {"themeVariables": {"fontSize": "18px"}, "flowchart": {"nodeSpacing": 40, "rankSpacing": 55}}}%%
-flowchart TB
-    gas["Gas-phase metals<br/>C, O, Mg, Si, Fe, ..."]
-    small["Small grains<br/>(per composition)"]
-    large["Large grains<br/>(per composition)"]
-    pah["PAHs"]
-    gas -- accretion --> small
-    gas -- accretion --> large
-    small -- "sputtering, sublimation" --> gas
-    large -- "sputtering, sublimation" --> gas
-    small -- coagulation --> large
-    large -- shattering --> small
-    gas -- "PAH accretion" --> pah
-    pah -- "photolysis, sputtering" --> gas
-    pah -- freezing --> small
-```
-
-## Processes in the solver
-
-Each process is switched on by a flag in the `physics` block of a solver
-configuration, and some have variants selected in the `models` block. The
-variant used when the key is absent is marked *(default)*.
-
-| Process | `physics` flag | `models` key: variants | Solver kernel |
-|---|---|---|---|
-| {doc}`Grain growth by accretion <dust-growth-destruction>` | `dust_accretion` | — | `accretion_rate` |
-| {doc}`Thermal sputtering <dust-growth-destruction>` | `dust_sputtering` | `dust_sputtering_model`: `kirchschlager` *(default, tables)*, `nozawa2006`, `nozawa2006_ramses` | `thermal_sputtering_rate`, `thermal_sputtering_rate_nozawa`, `thermal_sputtering_rate_nozawa_ramses` |
-| {doc}`Thermal sublimation <dust-growth-destruction>` | `dust_sublimation` | — | `sublimation_rate` |
-| {doc}`Recondensation <dust-growth-destruction>` | `dust_condensation` | `condensation_balance`: `flux` *(default)*, `pressure` | `condensation_rate` |
-| {doc}`Nucleation <dust-growth-destruction>` | `dust_nucleation` | — | `nucleation_rate` |
-| {doc}`Coagulation <grain-collisions>` | `dust_coagulation` | `coagulation_model`: `Aoyama2017` *(default)*, `Dubois2024`, `turbulent`, `turbulent_all` | `coagulation_rate`, `dubois_coagulation_rate`, `turbulent_coagulation_rate`, `turbulent_all_coagulation_rate` |
-| {doc}`Shattering <grain-collisions>` | `dust_shattering` | `shattering_model`: `turbulent` *(default)*, `Dubois2024`, `turbulent_all` | `turbulent_shattering_rate`, `dubois_shattering_rate`, `turbulent_all_shattering_rate` |
-| {doc}`PAH accretion <pah>` | `pah_accretion` | — | `pah_accretion_rate` |
-| {doc}`PAH photolysis <pah>` | `pah_photolysis` | `photolysis_model`: `RM2026` *(default)*, `pahchem` | `pah_photolysis_rate` |
-| {doc}`PAH sputtering <pah>` | `pah_sputtering` | `pah_sputtering_model` | `pah_sputtering_rate` |
-| {doc}`PAH coalescence <pah>` | `pah_coalescence` | `coalescence_model`: `Totton2012` *(default)*, `Tielens2021` | `totton2012_pah_coalescence_rate`, `tielens2021_pah_coalescence_rate` |
-| {doc}`PAH cluster evaporation <pah>` | `pah_cluster_evaporation` | `cluster_evaporation_model` | `pah_cluster_evaporation_rate` |
-| {doc}`PAH freezing onto grains <pah>` | `pah_freezing` | — | `pah_freezing_rate` |
-
-The kernels live in {mod}`pycalima.solvers.dust_rates`; the list is assembled
-by `build_process_list` in {mod}`pycalima.solvers.rhs`. Collisional processes
-need at least two bins (a small and a large one per composition); the PAH
-processes need PAH bins, and freezing also needs dust bins.
+1. **{doc}`Grain-size distribution (GSD) physics <gsd/index>`**
+   (`pycalima.gsd`): the two-moment, multi-composition grain-size distribution
+   framework (materials & optics, charging & electrostatic disruption,
+   multi-chain growth & GEMS composition, sputtering & sublimation, grain–grain
+   collisions, effective water ice & thermal spikes, and the PAH–grain seam).
+2. **{doc}`PAH photophysics <pah-photophysics/index>`** (`pycalima.pahchem`):
+   molecule-resolved PAH vibrational cascades, UV–X-ray photoabsorption
+   (Octopus TD-DFT), photoionisation, charge balance, hydrogenation & H/H₂
+   loss, carbon-skeleton destruction, energetic-particle processing, and IR
+   emission.
+3. **{doc}`Shared grain microphysics <microphysics/index>`**
+   (`pycalima.models`): the offline microphysical models shared across CALIMA
+   and RAMSES lookup-table exports (radiation fields & dust temperatures,
+   WDB06 charging & photoelectric heating, THEMIS CM20 charging, `a-C(:H)`
+   carbon optics, and grain hydrogen evolution).
 
 :::{note}
-The three `ramses_*` solver configurations shipped with pyCALIMA reproduce the
-RAMSES-CALIMA runs: accretion, `nozawa2006_ramses` sputtering and the
-`Dubois2024` coagulation and shattering, with no PAH bins.
+Across all CALIMA physics pages, **clickable paper citations** render in blue
+(linked to each page's `## References` list), equations are numbered and linked
+as `Eq. (N)`, figures and tables are numbered (`Figure N`, `Table N`), and
+three callout colours flag distinct information: **teal** for background
+theory (`calima-extra`), **amber** for CALIMA design choices and calibrations
+differing from the literature (`calima-choice`), and **crimson** for inline
+open questions and missing data (`calima-open`).
 :::
 
-## Offline microphysics
+```{mermaid}
+%%{init: {"themeVariables": {"fontSize": "17px"}, "flowchart": {"nodeSpacing": 38, "rankSpacing": 50}}}%%
+flowchart TB
+    micro["Shared grain microphysics<br/>(optics, charging, T_d, radiation, a-C(:H))"]
+    pah["PAH photophysics<br/>(vibrational cascade, Z, N_H, IR, loss rates)"]
+    gsd["Two-moment GSD evolution<br/>(multi-chain N_i, M_i, collisions, growth, ice)"]
+    ramses["RAMSES-CALIMA tables & cell operators<br/>(calima-export / NGSD=1)"]
+    micro --> gsd
+    pah <-->|"PAH–grain seam<br/>(AnchorKernels, PairRule)"| gsd
+    gsd --> ramses
+    pah --> ramses
+```
 
-The tables the solver reads, and many that feed RAMSES directly, come from
-the `models/` modules. {doc}`charging-heating` and {doc}`radiation` describe
-them; {doc}`/cli/calima-export` lists every export stage and what it writes.
+## Reading map
+
+:::{table} Overview of the three CALIMA physics pillars.
+:name: tbl-phys-pillars
+
+| Pillar | Package | Scope | Entry page |
+|---|---|---|---|
+| **Grain-size distribution (GSD)** | `pycalima.gsd` | Two-moment $(N_i, M_i)$ multi-chain evolution: optics, charging/disruption, growth/GEMS, sputtering/sublimation, collisions, ice/thermal spikes, PAH seam | {doc}`gsd/index` |
+| **PAH photophysics** | `pycalima.pahchem` | Molecule-resolved vibrational cascade, TD-DFT UV–X-ray absorption, photoionisation, charge & hydrogenation balance, destruction, CR/hot gas, IR emission | {doc}`pah-photophysics/index` |
+| **Shared grain microphysics** | `pycalima.models` | Offline radiation fields & $T_d$, WDB06 charging & PEH, THEMIS CM20 charging, `a-C(:H)` carbon optics, tracked grain hydrogen | {doc}`microphysics/index` |
+
+:::
+
+See {doc}`/cli/calima-export` for the lookup-table export stages that connect
+these physics modules to RAMSES-CALIMA, and {doc}`/guide/solvers` for the
+time-integration interfaces.
 
 ```{toctree}
 :maxdepth: 2
 
 gsd/index
-dust-growth-destruction
-grain-collisions
-charging-heating
-charging-cm20
-pah
 pah-photophysics/index
-radiation
-carbon-optics
-grain-hydrogen
+microphysics/index
 ```
