@@ -176,11 +176,13 @@ substeps, GNU Fortran 15 / OpenMPI 5 `-O3`) across four configurations:
    chemistry without dust;
 2. **1-moment CALIMA (`NGSD=0`):** legacy single-moment dust model (4 dust
    bins + 2 PAH bins);
-3. **2-moment GSD (`NGSD=1`, default):** final two-moment solver (4 dust bins +
-   2 PAH bins, two conserved moments per bin);
-4. **2-moment GSD (`NGSD=1`, full ice + spikes + icy coagulation):** same grid
-   with effective water-ice mantles, analytic thermal spikes, and icy
-   coagulation enabled.
+3. **2-moment GSD (`NGSD=1`, legacy RTZ):** two-moment solver (4 dust bins +
+   2 PAH bins, two conserved moments per bin) on the legacy RTZ ODE solver;
+4. **2-moment GSD (`NGSD=1`, `ros2_core` + R6–R12 optimisations):** final
+   two-moment solver coupled to the implicit `ros2_core` RTZ solver with
+   two-moment `gsd_precool` drift caching (`gsd_precool_cache_tol = 1d-2`),
+   Stage-2 `rates_only` propagation, per-U-node lazy table collapse, and
+   charging/disruption/collision fast-paths.
 
 Benchmarks are run in two ISM regimes that bracket cooling stiffness: a
 **diffuse warm slab** ($n_{\rm H}\sim 10^2\,\mathrm{cm^{-3}}$, optically thin
@@ -195,8 +197,8 @@ strong CR-UV mixing and rapid grain–grain collisions). Results are shown in
 |---|---:|---:|---:|---:|
 | **Vanilla RTZ (`CALIMA=0`, no dust)** | 1.32 | $1.0\times$ | 3.49 | $1.0\times$ |
 | **1-moment CALIMA (`NGSD=0`, 4d + 2p)** | 4.91 | $3.7\times$ | 5.19 | $1.5\times$ |
-| **2-moment GSD (`NGSD=1`, default)** | 31.99 | $24.2\times$ | 37.99 | $10.9\times$ |
-| **2-moment GSD (`NGSD=1`, + ice/spikes/icy coag)** | 35.51 | $26.9\times$ | 39.46 | $11.3\times$ |
+| **2-moment GSD (`NGSD=1`, legacy RTZ)** | 32.20 | $24.4\times$ | 38.53 | $11.0\times$ |
+| **2-moment GSD (`NGSD=1`, `ros2_core` + R6–R12)** | **5.89** | **$4.5\times$** | **4.65** | **$1.3\times$** |
 
 :::
 
@@ -207,8 +209,9 @@ strong CR-UV mixing and rapid grain–grain collisions). Results are shown in
 
 Measured 4-rank cooling wall times on identical 256-cell 1-D RTZ slabs.
 (a) Absolute cooling time across vanilla RTZ (no dust), 1-moment CALIMA,
-and the final two-moment GSD solver with and without the ice/thermal-spike/icy-coagulation
-stack. (b) Overhead factor relative to vanilla RTZ.
+2-moment GSD on the legacy RTZ solver, and the final optimised 2-moment GSD
+solver (`ros2_core` + R6–R12: $5.47\times$ faster in diffuse gas and
+$8.29\times$ faster in dense gas). (b) Overhead factor relative to vanilla RTZ.
 ```
 
 :::{admonition} Performance notes for 3-D simulations
@@ -216,10 +219,13 @@ stack. (b) Overhead factor relative to vanilla RTZ.
 
 1. **Cooling-only ratio vs full 3-D step cost:** {numref}`tbl-arch-cost`
    measures *cooling-substep* wall time in a 1-D slab where hydrodynamics,
-   gravity, and RT advection are negligible. In full 3-D AMR galaxy
-   simulations where hydro, Poisson gravity, and RT transport account for a
-   substantial fraction of the step, the end-to-end wall-time overhead is
-   correspondingly smaller.
+   gravity, and RT advection are negligible. With `ros2_core` and the R6–R12
+   optimisations, the two-moment GSD cooling cost drops to $4.5\times$ vanilla
+   RTZ in diffuse warm gas (only $1.2\times$ legacy 1-moment CALIMA) and
+   $1.3\times$ vanilla RTZ in dense cold gas (faster than legacy 1-moment
+   CALIMA). In full 3-D AMR galaxy simulations where hydro, Poisson gravity,
+   and RT transport account for a substantial fraction of the step, the
+   end-to-end wall-time overhead is correspondingly smaller.
 2. **Negligible marginal cost of ice and thermal spikes:** Enabling the full
    effective ice + thermal-spike + icy-coagulation stack adds only $+3.9\%$ in
    dense gas ($+11.0\%$ in diffuse gas) over default `NGSD=1`, because the
@@ -227,11 +233,16 @@ stack. (b) Overhead factor relative to vanilla RTZ.
    materials), grains above $a_{\rm cut}\approx 5.8\text{–}9.8\,\mathrm{nm}$
    are skipped in $O(1)$, and icy coagulation short-circuits to the bare
    fast-path whenever $f_{\rm bare}\ge 1 - 10^{-12}$.
-3. **Key algorithmic speedups built into the final solver:** Per-bracket lazy
-   table collapse in `gsd_generation` (collapsing only the 2 active radius
-   brackets rather than all grid radii), early-exit disruption checks when
-   $k\Delta t < 10^{-20}$, and `sqrt`/`exp`-free charged collision-rate sums
-   keep the two-moment solver fast even in stiff dense-gas cells.
+3. **Key algorithmic speedups built into the final solver:** Implicit
+   `ros2_core` RTZ integration with Stage-2 `rates_only` propagation and
+   two-moment `gsd_precool` drift caching (`gsd_precool_cache_tol = 1d-2`);
+   per-U-node lazy table collapse (`gsd_collapse_rtr`/`gsd_values`) and $O(1)$
+   generation invalidation; precomputed DS87 $\theta(\nu)$ tables, cold-gas
+   `u_delta_zero` fast-path, and compact active-group lists in `kernels()`;
+   LG5 PCHIP model $P(Z)$ for wide distributions ($Z_\sigma \ge 3$); early
+   upper-tail exit (`LN_STOP = -120`) and single-pass fast path in
+   `gsd_disruption_samples`; and `exp(0)`-free symmetric `charged_rates` plus
+   1-stage MPE fast-path in `gsd_collide`.
 :::
 
 ---
